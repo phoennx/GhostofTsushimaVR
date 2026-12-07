@@ -356,8 +356,10 @@ inline void gvPublishWorldSpark(GvShared *shared,world_spark_event::Event event,
     shared->worldSpark=event;
     gvWriteEnd(&shared->worldSparkSeq);
 }
-static_assert(offsetof(GvShared,wipeDropletSeq)==8608 && offsetof(GvShared,wipeDroplet)==8616 && sizeof(GvShared)==8672,
+static_assert(offsetof(GvShared,wipeDropletSeq)==8608 && offsetof(GvShared,wipeDroplet)==8616 && sizeof(GvShared)>=8672,
               "v53 independent blade wipe effect must append after v52");
+static_assert(offsetof(GvShared,skipHold)==8672 && offsetof(GvShared,skipHoldAt)==8676 && sizeof(GvShared)==8680,
+              "v54 cutscene hold-to-skip ring must append after v53");
 inline void gvPublishWipeDroplets(GvShared *shared,const world_spark_event::Event &event){
     gvWriteBegin(&shared->wipeDropletSeq);
     shared->wipeDroplet=event;
