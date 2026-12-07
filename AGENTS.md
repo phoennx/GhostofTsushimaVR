@@ -45,13 +45,50 @@ main (my fork) = upstream/main + AGENTS.md ──► also merged into all-featur
    upstream changes: `git merge upstream/main`.
 4. **Never** merge `all-features` or `main` into a `features/*` branch. If a feature needs the latest
    upstream code, rebase it: `git rebase upstream/main`.
-5. **Never commit code changes directly to `main` or `all-features`.** `main` only holds `AGENTS.md`
-   (and follows upstream via `git merge upstream/main`).
+5. **Never commit code changes directly to `main` or `all-features`.** `main` only adds `AGENTS.md`
+   on top of upstream (and follows upstream via `git merge upstream/main`, see below).
 6. A PR to upstream goes **from `features/<name>` to `YouBungy/GhostofTsushimaVR:main`**, and only
    when I ask for it:
    `gh pr create --repo YouBungy/GhostofTsushimaVR --base main --head phoennx:features/<name>`.
 7. Before pushing a feature, check that it contains nothing but that change:
    `git diff --stat upstream/main...features/<name>` (must not list `AGENTS.md`).
+
+## Syncing with upstream (when the original project gets an update)
+
+When `upstream/main` has new commits:
+
+1. Fetch and review what changed:
+
+   ```sh
+   git fetch upstream
+   git log --oneline main..upstream/main
+   git diff --stat main...upstream/main
+   ```
+
+2. **Compare the upstream changes with my features before merging.** For each existing
+   `features/*` branch (`git branch -r --list 'origin/features/*'`), check whether the upstream
+   commits implement the same thing (same files/functions touched, same setting, same behavior,
+   similar commit message). Useful commands:
+
+   ```sh
+   git diff --stat upstream/main...origin/features/<name>   # what my feature touches
+   git log --oneline main..upstream/main -- <those files>   # upstream commits on the same files
+   git cherry upstream/main origin/features/<name>          # "-" = already upstream (identical patch)
+   ```
+
+3. **Tell me explicitly** if the modder added a feature (or fix) that overlaps with one I added in
+   my fork: name the `features/*` branch, the upstream commit(s), and whether my branch is now
+   redundant, partially redundant or conflicting. Do not delete my branch; let me decide.
+4. Merge upstream into `main`, then into `all-features`, and push both:
+
+   ```sh
+   git switch main && git merge upstream/main && git push origin main
+   git switch all-features && git merge upstream/main && git push origin all-features
+   ```
+
+5. Rebase each still-relevant `features/*` branch onto the new `upstream/main`
+   (`git rebase upstream/main`, then `git push --force-with-lease`), and rebuild `all-features`
+   if conflicts were resolved differently. Report any conflicts you could not resolve safely.
 
 ## Project overview
 
@@ -104,6 +141,10 @@ See `docs/BUILDING.md` for options (`MH`, `OXR`, `CC`, `CXX`, `STRIP`, `--payloa
 
 ## Code style
 
+**Code must be simple and optimized.** Prefer the smallest, most readable change that solves the
+problem; no speculative abstractions, no dead code, no unnecessary allocations or work in hot paths
+(per-frame rendering, input, hooks). This is a real-time VR mod: frame time matters.
+
 - C++17 without exceptions or RTTI (`-fno-exceptions -fno-rtti`), built with `-Wall`: do not
   introduce new warnings.
 - Follow the existing style: header-only modules in `mod/src/`, short comments explaining the *why*
@@ -129,7 +170,7 @@ See `docs/BUILDING.md` for options (`MH`, `OXR`, `CC`, `CXX`, `STRIP`, `--payloa
 
 - `.github/workflows/release.yml` builds and **publishes a release** on every push to `main` that
   touches the mod, the launcher or the build (changes limited to `docs/` / `*.md` are ignored).
-- On my fork, do not trigger releases (no manual workflow runs, no code pushed to `main`).
+- On my fork, do not trigger releases (no manual workflow runs, no code of my own pushed to `main`).
   Pushes to `features/*` and `all-features` do not trigger this workflow.
 
 ## Commits and Pull Requests
