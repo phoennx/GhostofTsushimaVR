@@ -102,6 +102,7 @@ run(sys.executable, root / "tools/training_swing_input_test.py", "--compiler", c
 run(sys.executable, root / "tools/body_eye_anchor_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/training_cinematic_input_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/snap_turn_rearm_test.py", "--compiler", compiler)
+run(sys.executable, root / "tools/cutscene_skip_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/virtual_pad_startup_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/sword_draw_chord_test.py", "--compiler", compiler)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/scabbard_slide_test.cpp", "-o", build / "scabbard_slide_test.exe")

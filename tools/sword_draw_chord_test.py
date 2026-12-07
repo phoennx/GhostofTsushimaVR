@@ -68,7 +68,7 @@ static std::atomic<u64>nForced{0};namespace fp{static std::atomic<int>rigKind{65
 namespace cbt{namespace trainingNative{static std::atomic<u64>trainingPadSerial{0};static u32 filterTap(u32 f,u64){return f;}}}
 static void logf(const char*,...){}
 namespace vrin{
-static void promptPhysicalPad(const XINPUT_GAMEPAD&){}
+static void promptPhysicalPad(const XINPUT_GAMEPAD&){}template<class...T>static void cutsceneSkipPad(T&&...){}
 @CONSTANTS@
 @WHEEL@
 static Wheel wheel;

@@ -81,7 +81,7 @@ static struct{bool on=false;}snap;
 static u64 nowMs(){return clockNow;}
 // Prompt art is validated by the controller-profile test.
 static void promptHandActivity(const GvHand (&)[2],u64){}
-static void promptPhysicalPad(const XINPUT_GAMEPAD&){}
+static void promptPhysicalPad(const XINPUT_GAMEPAD&){}template<class...T>static void cutsceneSkipPad(T&&...){}
 static void cancelContextActions(){}static void ovPublish(bool,bool){}
 static bool trainingCinematic(){return false;}
 static bool manualThird(){return false;}
