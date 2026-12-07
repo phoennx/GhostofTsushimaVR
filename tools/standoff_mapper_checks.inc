@@ -12,9 +12,9 @@ static bool stQuestStandoffInput() {
     vrin::kickFirst=false;vrin::bowOn=0;g_jinMode=1;g_playFlat=false;g_flatRender=0;
     alignas(16) u8 device[0x140]{};
     using namespace native_touch_pad;
-    const Native native{reinterpret_cast<Native::Advance>(g_base+advanceRva),
-                        reinterpret_cast<Native::Button>(g_base+buttonRva),
-                        reinterpret_cast<Native::Axis>(g_base+axisRva)};
+    const Native native{reinterpret_cast<Native::Advance>(g_base+advanceRva()),
+                        reinterpret_cast<Native::Button>(g_base+buttonRva()),
+                        reinterpret_cast<Native::Axis>(g_base+axisRva())};
     u32 packet=0; int failures=0;
     auto check=[&](bool ok,const char *name){logf("STANDOFF CHECK %s: %s",name,ok?"PASS":"FAIL");failures+=!ok;};
     auto poll=[&](u64 dt,float trigger,bool gameReads=true,bool flat=false) {

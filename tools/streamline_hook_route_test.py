@@ -89,6 +89,7 @@ namespace regov {
     'static int hSetConst(const void*a,const void*b,const void*c){++calls[1];return oSetConst(a,b,c);}',
     'struct VP{};static bool remapNow(){return false;}static void copyVp(VP&,const void*){}'
     'static int& nConst=calls[1];static int nRemap=0;static void resolveOptionsAfterDevice();'
+    'static int submitSlConstants(const void*a,const void*b,const void*,const void*d){return oSetConst(a,b,d);}'
     'static void forceStockFgOff(const void*){}\n'+constants) + r'''
 static std::atomic<bool> hooked{false};
 namespace afwt {static u64 us(){return GetTickCount64()*1000;}}

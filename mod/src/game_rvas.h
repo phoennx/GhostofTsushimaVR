@@ -331,6 +331,7 @@ constexpr std::uint32_t currentRva(std::uint32_t june) {
     case 0x609B30: return 0x609C90;
     case 0x609BDD: return 0x609D3D;
     case 0x60C922: return 0x60CA82;
+    case 0x60D66B: return 0x60D7CB;
     case 0x60DF70: return 0x60E0D0;
     case 0x60EDC0: return 0x60EF20;
     case 0x60F9E0: return 0x60FB40;
@@ -346,6 +347,7 @@ constexpr std::uint32_t currentRva(std::uint32_t june) {
     case 0x614970: return 0x614AD0;
     case 0x6149FE: return 0x614B5E;
     case 0x614EB0: return 0x615010;
+    case 0x617593: return 0x6176F3;
     case 0x6177E0: return 0x617940;
     case 0x61787F: return 0x6179DF;
     case 0x6189CE: return 0x618B2E;
@@ -368,6 +370,7 @@ constexpr std::uint32_t currentRva(std::uint32_t june) {
     case 0x632D00: return 0x632E00;
     case 0x6332B0: return 0x6333B0;
     case 0x637490: return 0x637590;
+    case 0x63BEA0: return 0x63BFA0;
     case 0x63C130: return 0x63C230;
     case 0x63D246: return 0x63D346;
     case 0x63D8BF: return 0x63D9BF;
@@ -378,6 +381,9 @@ constexpr std::uint32_t currentRva(std::uint32_t june) {
     case 0x643D80: return 0x643E80;
     case 0x651C34: return 0x651D34;
     case 0x65265C: return 0x65275C;
+    case 0x6540BD: return 0x6541BD;
+    case 0x6492FB: return 0x6493FB;
+    case 0x339E180: return 0x33B2E80;
     case 0x6577A0: return 0x6578A0;
     case 0x65A4C0: return 0x65A5C0;
     case 0x65A700: return 0x65A800;
@@ -529,6 +535,7 @@ constexpr std::uint32_t currentRva(std::uint32_t june) {
     case 0x7E97AD: return 0x7E9C1D;
     case 0x7EAF80: return 0x7EB3F0;
     case 0x803BD0: return 0x804040;
+    case 0x8066F0: return 0x806B60;
     case 0x8068E0: return 0x806D50;
     case 0x806BA0: return 0x807010;
     case 0x806E50: return 0x8072C0;

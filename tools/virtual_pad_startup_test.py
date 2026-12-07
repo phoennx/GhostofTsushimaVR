@@ -16,7 +16,7 @@ def function(t,needle):
         depth+=(t[j]=='{')-(t[j]=='}');j+=1
     return t[b:j]
 presence=function(v,'static bool padPresent(') if 'static bool padPresent(' in v else 'static bool padPresent(){return everActive;}'
-prefix_start=v.index('    static menu_gesture::Cinematic cinematicMenu;',v.index('static bool build(')) if 'static menu_gesture::Cinematic cinematicMenu;' in v else v.index('    memset(&g, 0, sizeof g); nPolls++;',v.index('static bool build('))
+prefix_start=v.index('    memset(&g, 0, sizeof g); nPolls++;',v.index('static bool build('))
 prefix=v[prefix_start:v.index('    if (!ctxFlat) for(int h=0;h<2;++h) relativeHand')]
 fresh=v[v.index('    static LONG64 lastSmp = -1;'):v.index('    const bool childCinematic=')]
 stale=function(v,'if (!live) {')
@@ -53,9 +53,9 @@ using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;using WORD=uint16_t;using
 #define WINAPI
 struct XINPUT_GAMEPAD{WORD wButtons;BYTE bLeftTrigger,bRightTrigger;SHORT sThumbLX,sThumbLY,sThumbRX,sThumbRY;};
 static_assert(sizeof(XINPUT_GAMEPAD)==12);
-struct GvHand{u32 buttons=0;float stick[2]{};};struct GvPose{};
+struct GvHand{u32 buttons=0;float stick[2]{};u32 poseValid=0;float trigger=0,squeeze=0;};struct GvPose{};
 constexpr u32 GV_BTN_PRIMARY=1,GV_BTN_SECONDARY=2,GV_BTN_MENU=4,GV_BTN_STICK=8;
-struct Shared{int inSeq=0,ovSeq=0;u32 inActive=0;GvHand hand[2];LONG64 inSamples=0,inTime=0,padPollMs=0;int ovActivity=0;} shared,*S=nullptr;
+struct Shared{int inSeq=0,ovSeq=0;u32 inActive=0;GvHand hand[2];LONG64 inSamples=0,inTime=0,padPollMs=0;int ovActivity=0;char inProfile[2][96]{};} shared,*S=nullptr;
 static bool readOk=true;
 template<class F>bool gvRead(int*,F f){if(!readOk)return false;f();return true;}
 static void gvWriteBegin(int*){}static void gvWriteEnd(int*){}
@@ -65,13 +65,16 @@ static std::atomic<int> g_flatRender{1},g_activityMode{scripted_activity::None};
 namespace ui{static std::atomic<int> downTp{0},hwTp{0};static int fpBlockReason(){return 1;}}
 static bool activityBody(){return false;}static bool ladderBody(){return false;}
 // Startup stays flat; native child-heavy acknowledgement has its own full-pad fixture.
-namespace cbt{namespace trainingNative{static u32 filterTap(u32 force,u64){return force;}}}
+namespace fp{static std::atomic<int> rigKind{0};}
+namespace cbt{namespace trainingNative{static std::atomic<u64> trainingPadSerial{0};static u32 filterTap(u32 force,u64){return force;}}}
 namespace vrin{
 @CONSTANTS@
 enum{C_RPRIMARY,C_RSECONDARY,C_RMENU};
 struct Out{u32 m;};
 static struct{bool enabled=true;float dead=.2f;Out out[3]={{XB_A},{XB_B},{XB_START}};}cfg;
-static bool everActive=false,headingReset=false,atHeadWas=false,trigWas[2]{},wasFlat=false;
+static bool everActive=false,headingReset=false,atHeadWas[2]{},trigWas[2]{},wasFlat=false;
+static bool trigFist[2]{},catching=false,turnArmed=true;
+static u64 trigFrom[2]{},lessonKunaiUntil=0;
 static constexpr bool menuReleaseEnabled=true;
 static std::atomic<unsigned> deliveredInput{0};
 static u32 packet=1;static XINPUT_GAMEPAD last{};static u64 nPolls=0,nActive=0,nStale=0;
@@ -82,12 +85,17 @@ static u64 nowMs(){return clockNow;}
 // Prompt art is validated by the controller-profile test.
 static void promptHandActivity(const GvHand (&)[2],u64){}
 static void promptPhysicalPad(const XINPUT_GAMEPAD&){}
-static void cancelContextActions(){}static void ovPublish(bool,bool){}
+static unsigned cancelCount=0;
+static void cancelContextActions(){++cancelCount;}static void ovPublish(bool*,bool){}
 static bool trainingCinematic(){return false;}
 static bool manualThird(){return false;}
 static bool cinematicInput(){return false;}
 static manual_third_person::Hold cameraHold;static manual_third_person::MenuChord padMenu;
 static input_context::StandoffTrigger standoffTrigger;
+static menu_gesture::Cinematic cinematicMenu;
+static menu_gesture::Hold mg;
+static input_context::HorseCharge horseCharge;
+@INACTIVE@
 @PRESENCE@
 @RADIAL@
 @AXIS@
@@ -153,7 +161,18 @@ int main(){
  check(vrin::everActive,"first live sample acknowledged");
  check(vrin::deliveredInput.load()==1,"non-neutral menu input reaches game");
  check(shared.padPollMs==(LONG64)clockNow,"focused menu heartbeat");
+ const auto p1=state.packet;const auto calls1=realCalls;
+ g_freezeNow=true;
+ check(Ord100(0,(u64)&state,0,0)==0 && state.packet==p1 && state.g.wButtons==vrin::XB_A && realCalls==calls1,
+       "frozen ordinal read must not replay its stale pre-focus packet after a named read");
+ g_freezeNow=false;
+ vrin::snap.on=vrin::catching=vrin::turnArmed=vrin::trigWas[0]=vrin::trigFist[1]=vrin::atHeadWas[0]=true;
+ vrin::mg.from=vrin::mg.pressUntil=vrin::lessonKunaiUntil=vrin::trigFrom[0]=100;
+ vrin::cinematicMenu.owns=true;shared.ovActivity=1;const auto cancelled=vrin::cancelCount;
  shared.inActive=0;check(XInputGetState(0,(u64)&state,0,0)==0,"focus loss remains connected");neutral(state);check(!shared.padPollMs,"unfocused levels expire");
+ check(!vrin::snap.on&&!vrin::catching&&!vrin::turnArmed&&!vrin::trigWas[0]&&!vrin::trigFist[1]&&!vrin::atHeadWas[0]&&
+       !vrin::mg.from&&!vrin::mg.pressUntil&&!vrin::lessonKunaiUntil&&!vrin::trigFrom[0]&&!vrin::cinematicMenu.owns&&
+       !shared.ovActivity&&vrin::cancelCount==cancelled+1,"interrupted menu, gesture, trigger and turn state retired");
  shared.inActive=1;++shared.inSamples;clockNow+=10;XInputGetState(0,(u64)&state,0,0);
  clockNow+=250;check(XInputGetState(0,(u64)&state,0,0)==0,"stale host connected");neutral(state);
  ++shared.inSamples;shared.hand[1].buttons=GV_BTN_SECONDARY;
@@ -161,6 +180,11 @@ int main(){
  check(XInputGetState(1,(u64)&state,0,0)==1167&&XInputGetCapabilities(1,0,(u64)caps,0)==1167,"virtual device user0 only");
  realConnected=true;realState.packet=8;realState.g.wButtons=vrin::XB_X;realState.g.sThumbLX=-32768;realState.g.sThumbLY=-32768;
  check(XInputGetState(0,(u64)&state,0,0)==0&&state.g.wButtons==(vrin::XB_X|vrin::XB_B)&&state.g.sThumbLX==-32768,"real controller merged unchanged");
+ const auto combined=state.packet;realState.packet=65536;
+ check(Ord100(0,(u64)&state,0,0)==0&&state.packet==combined,"raw provider packets cannot churn an unchanged combined state");
+ realConnected=false;
+ check(XInputGetState(0,(u64)&state,0,0)==0&&state.packet!=combined&&state.g.wButtons==vrin::XB_B,"unplug must release real X even at raw packet 65536");
+ realConnected=true;
  check(XInputGetCapabilities(0,0,(u64)caps,0)==0&&caps[0]==0xCC,"native capabilities preserved");
  check(XInputGetState(1,(u64)&state,0,0)==0&&state.g.wButtons==vrin::XB_X,"other real user passes through");
  realConnected=false;vrin::everActive=false;S=nullptr;vrin::cfg.enabled=false;
@@ -172,23 +196,51 @@ int main(){
  pad_recovery::Watch watch;
  unsigned requests=0,connected=0;
  for(u64 t=1000;t<11000;t+=50){
-     const auto event=watch.step(t,true,t,(t==2100?2100:0),true);
+     const auto event=watch.step(t,true,t,(t==2100?2100:0),true,3);
      if(event==Event::rescan)++requests;
      if(event==Event::connected)++connected;
  }
  check(requests==2&&!connected,"no storm after a single startup probe");
- for(u64 t=11000;t<12000;t+=50)if(watch.step(t,true,t,t,true)==Event::connected)++connected;
+ for(u64 t=11000;t<12000;t+=50)if(watch.step(t,true,t,t,true,3)==Event::connected)++connected;
  check(connected==1&&!watch.attempts,"sustained polling restores menu");
- for(u64 t=12000;t<15000;t+=50)check(watch.step(t,false,t,0,true)==Event::none,"no rescan without focus");
- for(u64 t=15000;t<18000;t+=50)check(watch.step(t,true,1,0,true)==Event::none,"no rescan for stale host");
- for(u64 t=18000;t<21000;t+=50)check(watch.step(t,true,t,0,false)==Event::none,"no other process receives a rescan");
- check(watch.step(21000,true,21000,0,true)==Event::rescan,"menu reconnect after focus returns");
+ for(u64 t=12000;t<15000;t+=50)check(watch.step(t,false,t,0,true,3)==Event::none,"no rescan without focus");
+ for(u64 t=15000;t<18000;t+=50)check(watch.step(t,true,1,0,true,3)==Event::none,"no rescan for stale host");
+ for(u64 t=18000;t<21000;t+=50)check(watch.step(t,true,t,0,false,3)==Event::none,"no other process receives a rescan");
+ check(watch.step(21000,true,21000,0,true,3)==Event::rescan,"menu reconnect after focus returns");
+ using pad_recovery::readiness;
+ Shared wake{};watch={};requests=0;
+ for(u64 t=1000;t<11000;t+=50)
+     check(watch.step(t,true,t,0,true,readiness(wake))==Event::none,"empty OpenXR sync reserves discovery");
+ wake.hand[0].poseValid=5;
+ check(readiness(wake)==1,"tracked left controller before profile");
+ for(u64 t=11000;t<21000;t+=50)
+     requests+=watch.step(t,true,t,0,true,readiness(wake))==Event::rescan;
+ check(requests==2,"single hand still has normal bounded discovery");
+ wake.hand[1].buttons=GV_BTN_PRIMARY;
+ check(readiness(wake)==3&&watch.step(21000,true,21000,0,true,readiness(wake))==Event::rescan,
+       "right controller arrives after previous probes, no profile required");
+ for(u64 t=21100;t<31100;t+=50){
+     wake.hand[1].buttons=(t%100)?0:GV_BTN_PRIMARY;
+     check(watch.step(t,true,t,0,true,readiness(wake))==Event::none,"no retry storm on reacquisition");
+ }
+ wake.inProfile[1][0]='/';
+ check(watch.step(32000,true,31050,0,true,readiness(wake))==Event::none,"stale right profile cannot rearm");
+ check(watch.attempts==2,"stale host did not spend or restore probe budget");
+ for(u64 t=32100;t<34500;t+=50)
+     check(watch.step(t,true,t,t,true,readiness(wake))!=Event::rescan,"active polling needs no discovery");
+ watch={};requests=0;
+ for(u64 t=1000;t<5100;++t){
+     const auto event=watch.step(t,true,t,0,true,t<1829?1:3);
+     if(event==Event::rescan){++requests;check(t==2000||t==5000,"829ms delayed right hand cannot postpone discovery");}
+ }
+ check(requests==2,"both controllers participate in original probes");
  std::puts("PASS actual proxy/caps/merge + startup menu path: late host, stable neutral packets, focus/stale/reactivation, A/B/stick, user0/ordinal100, disabled/flat/native merge");
 }
 '''
 parts={'CONSTANTS':constants,'PRESENCE':presence,'RADIAL':function(v,'static void radial('),'AXIS':function(v,'static SHORT axis('),
        'APPLY':function(v,'static void apply(u32 m, XINPUT_GAMEPAD &g, float analog ='),'PREFIX':prefix,'FRESH':fresh,'STALE':stale,'ACTIVATION':activation,
        'BTN':btn,'BUTTONS':buttons,'AXES':axes,'FLAT':function(s,'static bool padFlatCtx('),'MERGE':merge,'CAPS':caps,'PROXY':proxy}
+parts['INACTIVE']=function(v,'static void inactiveController(')
 for k,val in parts.items():pre=pre.replace('@'+k+'@',val)
 out=root/'build/tests/virtual-pad-startup';out.mkdir(parents=True,exist_ok=True)
 cpp=out/'test.cpp';exe=out/'test.exe';cpp.write_text(pre.replace('ACTUAL_FORCED',function(v,'static u32 forcedButtons(u64 now,u64 guardEnd)'))+tests)

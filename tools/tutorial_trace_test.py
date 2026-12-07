@@ -44,10 +44,11 @@ static u32 nativeFrame=22;static u32 frameCtr(){return nativeFrame;}
 namespace fp{static u8*hero=(u8*)0x123400;static bool clearHeroOnRead=false;static unsigned heroReads=0;static u8*heroPtr(){++heroReads;auto*h=hero;if(clearHeroOnRead){hero=nullptr;clearHeroOnRead=false;}return h;}static std::atomic<u64>rigEpoch{9};static std::atomic<float>speedMs{0};}
 static bool readable(const void*p,size_t){return p!=nullptr;}static u64 flrId(u8*){return 42;}
 static void stopRecorder(u8*act){@STOP@}
-namespace cbt{namespace trainingNative{static u32 filterTap(u32 f,u64){return f;}}}
+namespace fp{static std::atomic<int>rigKind{0};}
+namespace cbt{namespace trainingNative{static std::atomic<u64> trainingPadSerial{0};static u32 filterTap(u32 f,u64){return f;}}}
 namespace vrin{
 @BUTTONS@
-static std::atomic<u64>forceUntil{0},forceFrom{0},guardButtonUntil{0},guardButtonReadUntil{0};static std::atomic<u32>forceMask{0};
+static std::atomic<u64>nForced{0},forceUntil{0},forceFrom{0},guardButtonUntil{0},guardButtonReadUntil{0};static std::atomic<u32>forceMask{0};
 @FORCED@
 static XINPUT_GAMEPAD last{},wanted{},promptObserved{};static DWORD packet=0;struct XS{DWORD packet;XINPUT_GAMEPAD g;};
 static void promptPhysicalPad(const XINPUT_GAMEPAD &g){promptObserved=g;}

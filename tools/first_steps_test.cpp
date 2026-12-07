@@ -38,6 +38,29 @@ struct Test {
 int main(){
  Test duplicate;duplicate.frame();duplicate.s.h[0].upper=true;for(int i=0;i<65;i++){duplicate.frame(16);duplicate.frame(0);}
  require(duplicate.state.active,"90/120 Hz repeated uptime ticks must not cancel a hold");
+ for(int hz:{36,45,60,72,80,90,120,144}){
+    Test leave;leave.frame();leave.s.h[0].upper=true;leave.s.h[1].stickX=.4f;
+    const int step=1000/hz;
+    for(int ms=0;ms<2300;ms+=step)leave.frame(step);
+    require(leave.state.active&&!leave.state.fresh,"entry hold cannot dismiss a room waiting for neutral");
+    leave.s.h[0].upper=false;leave.frame(step);
+    leave.s.h[0].upper=true;
+    for(int ms=0;ms<1060&&leave.state.active;ms+=step)leave.frame(step);
+    require(!leave.state.active&&leave.state.draining,"leave while another controller drifts");
+ }
+ Test recenter;recenter.enter();recenter.go(Lesson::Move);
+ recenter.s.h[0].upper=true;recenter.wait(45);recenter.state.page(recenter.state.lesson);recenter.wait(85);
+ require(recenter.state.active,"recenter cannot carry a partial leave or back press");
+ recenter.s.h[0].upper=false;recenter.frame();
+ require(recenter.state.lesson==Lesson::Move,"releasing after recenter does not navigate");
+ Test remap;remap.enter();remap.go(Lesson::Wheel);remap.state.wheelMs=1500;
+ remap.s.leftNavExercise=remap.s.h[0].upper=remap.s.wheel=true;remap.wait(100);
+ require(remap.state.active&&remap.state.wheelOpen,"remapped long wheel hold must still open");
+ remap.wait(65);require(!remap.state.active,"leave remains available with remapped exercise");
+ Test finish;finish.enter();finish.state.page(Lesson::Finish);finish.s.h[0].trigger=true;finish.frame();
+ require(!finish.state.fresh,"finish test waits on unrelated trigger");
+ finish.s.h[1].upper=true;finish.frame();
+ require(!finish.state.active&&finish.state.draining,"finish exits despite another held control");
  Test t;
  t.title=false;t.s.h[0].upper=true;t.wait(95);require(!t.state.active,"never enter during play");
  t.title=true;t.wait(85);require(!t.state.active,"entering game title while holding Y ignored");

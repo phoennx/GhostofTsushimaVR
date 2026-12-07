@@ -10,7 +10,7 @@ args=ap.parse_args();source=args.source.read_text()
 out=repo/'build/streamline-history-check';out.mkdir(parents=True,exist_ok=True)
 start=source.index('namespace dlss {\nstruct VP')
 core=source[start+len('namespace dlss {\n'):source.index('// 0.19.50',start)]
-hooks=source[source.index('typedef int (*FnEval)'):source.index('typedef int (*FnGetFn)')]
+hooks=source[source.index('typedef int (*FnSetConst)'):source.index('typedef int (*FnGetFn)')]
 jit_start=source.index('namespace jit {',start)
 jitter=source[jit_start:source.index('// 0.22.77 (docs/AFW_REVIEW',jit_start)]+'\n}\n'
 cpp=r'''
@@ -23,9 +23,16 @@ cpp=r'''
 #include <cmath>
 #include "game_layout.h"
 #include "aer_jitter.h"
+#include "dlss_model.h"
+static int dlssMajor=3,dlssMinor=7,g_dlssPreset=0;
+static void logDlssVersion(){}
 using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;
 struct {int xr=4;} g_cfg;
 std::atomic<int> g_camEye{0},g_afw{0},g_zPhase{0};
+static bool g_playFlat=false;
+namespace ui { static bool menuRaster(){return false;} }
+static u32 frameCtr(){return 11;}static std::atomic<u64> c_engineCuts{1};
+static void resolveOptionsAfterDevice(){} static void forceStockFgOff(const void*){}
 static u64 now=10000;
 static u64 GetTickCount64(){return now;}
 static bool readable(const void *p,size_t){return p!=nullptr;}
@@ -36,10 +43,23 @@ static std::atomic<unsigned>g_renderEpoch{1};static struct {bool imagesOk=true,g
 static bool hostFresh(){return true;}
 ''' +core+jitter+hooks+r'''
 static void check(bool ok,const char *why){if(!ok){std::printf("FAIL: %s\n",why);std::exit(1);}}
+static SlFrameV2 seenConst{};
 static int optionLeft=0,optionRight=0,evalResult=0,evalCalls=0;
 static u32 expectedBase=0,seenViewport=~0u,seenFeature=~0u;
 static std::function<void()> duringEval;
-static int setOptions(const void *v,const void*){
+static const void *caller=nullptr;
+static int want=-1;static unsigned received=0;
+static int setOptions(const void *v,const void* p){
+    if(caller){
+        ++received;
+        check((p==caller)==(want<0),"preserve caller or use local override");
+        if(want>=0){
+            const auto &a=*static_cast<const dlss_model::OptionsV3*>(p);
+            auto b=*static_cast<const dlss_model::OptionsV3*>(caller);
+            for(auto &field:b.preset)field=unsigned(want);
+            check(!memcmp(&a,&b,sizeof b),"only model hints changed");
+        }
+    }
     const auto id=((const VP*)v)->value;
     check(id==expectedBase||id==expectedBase+OFF,"options preserve viewport identity");
     return id==expectedBase?optionLeft:optionRight;
@@ -108,6 +128,52 @@ int main(){
     g_dlssJitPhases=27;jit::project(0,0,0,x,y);check(jit::phases()==27,"explicit user phase count wins");g_dlssJitPhases=0;
     opts.w=4096;set();check(!hist1(),"output-size change revokes previous evaluation stamps");fresh();
     opts.mode=0;set();check(!hist1()&&!optsSecond,"DLSS Off immediately revokes Streamline readiness");
+    dlss_model::OptionsV3 v3{};
+    memcpy(v3.id,opts.type,16);v3.version=3;v3.mode=3;v3.width=v3.height=2560;
+    v3.next=&opts;v3.exposureScale=2;v3.hdr=1;v3.alpha=1;v3.preset[1]=5;
+    auto model=[&](int requested,int expect,bool center){
+        auto before=v3;g_dlssPreset=requested;VP v=vp(7);caller=&v3;want=expect;received=0;
+        hSetOpt(&v,&v3);
+        check(received==2&&!memcmp(&v3,&before,sizeof before),"same model for both eyes, original unchanged");
+        check(slCenterK.load()==center,"center motion eligibility follows submitted preset");
+        caller=nullptr;
+    };
+    model(11,-1,false);dlssMajor=310;dlssMinor=1;
+    model(11,-1,false);model(10,10,false);dlssMinor=2;model(11,11,true);
+    fresh();model(11,11,true);check(hist1(),"repeated K keeps histories");
+    model(10,10,false);check(!hist1(),"model changed with same dimensions revokes history");
+    model(13,-1,false);dlssMinor=5;model(12,12,false);model(13,13,false);
+    model(0,-1,false);v3.preset[1]=0;model(0,-1,true);
+    v3.mode=1;model(0,-1,false);
+    v3.mode=3; model(11,11,true);fresh();
+    g_zPhase=-1;g_afw=0;g_dlssJitPairs=0;jit::aerPairsApplied=true;
+    VP eyeVp=vp(7);SlFrameV2 params{};
+    const u8 type[16]={0xd7,0x5a,0xd3,0xdc,0x4a,0x4e,0xad,0x4b,0xa9,0x0c,0xe0,0xc4,0x9e,0xb2,0x3a,0xfe};
+    memcpy(params.id,type,16);params.version=2;params.next=&opts;
+    params.motionScale[0]=1.f/3840;params.minDepth=40;params.matrices[2][7]=3.5f;
+    oSetConst=[](const void*in,const void*,const void* v){
+        memcpy(&seenConst,in,sizeof seenConst);seenViewport=((const VP*)v)->value;return 0;};
+    auto submit=[&](int e,int tick,bool expect){
+        counter=tick;g_camEye=e;
+        jit::lastJc[e]=counter;jit::lastJFrame[e]=frameCtr();jit::lastJCut[e]=c_engineCuts.load();
+        jit::lastJx[e]=.25f/size[0];jit::lastJy[e]=.5f/size[1];
+        params.jitter[0]=e?-.375f:.125f;params.jitter[1]=e?.375f:-.25f;
+        auto before=params,expected=params;
+        if(expect){expected.jitter[0]=.125f;expected.jitter[1]=-.25f;}
+        hSetConst(&params,&expected,&eyeVp);
+        check(!memcmp(&before,&params,sizeof before)&&!memcmp(&expected,&seenConst,sizeof expected),"precise AER constants and caller immutability");
+        check(seenViewport==7u+(e?OFF:0),"AER constants viewport");
+    };
+    submit(0,980,false);submit(1,981,true);submit(1,984,false);
+    submit(0,985,false);params.reset=1;submit(1,986,false);params.reset=0;
+    submit(0,987,false);++c_engineCuts;submit(1,988,false);
+    submit(0,989,false);params.version=3;submit(1,990,false);params.version=2;
+    submit(0,991,false);g_zPhase=0;submit(1,992,false);
+    g_zPhase=-1;submit(0,993,false);slModern=false;submit(1,994,false);
+    v3.mode=0;model(11,-1,false);
+
+    v3.mode=3;v3.version=4;model(11,-1,false);v3.version=1;model(11,-1,false);
+    v3.version=3;v3.id[0]=0;model(11,-1,false);
     g_cfg.xr=0;check(!perEye(),"flat mode never enables per-eye constants");
     std::puts("Production Streamline hooks/history admission: PASS");
 }

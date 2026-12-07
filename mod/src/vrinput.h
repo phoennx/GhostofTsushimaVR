@@ -834,12 +834,32 @@ static void promptHandActivity(const GvHand (&hands)[2],u64 now) {
     }
 }
 static bool padPresent(){return everActive || (cfg.enabled && g_cfg.xr==4 && !g_playFlat);}
+static manual_third_person::Hold cameraHold;
+static manual_third_person::MenuChord padMenu;
+static menu_gesture::Cinematic cinematicMenu;
+static input_context::HorseCharge horseCharge;
+static menu_gesture::Hold mg;
+// Both the regular mapper and an already-connected native replacement must
+// retire the same holds and overlays. Never synthesize a live controller
+// poll to do so: the host may regain focus between the check and cleanup.
+static void inactiveController(){
+    standoffTrigger.interrupt(true);cameraHold.interrupt();padMenu={};horseCharge={};
+    cinematicMenu.reset();mg={};lessonKunaiUntil=0;
+    S->padPollMs=0;
+    gvWriteBegin(&S->ovSeq);S->ovActivity=0;gvWriteEnd(&S->ovSeq);
+    headingReset=true;if(everActive)nStale++;
+    snap.on=false;catching=false;if(everActive)turnArmed=false;
+    cancelContextActions();
+    for(int h=0;h<2;++h){trigWas[h]=trigFist[h]=atHeadWas[h]=false;trigFrom[h]=0;}
+    ovPublish(atHeadWas,false);
+}
+static void inactiveRecoveredController(){
+    inactiveController();
+    const bool allowed[2]={false,false};
+    contactFeedbackTick(nowMs(),allowed);
+}
 static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
-    static manual_third_person::Hold cameraHold;
-    static manual_third_person::MenuChord padMenu;
     static manual_third_person::CarriedHand carried[2];
-    static menu_gesture::Cinematic cinematicMenu;
-    static input_context::HorseCharge horseCharge;
     memset(&g, 0, sizeof g); nPolls++;
     if (!cfg.enabled) { standoffTrigger.interrupt(true);cameraHold.interrupt();padMenu={};horseCharge={};cinematicMenu.reset();return false; }
     if (!S) { standoffTrigger.interrupt(true);cameraHold.interrupt();padMenu={};horseCharge={};cinematicMenu.reset();return padPresent(); }
@@ -924,21 +944,25 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
         const bool down=live && (hand.buttons&GV_BTN_STICK) && strstr(S->inProfile[h],"/vive_controller");
         wandClick[h]=wandPress[h].update(down,h==0 && (hand.buttons&GV_BTN_GRIP),hand.stick[0],hand.stick[1]);
     }
-    if (!live) { S->padPollMs=0; padMenu={};gvWriteBegin(&S->ovSeq);S->ovActivity=0;gvWriteEnd(&S->ovSeq); headingReset = true; if (everActive) nStale++; snap.on = false; cancelContextActions(); trigWas[0] = trigWas[1] = false; ovPublish(atHeadWas, false); return padPresent(); }
+    if (!live) { inactiveController(); return padPresent(); }
     if (ctxFlat) headingReset = true;
     everActive = true; nActive++;
     S->padPollMs = static_cast<LONG64>(now);
     if(padOnly){
         // Use the unmodified controller samples. Touch gestures and head-relative
         // locomotion have no ownership of the native gamepad in this view.
-        const bool frame=(physical[0].buttons&physical[1].buttons&GV_BTN_FRAME_PAD)!=0;
         float lx=physical[0].stick[0],ly=physical[0].stick[1];
         for(unsigned h=0;h<2;++h){
             const auto &hand=physical[h];const u32 buttons=hand.buttons;
             const bool wmrMenu=h==0 && strstr(S->inProfile[h],"/microsoft/motion_controller") && (buttons&GV_BTN_STICK) && (buttons&GV_BTN_GRIP);
             const bool chord=wandClick[h]==vive_wand::Click::menu||wmrMenu;
             const bool center=wandClick[h]==vive_wand::Click::centre;
-            if(frame)g.wButtons|=(WORD)(buttons>>16);
+            // Profiles wake and change independently. A missing opposite
+            // controller must not turn Frame X/Y into B or D-pad into X/Y.
+            if(buttons&GV_BTN_FRAME_PAD){
+                if(!h)padMenu={}; // Drop any left-hand chord from a previous profile.
+                g.wButtons|=(WORD)(buttons>>16);
+            }
             else{
                 const bool primary=(buttons&GV_BTN_PRIMARY)||center;
                 if(!h)g.wButtons|=padMenu.step((buttons&GV_BTN_MENU)||chord,primary&&!chord,lx,ly,now);
@@ -1254,7 +1278,7 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
         // 0.22.277 (owner, 17 Nov: "Change it so, if the setting is active, holding left trigger and Y (or the selected headset controller's equivalent) pull up
         // the menu"): the left trigger and the left upper button (Quest Y, Index left B, Steam Frame D-pad up, Pimax Y - GV_BTN_SECONDARY on the left hand)
         // held together for menu_gesture_hold_ms with nothing in your hands. Was: both grips + both triggers with both hands in front of your face
-        static menu_gesture::Hold mg; static u64 nMgLog = 0;
+        static u64 nMgLog = 0;
         const bool all4 = hd[0].trigger > 0.6f && (hd[0].buttons & GV_BTN_SECONDARY) != 0;   /* the combination held (the name kept from the old gesture) */
         const bool unarmed = thrKatanaFree.load() != 0 && thrLeftFree.load() != 0 && !bowHeld.load() && thrSys.h[0].held == thr::NONE && thrSys.h[1].held == thr::NONE;
         // 0.22.250 also on by itself where the menu button cannot arrive: SteamVR keeps the left menu button of streamed controllers for its dashboard

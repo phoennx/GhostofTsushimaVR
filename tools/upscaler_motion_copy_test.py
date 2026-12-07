@@ -41,6 +41,10 @@ constexpr int D3D12_RESOURCE_STATE_COPY_SOURCE=1,D3D12_RESOURCE_STATE_COPY_DEST=
 static bool individual=true,need=true;
 static void EnterCriticalSection(int*){}
 static void LeaveCriticalSection(int*){}
+namespace shadow_history {
+    static void save(ID3D12GraphicsCommandList *l,Resource *dst,Resource *src){l->CopyResource(dst,src);}
+    static void restore(ID3D12GraphicsCommandList *l,Resource *dst,Resource *src){l->CopyResource(dst,src);}
+}
 namespace jit { static void beforeUpscale(){} }
 namespace taa {
     struct Rep { int eye{}; u8 r2c0[192]{},r400[48]{}; } camera;

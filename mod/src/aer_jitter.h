@@ -9,6 +9,12 @@ inline int historyStride(bool mono, int sameFramePhase) {
     return mono || sameFramePhase >= 0 ? 1 : 2;
 }
 
+// Only the live 3D background of a theatre menu benefits from a smaller
+// reconstruction footprint. Never learn a pattern from a movie or load screen.
+inline bool menuRaster(bool title, bool paused, bool movie, bool loading, bool worldOff) {
+    return (title || paused) && !movie && !loading && !worldOff;
+}
+
 struct ViewSample {
     uintptr_t camera=0;uint32_t frame=0,epoch=0;uint64_t cut=0;int eye=-1;
     bool matches(const ViewSample& other) const {
@@ -24,7 +30,7 @@ struct ViewSample {
 struct NativePairs {
     using Rows = float[8][4];
 
-    void begin(Rows& rows, uint32_t before, unsigned eye, uint32_t epoch) {
+    void begin(Rows& rows, uint32_t before, unsigned eye, uint32_t epoch, bool compact=false) {
         if (eye > 1) return;
         if (!entered || epoch != epochId || (haveTick && before != lastTick + 1u)) {
             if (entered) leave(rows);
@@ -40,6 +46,9 @@ struct NativePairs {
                 saved=true;
                 phase=(before+1u+unsigned(rowOffset))&7u;
             } else phase=(phase+1u)&7u;
+            // Latch at pair start. Affect the raster AND NGX lookup together.
+            // Both read the same row even if the runtime changes between eyes.
+            amplitude=compact?.85f:1.f;
             leftTick=before;
         } else if (!saved || before != leftTick+1u) return;
         const unsigned evalRow=(before+1u)&7u;
@@ -85,9 +94,10 @@ struct NativePairs {
     bool started() const { return entered; }
 
 private:
+    float amplitude=1.f;
     void set(Rows& rows,unsigned i) {
-        rows[i][0]=lastValue[i][0]=original[phase][0];
-        rows[i][1]=lastValue[i][1]=original[phase][1];
+        rows[i][0]=lastValue[i][0]=amplitude*original[phase][0];
+        rows[i][1]=lastValue[i][1]=amplitude*original[phase][1];
         changed[i]=true;
     }
     bool entered=false,haveTick=false,observed=false,refused=false,saved=false;

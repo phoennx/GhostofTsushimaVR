@@ -62,3 +62,7 @@ ui-kit/HANDOFF_PROMPT.md
 
 /contact-settings-*/
 /release-backup*/
+
+# Pinned NVIDIA production components only. Publication also checks SHA-256.
+!/DLSS/nvngx_dlss.dll
+!/DLSS/legacy/nvngx_dlss.dll

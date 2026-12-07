@@ -156,7 +156,9 @@ public:
         const int upscaler = startup_graphics::upscalerOf(value);   // dlss / fsr / none (TAA)
         GetPrivateProfileStringW(L"gotvr", startup_graphics::qualityKey(upscaler), startup_graphics::qualityDefault(upscaler), value, 32, ini.c_str());
         const bool headsetSize = GetPrivateProfileIntW(L"gotvr", L"render_size", 2304, ini.c_str()) != 0;
-        return prepareChoice(startup_graphics::chooseFor(upscaler,value),backups,err,true,headsetSize);
+        const auto choice=startup_graphics::chooseFor(upscaler,value);
+        GetPrivateProfileStringW(L"gotvr",L"vr_ambient_occlusion",L"4",value,32,ini.c_str());   // 7 Dec: a missing key is XeGTAO (the owner's default)
+        return prepareChoice(choice,backups,err,true,headsetSize,vr_graphics_policy::parseAO(value));
     }
 
     bool prepareText(const std::string& text,const std::wstring& backups,std::string& err){
@@ -169,7 +171,7 @@ public:
     }
 
     bool prepareChoice(startup_graphics::Choice desired,const std::wstring& backups,std::string& err,
-                       bool vrLaunch=false,bool headsetSize=false){
+                       bool vrLaunch=false,bool headsetSize=false,DWORD aoMode=0){
         std::wstring path = kKey;
         HKEY read = nullptr;
         const LSTATUS opened = startup_graphics::openProfile(path, KEY_READ, read);
@@ -220,7 +222,7 @@ public:
             };
             for(const auto& field:vr_graphics_policy::off) {
                 if(!strcmp(field.name,"VSync"))continue; // already prepared independently
-                require(field.name,0,field.registryMax);
+                require(field.name,vr_graphics_policy::wanted(field,aoMode),field.registryMax);
             }
             require("DLSSG",0,1); // older native FG key, when present; OFXR is independent
             require("ScreenSpaceShadows",1,3,true); // retain every already-enabled quality

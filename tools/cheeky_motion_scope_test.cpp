@@ -1,3 +1,4 @@
+#include "../mod/src/dlss_model.h"
 #include "host_afw_context.hpp"
 #include <cmath>
 #include <cstdio>
@@ -18,6 +19,18 @@ int main() {
     auto check = [&](bool ok, const char* what) {
         if (!ok && ++failures <= 5) std::printf("FAIL %s\n", what);
     };
+    constexpr int hintKeys[]={11,10,9,12,13,8};
+    for(int quality=-1;quality<=6;++quality) {
+        const bool valid=quality>=0&&quality<6;
+        check(dlss_model::ngxHintIndex(quality)==(valid?hintKeys[quality]:-1),"NGX creation key");
+        for(unsigned preset=0;preset<=14;++preset) {
+            bool inferred=!preset&&(quality==1||quality==2||quality==5);
+            check(dlss_model::ngxCenterK(quality,11,preset,310,9)==(valid && (inferred||preset==11)),"310.9 NGX preset and quality");
+            check(!dlss_model::ngxCenterK(quality,11,preset,3,7),"3.7 unchanged");
+            check(!dlss_model::ngxCenterK(quality,9,preset,310,9),"output resolution motion");
+        }
+    }
+    check(dlss_model::ngxCenterK(1,43,0,310,9),"observed Balanced NGX 1288 to 2208, sharpening flag still set");
     for (unsigned flags : {0u, 1u, 2u, 4u, 5u, 7u}) {
         v.flags = flags;
         const auto t = begin_host_afw(&v, 7, 1000);
@@ -44,6 +57,7 @@ int main() {
                     HostAfwEvaluationScope s(&command, &handle, &parameters, now+1);
                     check(selected(x) && selected(x, 11) && selected(x, 0, 11), "inherited or K");
                     check(!selected(x, 10) && !selected(x, 0, 10), "conflicting preset or hint");
+                    check(host_pack_center_motion(1,true,0,0,448,227,708,580,1288,1288),"observed cropped Balanced view");
                     check(!host_pack_center_motion(13, true, 0, 0, x, 338, 986, 864, 1792, 1920), "RR");
                     check(!host_pack_center_motion(1, false, 0, 0, x, 338, 986, 864, 1792, 1920), "high-res vectors");
                     check(!host_pack_center_motion(1, true, 0, 0, 0, 0, 986, 864, 1792, 1920), "zero origin");

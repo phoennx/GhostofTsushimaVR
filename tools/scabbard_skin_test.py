@@ -153,6 +153,19 @@ int main(){
  require(replayCarriedScabbard(node,A,655),"seated carried assembly updates copied pose");
  const auto seatedWrist=fing::fromPose(A+13*16);
  require(std::fabs(seatedWrist.t[0]-32)<.08f&&std::fabs(seatedWrist.t[1]-35)<.08f,"seated right wrist moves with case on a copied frame");
+ // The game can continue using the combined 592 attachment through the
+ // first part of a draw. The carrier turns while contact pins the case.
+ for(int phase:{sword::S_DRAWING,sword::S_SHEATHING}){
+   for(int i=0;i<4;++i)fing::toPose(translated(pos[i][0],pos[i][1],pos[i][2]),A+(i+10)*16);
+   const float lifted[]={35,31,-19};
+   sp.state=phase;sp.s=5;sp.carryHilt.bind(translated(0),sp.mouthL,lifted,aim,up);
+   const fing::Aff rotated{{0,-1,0,1,0,0,0,0,1},{2,4,0}};
+   sp.carriedRail=fing::mul(nodeSpace,rotated);
+   require(replayCarriedScabbard(node,A,655),"partially seated rail updates copied pose");
+   const auto result=fing::fromPose(A+13*16);
+   require(std::fabs(result.t[0]+29)<.08f&&std::fabs(result.t[1]-39)<.08f,
+           "partial draw or insertion retained the old wrist while the carried case turned");
+ }
  sp.carryHilt={};sp.state=sword::S_DRAWING;sp.s=18;
  katanaShared.publish(seen,637,false,false,100);
  for(int i=0;i<4;++i)fing::toPose(translated(pos[i][0],pos[i][1],pos[i][2]),A+(i+10)*16);
@@ -215,6 +228,7 @@ int main(){
  auto afterBlend=[&](){
   bool exitHave=true,trainingItemPlaced=false,moved=false;
   int cnt=655,poseFrame=123;u64 tweenCarry=sp.carrySerial;float *pose=A;u8 *nd=node;
+  struct {SwordPub value;}jobSword{sp};
   struct {bool apply(avatar_rig::Owner,int,float*,bool){return false;}}youngHeldItem;
   @AFTER_BLEND@
  };
@@ -254,7 +268,7 @@ int main(){
 }
 '''
 insertion=function(s,"if (sp.state == sword::S_SHEATHING && sp.sheXok)")
-begin=s.index("// The native scene blend interpolates the wrist");end=s.index("moved |= contacts::applyForView",begin)
+begin=s.index("// The native scene blend interpolates the wrist");end=s.index("const contacts::PosePublication posePublication(",begin)
 cpp = cpp.replace("@REPLAY@",replay).replace("@INSERTION@",insertion).replace("@AFTER_BLEND@",s[begin:end])
 cpp = cpp.replace("@CATCH@",function(s,"struct Catch { bool on")+";")
 cpp = cpp.replace("@PART@",function(s,"static void rotPart(const float *R, float w, float *o) {"))

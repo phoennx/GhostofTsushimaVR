@@ -3,6 +3,7 @@
 #include "blow_times_seed.h"
 #include "melee.h"
 #include <cstdio>
+#include <initializer_list>
 
 static int errors;
 static void check(bool ok,const char *description) {
@@ -11,6 +12,96 @@ static void check(bool ok,const char *description) {
 
 int main() {
     int enemy[2]{};
+    {
+        using namespace combat_contact;
+        constexpr Time t=283565171, key=0xb3f5932736da4073ull, stroke=283567635;
+        EnemyAttack row{};row.actor=enemy;row.query(key,t-390);row.query(key,t-15);
+        BladePass motion{};motion.id=stroke;
+        auto brush=[&](float tracked=3.2f,Time recognized=t-3859,int outcome=9,Time lastDefense=t-15) {
+            return defensiveBrush(row,enemy,key,t-390,lastDefense,outcome,t,motion,stroke,recognized,tracked,4.f);
+        };
+        check(brush(),"Dec 6: moving to defend, 6.2 closing, 3.2 tracked, no current swing");
+        check(brush(3.2f,t-3859,10),"ordinary parry movement protected");
+        check(!brush(3.2f,t-3859,11),"perfect counter remains independent");
+        check(!brush(4.f) && !brush(9.f),"fast early offense before recognition still eligible");
+        check(!brush(-1.f),"missing motion samples are not evidence of a slow brush");
+        check(!brush(3.2f,t-3859,9,t-150),"expired defensive query cannot reject a hit");
+        motion.recognizedPass=true;
+        check(!brush(2.5f,t-16),"recognized current light attacks stay eligible");
+        check(brush(3.2f,t-400) && brush(3.2f,t+1),"stale or future recognition cannot authorize an attack");
+        motion.id=stroke-1;check(brush(3.2f,t-12),"recognition from another stroke is ignored");
+        motion.id=stroke;motion.rearmed=true;check(brush(3.2f,t-12),"rearmed tracking cannot reuse an earlier swing");
+        motion={};motion.id=stroke;
+        const auto original=row;
+        row.actor=enemy+1;check(!brush(),"another attacker stays independent");
+        row=original;row.attack++;check(!brush(),"different attack on same actor");
+        row=original;row.first++;check(!brush(),"same attack ID used again");
+        row=original;row.nextWindup=true;check(!brush(),"obsolete defense after restart");
+        row=original;row.last=t-151;check(!brush(),"inactive attacker");
+        row=original;row.nativeBlock=t-1;check(!brush(),"committed block follows existing logic");
+        row=original;row.nativeParry=t-1;check(!brush(),"committed parry follows existing logic");
+        row=original;row.nativePerfect=t-1;check(!brush(),"native perfect counter preserved");
+        for(int hz:{36,45,60,72,80,90,100,120,144}) {
+            row=original;row.last=t-1000/hz;
+            motion.recognizedPass=false;
+            check(brush(3.2f,t-3859,9,row.last),"defensive touch across frame rates");
+            motion.recognizedPass=true;
+            check(!brush(3.2f,t-1000/hz,9,row.last),"deliberate light attack across frame rates");
+        }
+    }
+    {
+        using namespace combat_contact;
+        constexpr Time start=368072922, impact=368074359, attack=0xf6aebc0e00d5a4eeull;
+        EnemyAttack a{};a.actor=enemy;
+        for(Time t=start;t<impact;t+=22)a.query(attack,t);
+        a.query(attack,impact+47);
+        a.nativePerfect=impact;
+        auto drop=[&](Time contact,Time began,Time recognized) {
+            return perfectFollowThrough(a,enemy,attack,start,contact,began,recognized,40,250,200);
+        };
+        // QPC blade pass 368079345 in this capture was ~4965 ms ahead of GetTickCount64.
+        melee::Hit hit{};hit.target=1;hit.stroke=368079345;hit.speed=18.6f;hit.travel=312.f;
+        const Time began=hit.stroke-4965, touched=368074406, recognized=touched;
+        const float tracked=14.1f;
+        BladePass pass{};pass.id=hit.stroke;pass.recognizedPass=true;
+        check(!defensiveBrush(a,enemy,attack,start,368074375,11,touched,pass,hit.stroke,
+                              recognized,tracked,4.f) && hit.travel>14.f && hit.speed>1.8f &&
+              drop(touched,began,recognized),"Dec 7: 312cm pass recognized at contact; speed gates permit, defense rejects");
+        check(drop(touched,began,recognized),"Dec 7: defense follow-through cannot become a x2.5 counter");
+        check(drop(impact+47,began,impact+62),"recognition after contact cannot retroactively grant damage");
+        check(!drop(impact-1,impact-60,impact-20),"no widening of pre-impact windup");
+        check(!drop(impact+90,impact+41,impact+85),"distinct early counter before step can land");
+        check(!drop(impact+200,impact-5,impact+47),"existing free-stroke boundary retained");
+        check(!drop(impact+500,impact+420,impact+490),"normal followup after the step gate");
+        check(!perfectFollowThrough(a,enemy+1,attack,start,impact+47,began,impact+47,40,250,200),"unrelated actor");
+        check(!perfectFollowThrough(a,enemy,attack+1,start,impact+47,began,impact+47,40,250,200),"unrelated attack");
+        check(!perfectFollowThrough(a,enemy,attack,start+1,impact+47,began,impact+47,40,250,200),"same key, different occurrence");
+        for(int hz:{36,45,60,72,80,90,100,120,144}) {
+            Time t=impact+40+1000/hz;
+            check(drop(t,impact-2,t),"same continuous parry across rates");
+            check(!drop(t,impact+40,t),"honor existing 40 ms onset boundary across rates");
+        }
+        a.nextWindup=true;check(!drop(impact+47,began,impact+47),"do not protect a later wind-up");
+        a.nextWindup=false;a.nativePerfect=0;a.nativeParry=impact;
+        check(!drop(impact+47,began,impact+47),"ordinary parry untouched");
+        a.nativeParry=0;a.nativeBlock=impact;
+        check(!drop(impact+47,began,impact+47),"block untouched");
+        auto offered=[&](Time reaction=0,Time t=impact+47) {
+            return perfectFollowThrough(a,enemy,attack,start,t,began,impact+47,40,250,200,
+                                       368074218,368074375,reaction);
+        };
+        check(offered(),"proposed perfect resolved as block");
+        a.nativeBlock=0;a.nativeParry=impact;
+        check(offered(),"proposed perfect resolved as plain parry");
+        a.nativeParry=0;
+        check(offered(impact),"unambiguous native reaction without committed public result");
+        check(offered(),"still pending overlapping perfect offer");
+        check(!offered(0,368074418),"no renewal of the first candidate by repeated queries");
+        check(!drop(impact+47,began,impact+47),"no perfect offered and no receipt");
+        a.query(attack,impact+1000);
+        check(!offered(impact),"same attack key restarted after the previous query stream");
+
+    }
     combat_contact::AttackBook book;
     auto &a=book.forActor(enemy);
     a.query(77,1000); a.query(77,1200); a.startWindup(1210); a.query(77,1250);

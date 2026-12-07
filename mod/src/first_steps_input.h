@@ -228,8 +228,35 @@ static bool bindingDown(const Binding& b,const first_steps::Sample&s){
         default:return false;
     }
 }
+// Hand off each control separately. A held grip (especially an emulated
+// Index squeeze) or one drifting stick must not lock both menu controllers.
+// Keep swallowing the exit press and any other held controls until release.
+struct ExitControls {
+    uint32_t buttons=0;
+    bool trigger=false,grip=false,stick=false;
+    void capture(const GvHand& h){
+        buttons=h.buttons&(0xffff0000u|GV_BTN_PRIMARY|GV_BTN_SECONDARY|GV_BTN_MENU|GV_BTN_STICK|GV_BTN_TRIGGER|GV_BTN_GRIP);
+        trigger=h.trigger>.20f;grip=h.squeeze>.40f;
+        stick=std::hypot(h.stick[0],h.stick[1])>.25f;
+    }
+    void filter(GvHand& h){
+        buttons&=h.buttons;h.buttons&=~buttons;
+        if(trigger){trigger=h.trigger>.20f;h.trigger=0;h.buttons&=~GV_BTN_TRIGGER;}
+        if(grip){grip=h.squeeze>.40f;h.squeeze=0;h.buttons&=~GV_BTN_GRIP;}
+        if(stick){stick=std::hypot(h.stick[0],h.stick[1])>.25f;h.stick[0]=h.stick[1]=0;}
+    }
+};
+static ExitControls exited[2]{};
+static bool exitCaptured=false;
 static void noFocus(){room.lost();tapPending=false;replayUntil=0;}
 static void sample(GvHand (&hands)[2],uint64_t now=GetTickCount64()){
+    if(room.draining){
+        // A focus interruption or a lost tutorial panel can also close the
+        // room between samples. Only those exits need a fresh snapshot here.
+        if(!exitCaptured)for(int i=0;i<2;++i)exited[i].capture(hands[i]);
+        room.draining=false;exitCaptured=false;
+    }
+    for(int i=0;i<2;++i)exited[i].filter(hands[i]);
     // A yes/no title receipt is published only after a real image is shown.
     // No binding or pose changes outside the short entry hold or the practice room.
     if(!titleAllowed&&!room.visible&&!room.active&&!room.draining&&!tapPending&&!replayUntil)return;
@@ -287,6 +314,10 @@ static void sample(GvHand (&hands)[2],uint64_t now=GetTickCount64()){
     posed=s;
     const auto previous=room.generation;
     const auto result=room.tick(available,true,true,s,now);
+    if(before&&!room.active){
+        for(int i=0;i<2;++i)exited[i].capture(hands[i]);
+        exitCaptured=room.draining;
+    }
     if(room.active&&!before){
         // F1-F6 can save a new grip between two visits during the same process.
         cfg.loaded=false;loadConfig();

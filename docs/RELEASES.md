@@ -7,9 +7,7 @@ be downloaded to install GoTVR. The manual ZIP is an alternative for players who
 
 ## How a release is made
 
-`.github/workflows/release.yml` runs on every push to `main` that touches the mod, the
-launcher or the build (pushes that only change `docs/`, Markdown files, `ui-kit/` or
-`re/` do not publish). It runs `tools/ci_release.sh`, which
+Pushing to `main` does not publish a release. The Release workflow runs only when manually requested. It runs `tools/ci_release.sh`, which
 
 1. downloads the pinned llvm-mingw toolchain and checks its SHA-256,
 2. builds the mod and its host (`tools/build.py`) and early loader with the pinned llvm-mingw toolchain,
@@ -31,7 +29,7 @@ To build the same thing locally on Linux:
 sh tools/ci_release.sh /tmp/gotvr-work /tmp/gotvr-out build-local "$(git rev-parse HEAD)"
 ```
 
-No executable is ever committed; releases are the only place binaries live.
+The launcher and mod builds are distributed as release assets. The licensed NVIDIA runtimes are stored in `DLSS/`.
 
 ## How a launcher updates
 

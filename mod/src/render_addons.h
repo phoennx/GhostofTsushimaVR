@@ -50,7 +50,7 @@ struct AfwEvaluationScope {
         token=cheeky_motion::begin(beginHostAfw,view.data,packCenter && native && !enabled,packed);
         if(packCenter && token){
             static std::atomic<bool> noted{false};
-            if(!noted.exchange(true))logf("ADDONS: Cheeky Streamline center-motion request: %s",packed?"accepted; see private SR creates for actual packing":"legacy companion, projection only");
+            if(!noted.exchange(true))logf("ADDONS: Cheeky center-motion request: %s",packed?"accepted; see private SR creates for actual packing":"legacy companion, projection only");
         }
         if(native && !enabled)(token ? nNativeBegun : nNativeRefused).fetch_add(1,std::memory_order_relaxed);
     }

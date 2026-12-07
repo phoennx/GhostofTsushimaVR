@@ -43,6 +43,7 @@ fixture = r'''
 #include "game_layout.h"
 #include "combat_contact_identity.h"
 #include "combat_policy.h"
+#include "parry_recovery_walk.h"
 #include "blade_clash_policy.h"
 #include "guard.h"
 #include "defense_recoil.h"
@@ -69,6 +70,12 @@ static struct {float unitsPerM=100;} g_cfg;
 static bool rdF3(u8 *actor,float *v){if(actor!=jin&&actor!=enemy&&actor!=second)return false;v[0]=actor==jin?0.f:100.f;v[1]=v[2]=0.f;return true;}
 static std::atomic<int> g_mythStandoff{},g_ghOn{};
 static std::atomic<u64> adultGuardPress{},g_jinActAt{},fbUntil{},ppAt{},g_plainTurnAt{},parAt{};
+static std::atomic<u64> g_mode16At{},g_jinActStopAt{},g_jinActId{};
+static std::atomic<u32> g_renderEpoch{};
+static std::atomic<int> g_jinMode{1};
+static std::atomic<u8*> g_jinAct{};
+static parry_recovery_walk::Witness observedWitness;
+static void witnessRecovery(const parry_recovery_walk::Witness &w){observedWitness=w;}
 static std::atomic<u8*> fbEn{},ppAtt{},g_plainTurnAtt{},parAtt{};
 static int g_turnGamePlain=1,nTurnGamePlain=0,ripOn=1;
 static std::atomic<u64> nativeTurnMeleeAt{},ripAt{},swingLastSL{}; static std::atomic<u8*> ripAtt{};

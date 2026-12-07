@@ -173,7 +173,61 @@ static bool cutBankParity() {
     return ok;
 }
 
+static bool balancedPair(unsigned shift, bool sameFrame=false) {
+    Rows rows{},original{};
+    nativeTable(rows);std::memcpy(original,rows,sizeof rows);
+    aer_jitter::NativePairs jit;
+    float x=0,y=0;unsigned mask=0;
+    for(unsigned i=0;i<192;++i){
+        unsigned eye=sameFrame?0:i&1u,c=i+1;
+        // Change the request on the right eye to verify latching.
+        jit.begin(rows,i,eye,1,!eye && i<120);
+        if(!eye){
+            x=rows[(c+shift)&7][0];y=rows[(c+shift)&7][1];
+            jit.observe(rows,c,x,y);
+        }
+        if(i<48)continue;
+        if(!jit.active()||rows[c&7][0]!=x||rows[c&7][1]!=y)return false;
+        const float radius=i<120?.85f:1.f;
+        bool match=false;
+        for(unsigned j=0;j<8;++j)if(x==radius*original[j][0]&&y==radius*original[j][1]){
+            match=true;if(i<120)mask|=1u<<j;
+        }
+        if(!match)return false;
+    }
+    jit.leave(rows);
+    return mask==255 && !std::memcmp(original,rows,sizeof rows);
+}
+static bool theatreMenu() {
+    using aer_jitter::menuRaster;
+    if(!menuRaster(true,false,false,false,false) || !menuRaster(false,true,false,false,false) ||
+        menuRaster(true,false,true,false,false) || menuRaster(true,false,false,true,false) ||
+        menuRaster(false,true,false,false,true) || menuRaster(false,false,false,false,false))return false;
+    for(unsigned offset : {0u,7u}){
+        Rows rows{},original{}; nativeTable(rows); std::memcpy(original,rows,sizeof rows);
+        aer_jitter::NativePairs mono,stereo;
+        for(unsigned frame=0;frame<100;++frame){
+            const unsigned c=frame+1u, p=(c+offset)&7u;
+            mono.begin(rows,frame,0,4,true);
+            mono.observe(rows,c,rows[p][0],rows[p][1]);
+            if(frame<12) {
+                if(mono.active() || std::memcmp(rows,original,sizeof rows))return false;
+            } else {
+                if(!mono.active())return false;
+                for(int i=0;i<2;++i)
+                    if(rows[p][i]!=.85f*original[p][i] || rows[c&7u][i]!=rows[p][i])return false;
+            }
+        }
+        mono.leave(rows);
+        stereo.begin(rows,100,0,4,true);
+        if(!stereo.measuring() || std::memcmp(rows,original,sizeof rows))return false;
+    }
+    std::puts("PASS menu raster calibration, single-tick phase and restoration before gameplay");
+    return true;
+}
 int main() {
+    if(!theatreMenu())return 3;
+    if(!balancedPair(0)||!balancedPair(7)||!balancedPair(0,true)||!balancedPair(7,true))return 2;
     bool ok=cutBeforeNativeEffects() && cutBankParity() && cutsceneSequence(0);
     {
         // Both synchronized producers must reach the same startup and filter

@@ -11,6 +11,7 @@ for name in ('xinput1_4.dll', 'HID.DLL', 'GoTVR/GoTVRHost.exe', 'GoTVR/openxr_lo
 for item in (payload / 'GoTVR/fonts').glob('*.ttf'):
     files['GoTVR/fonts/' + item.name] = item
 assert any(name.endswith('.ttf') for name in files)
+files['GoTVR/fonts/OFL.txt'] = payload / 'GoTVR/fonts/OFL.txt'
 for item in (package / 'mod-licenses').glob('*.txt'):
     files['GoTVR/licenses/' + item.name] = item
 assert len([n for n in files if n.startswith('GoTVR/licenses/')]) >= 8
@@ -21,6 +22,8 @@ Run Ghost of Tsushima DIRECTOR'S CUT once without the mod and quit.
 Extract these files beside GhostOfTsushima.exe. When updating, keep your
 existing GoTVR/gotvr.ini. Open GoTVRLauncher.exe and read First steps.
 Start with Native Stereo. Use the launcher to change graphics settings.
+
+VR ambient occlusion defaults to experimental XeGTAO when no value is saved, including on upgrades. Your explicit selection is preserved. Switch it off under Graphics if shading shows through your hands.
 
 Help and known issues
 https://github.com/YouBungy/GhostofTsushimaVR/releases/latest

@@ -273,6 +273,31 @@ int main(){
         assert(whileGripping>-.20f&&std::fabs(whileGripping-shown.guard.x)<.003f); // same as the unobstructed grip against this wall
         resetHeld();
     }
+    // A stationary casing with a sliding hilt is a second solve in the
+    // same input tick. Only the current free palm may obstruct that hilt.
+    for(unsigned mode:{0u,1u,2u}){
+        resetHeld();
+        auto combined=std::make_shared<contact_scene::Scene>(*scene);
+        contact_runtime::Hand palm{};palm.valid=palm.palmTracked=true;
+        palm.palm=add(start.guard,V{0,0,.34f});palm.shape.count=1;palm.shape.pads[0]={{},.019f,-1};
+        scabbard_pair::addFreeHand(*combined,palm,start,start,31,req.time);
+        scabbard_scene_link::link.publish(owner,req,snapshot,scene,combined,31,true);
+        const bool drawing=mode==1;
+        const uint64_t serial=mode==2?32:31;
+        contact_feedback::ImpactSound sound{};
+        assert(resolveHeld(owner,drawing,true,start,start,.7625f,.275f,0,shown,nullptr,serial,&sound));
+        const auto before=held;
+        const auto audioAt=casingSound.time;
+        float exposed=.145f;
+        assert(resolveExposure(owner,drawing,start,shown,.7625f,.275f,exposed,nullptr,serial));
+        if(!mode){
+            std::printf("passive travel toward free palm: %.2f cm\n",100*exposed);std::fflush(stdout);
+            assert(exposed>.02f&&exposed<.065f);
+        }else assert(std::fabs(exposed-.145f)<.0001f);
+        assert(held.exposed==exposed&&held.lastAttempt==before.lastAttempt&&
+               held.releasing==before.releasing&&held.worldBlocked==before.worldBlocked&&
+               held.playerBlocked==before.playerBlocked&&casingSound.time==audioAt);
+    }
     contact_control::enabled=false;contact_control::weapons=false;
     assert(resolveHeld(owner,false,true,start,end,.7625f,.275f,0,shown)&&shown.guard.x==end.guard.x);
     assert(sweepLoose(owner,start,end,.7625f,.275f,loose)&&loose.fraction<1);
@@ -281,7 +306,7 @@ int main(){
     contact_control::enabled=true;contact_control::weapons=true;
     // Walking through a missing contact publication can leave a large gap to
     // the tracked grip. Recover gradually through real sweeps at each rate.
-    for(unsigned hz:{72u,90u,120u}){
+    for(unsigned hz:{36u,45u,60u,72u,80u,90u,120u,144u}){
         resetHeld();const uint64_t step=1000000000ull/hz;
         uint64_t time=std::max(now+step,contact_control::nowNs());
         auto capture=[&]{
@@ -359,7 +384,7 @@ int main(){
             }
             time+=step;publishRoot();assert(carried());
             if(wallAhead)assert(shown.guard.y>.80f && shown.guard.y<.88f);
-            else if(teleport||missingInput)assert(shown.guard.y<.20f);
+            else if(teleport||missingInput)assert(shown.guard.y<=std::min(.20001f,8.01f/hz)); // 25 ms recovery cap at <=40 Hz
             else assert(std::fabs(shown.guard.y-root.y)<.001f);
         }
         for(int drawing=0;drawing<2;++drawing)for(int release=0;release<2;++release){
@@ -406,6 +431,73 @@ int main(){
             resetHeld();grip=start;traveler={};time+=step;publish();assert(carriedWall());
             assert(length(sub(shown.guard,start.guard))<.001f&&!held.recovering);
         }
+        // A blocked palm, forearm, or object can move clear in a single
+        // publication even when both tracked grips stay still on the rail.
+        // Keep all new tangent travel, but never pay the stored error at once.
+        for (int variant=0;variant<6;++variant){
+            resetHeld();service.submit({});++req.epoch;time+=step;
+            V travel{};Pose desired=start;
+            const bool tandem=(variant&1)!=0,world=variant>=4;
+            auto update=[&]{return resolveHeld(owner,tandem,tandem,start,desired,.7625f,.275f,0,shown,nullptr,0,nullptr,time,&travel);};
+            auto publishTouch=[&](bool obstructed){
+                capture();
+                auto measured=std::make_shared<contact_scene::Scene>(*snapshot.scene);
+                if(obstructed){
+                    const float y=world?0:travel.y;
+                    auto pad=obstacle({-.30f,y,-.65f},{-.30f,y,-.18f},.044f,world?Kind::World:Kind::Player,variant<2?2:0);
+                    measured->surfaces.push_back(pad);
+                    if(!measured->motion.empty())measured->motion.push_back(contact_motion::Sample::stationary());
+                }
+                scabbard_scene_link::link.publish(owner,req,snapshot,measured,{},0,false,&travel);
+            };
+            update();publishTouch(true);assert(update());
+            desired.guard.x=-.18f;
+            time+=step;publishTouch(true);assert(update());
+            const float gap=desired.guard.x-shown.guard.x;
+            assert(gap>.16f && gap<.20f);
+            float peak=0;
+            for(unsigned i=0;i<hz/3;++i){
+                const auto prior=shown;
+                travel.y+=1.45f/hz;desired.guard.y=travel.y;
+                time+=step;publishTouch(false);assert(update());
+                peak=std::max(peak,shown.guard.x-prior.guard.x);
+                assert(shown.guard.x>=prior.guard.x-.00001f&&shown.guard.x<=desired.guard.x+.00001f);
+                assert(std::fabs(shown.guard.y-travel.y)<.001f);
+            }
+            std::printf("%u Hz held release %d: stored %.1f cm, max correction %.1f cm\n",hz,variant,gap*100,peak*100);
+            std::fflush(stdout);
+            assert(peak<3.1f/hz && length(sub(shown.guard,desired.guard))<.001f);
+        }
+        // Contact close to the mouth should constrain rotation, rather than
+        // moving the tracked wrist sideways. The same applies at the far tip.
+        for(bool tandem:{false,true})for(bool player:{false,true})for(float lever:{.12f,.56f}){
+            resetHeld();service.submit({});++req.epoch;time+=step;
+            V travel{};Pose desired=start;
+            auto update=[&]{return resolveHeld(owner,tandem,tandem,start,desired,.7625f,.275f,0,shown,nullptr,0,nullptr,time,&travel);};
+            auto publishContact=[&](bool blocked){
+                capture();
+                auto measured=std::make_shared<contact_scene::Scene>(*snapshot.scene);
+                if(blocked){
+                    measured->surfaces.push_back(obstacle({-.482f,-.25f,-lever},{-.482f,.25f,-lever},.035f,player?Kind::Player:Kind::World));
+                    if(!measured->motion.empty())measured->motion.push_back(contact_motion::Sample::stationary());
+                }
+                scabbard_scene_link::link.publish(owner,req,snapshot,measured,{},0,false,&travel);
+            };
+            update();publishContact(true);assert(update());
+            desired.out={.62f,0,std::sqrt(1.f-.62f*.62f)};desired.side={desired.out.z,0,-.62f};
+            time+=step;publishContact(true);assert(update());
+            const auto deviation=length(sub(shown.guard,start.guard));
+            if(deviation>.005f)std::fprintf(stderr,"case pivot %.2f m on %s: grip deviation %.1f cm\n",lever,player?"body":"world",100*deviation);
+            assert(deviation<.005f&&Path(shown,desired).angle>.1f);
+            for(unsigned i=0;i<hz/3;++i){
+                const auto prior=shown;
+                travel.y+=.6f/hz;desired.guard.y=travel.y;
+                time+=step;publishContact(false);assert(update());
+                assert(Path(prior,shown).angle<8.1f/hz);
+                assert(length(sub(shown.guard,desired.guard))<.005f);
+            }
+            assert(Path(shown,desired).angle<.003f);
+        }
         // A hand or torso can form a corner around the case. Walking must not
         // lose the root translation when both local slide projections stop.
         for(int variant=0;variant<6;++variant){
@@ -446,6 +538,93 @@ int main(){
                 assert(bodyN>0 && held.worldBlocked);
                 assert(wallX<-.04f && wallX>-.12f);
             }
+        }
+        // Two opposing finger pads. Hold 14 cm past contact, then walk,
+        // roll, rotate both hands together, move the palm along/out, or
+        // slide along the casing. Repeat with the skin at 1/3 input rate.
+        for (unsigned variant=0; variant<8; ++variant) {
+            const bool turning=variant==2||variant==6;
+            resetHeld();service.submit({});++req.epoch;time+=step;
+            V travel{}; Pose desired=start;float degrees=0;V pivot{-.7f,0,0};
+            auto update=[&]{return resolveHeld(owner,false,variant!=5,start,desired,.7625f,.275f,0,shown,nullptr,333,nullptr,time,&travel,false,degrees,&pivot);};
+            auto publish=[&](float theta){
+                capture();
+                auto measured=std::make_shared<contact_scene::Scene>(*snapshot.scene);
+                contact_runtime::Hand palm{};palm.valid=palm.palmTracked=true;
+                palm.palm=add(travel,V{-.30f,0,-.37f});
+                if(variant==3)palm.palm.y+=.017f*std::sin(theta);
+                if(variant==4)palm.palm.x+=.025f*std::sin(theta);
+                palm.shape.count=2;palm.shape.pads[0]={{0,-.018f,0},.033f,-1};palm.shape.pads[1]={{0,.018f,0},.033f,-1};
+                if(turning){
+                    palm.palm.x=-.7f+cosf(theta)*.40f;palm.palm.y=travel.y+sinf(theta)*.40f;
+                    for(int k=0;k<2;++k){
+                        float o=(k?1:-1)*.018f;
+                        palm.shape.pads[k].offset={-sinf(theta)*o,cosf(theta)*o,0};
+                    }
+                }
+                scabbard_pair::addFreeHand(*measured,palm,start,start,333,time);
+                scabbard_scene_link::link.publish(owner,req,snapshot,snapshot.scene,measured,333,true,&travel,degrees);
+            };
+            update();publish(0);assert(update());
+            desired.guard.x=-.206f;time+=step;publish(0);assert(update());
+            const V ref=shown.guard;V old=ref;
+            float peak=0,along=0,drift=0,rollLag=0;int miss=0,free=0;
+            for(unsigned i=1;i<=hz;++i){
+                time+=step;travel.y+=.45f/hz;travel.z+=.15f/hz;
+                float theta=3.14f*i/hz;
+                desired.guard=add(V{-.206f,0,0},travel);
+                const float roll=turning?theta:(variant==1||variant==5?.50f*std::sin(2.f*theta):0.f);
+                desired.side={cosf(roll),sinf(roll),0};
+                if(variant==7)desired.guard.z+=.05f*sinf(theta*2);
+                if(turning)desired.guard=add(V{-.7f+.494f*cosf(theta),.494f*sinf(theta),0},travel);
+                degrees=turning?theta*57.29578f:0.f;
+                pivot=add(travel,V{-.7f,0,0});if(i%3==0||variant<3)publish(theta);
+                if(!update())++miss;
+                if(!held.playerBlocked)++free;
+                auto relative=sub(shown.guard,travel);
+                if(turning){
+                    float x=relative.x+.7f,y=relative.y;
+                    relative.x=-.7f+x*cosf(theta)+y*sinf(theta);
+                    relative.y=-x*sinf(theta)+y*cosf(theta);
+                }
+                peak=std::max(peak,length(sub(relative,old)));
+                drift=std::max(drift,length(sub(relative,ref)));
+                along=std::max(along,std::fabs(relative.z-(variant==7?.05f*sinf(theta*2):0)));
+                rollLag=std::max(rollLag,Path(shown,desired).angle);
+                old=relative;
+            }
+            assert(!miss&&!free&&along<.0015f&&rollLag<.003f);
+            if(turning||variant==0)assert(drift<.001f);
+            if(variant==1||variant==5)assert(peak<.14f/hz+.0002f&&drift<.008f);
+            if(variant==4)assert(peak<.26f/hz+.0002f&&drift>.018f&&drift<.028f);
+            if(variant==7)assert(drift>.048f&&drift<.052f);
+        }
+        // The hand follows the carrier and the wall does not. Walk along
+        // the wall in both directions with an empty and a loaded casing.
+        for(unsigned variant=0;variant<4;variant++){
+            resetHeld();service.submit({});++req.epoch;time+=step;
+            V travel{};Pose desired=start;
+            auto update=[&]{return resolveHeld(owner,false,variant%2,start,desired,.7625f,.275f,0,shown,nullptr,333,nullptr,time,&travel);};
+            auto publish=[&]{
+                capture();auto measured=std::make_shared<contact_scene::Scene>(*snapshot.scene);
+                auto pad=obstacle({-.6f,travel.y+.125f,travel.z-.35f},{.3f,travel.y+.125f,travel.z-.35f},.040f,Kind::Player,2);
+                pad->id=scabbard_pair::casingId(333)+128;
+                measured->surfaces.push_back(pad);
+                if(!measured->motion.empty())measured->motion.push_back(contact_motion::Sample::stationary());
+                scabbard_scene_link::link.publish(owner,req,snapshot,snapshot.scene,measured,333,true,&travel);
+            };
+            update();publish();assert(update());desired.guard={.108f,.18f,0};time+=step;publish();assert(update());
+            for(int i=0;i<4;++i){time+=step;publish();assert(update());}
+            V ref=shown.guard;V peak{};int miss=0;
+            for(unsigned i=1;i<hz/2;++i){
+                time+=step;travel.y+=(variant<2?1.f:-1.f)/hz;travel.z+=.3f/hz;
+                desired.guard=add(V{.108f,.18f,0},travel);
+                publish();if(!update())++miss;
+                V d=sub(sub(shown.guard,travel),ref);
+                for(int j=0;j<3;++j)peak[j]=std::max(peak[j],fabsf(d[j]));
+            }
+            assert(!miss&&ref.x<-.04f&&ref.y<.09f);
+            assert(peak.x<.001f&&peak.y<.001f&&peak.z<.001f);
         }
         // Real 31-47 ms pose spacing. Terrain acquired before the skin job
         // can expire with a new world already ready. The other grip and the

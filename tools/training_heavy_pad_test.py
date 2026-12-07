@@ -49,6 +49,7 @@ static bool scripted=false,cinematic=false;static bool activityBody(){return scr
 namespace scripted_activity {enum{Haiku=4};}
 namespace ladder_policy {static bool blockMovement(bool activity,bool){return activity;}}
 namespace ui {static std::atomic<int> downTp{0},hwTp{0};static int reason=0;static int fpBlockReason(){return reason;}}
+static bool g_playFlat=false;
 namespace vrin {
 constexpr u32 XB_X=0x4000,XB_Y=0x8000,XB_LB=0x100;
 static std::atomic<u32>forceMask{XB_Y};static std::atomic<u64>forceFrom{1000},forceUntil{1090},nForced{7};
