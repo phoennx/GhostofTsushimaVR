@@ -1,142 +1,141 @@
 # AGENTS.md
 
-## Contexte du fork (à lire en premier)
+## Fork context (read this first)
 
-Ce dépôt est **mon fork** de [`YouBungy/GhostofTsushimaVR`](https://github.com/YouBungy/GhostofTsushimaVR).
-Je compte y ajouter ou modifier des choses, et peut-être proposer certaines modifications au
-projet d'origine par Pull Request.
+This repository is **my fork** of [`YouBungy/GhostofTsushimaVR`](https://github.com/YouBungy/GhostofTsushimaVR).
+I plan to add or change things in it, and I may submit some of those changes back to the
+original project as Pull Requests.
 
-- `origin` → mon fork (`phoennx/GhostofTsushimaVR`)
-- `upstream` → le projet d'origine (`YouBungy/GhostofTsushimaVR`)
+- `origin` → my fork (`phoennx/GhostofTsushimaVR`)
+- `upstream` → the original project (`YouBungy/GhostofTsushimaVR`)
 
-Ce fichier `AGENTS.md` n'existe **que** sur mon `main` (et donc sur `all-features`). Il ne doit
-jamais apparaître dans une branche `features/*` ni dans une PR vers `upstream`.
+This `AGENTS.md` file exists **only** on my `main` (and therefore on `all-features`). It must never
+appear in a `features/*` branch or in a PR to `upstream`.
 
-## Workflow de branches (obligatoire)
+## Branch workflow (mandatory)
 
 ```text
-upstream/main ──┬── features/ma-feature-a ──┐
-                ├── features/ma-feature-b ──┼──► all-features   (branche testée sur mon PC)
-                └── features/ma-feature-c ──┘
-main (mon fork) = upstream/main + AGENTS.md ──► mergé aussi dans all-features
+upstream/main ──┬── features/feature-a ──┐
+                ├── features/feature-b ──┼──► all-features   (branch I test on my PC)
+                └── features/feature-c ──┘
+main (my fork) = upstream/main + AGENTS.md ──► also merged into all-features
 ```
 
-1. **Une branche par modification**, toujours nommée `features/<nom-court-en-kebab-case>`.
-2. **Les branches `features/*` partent de `upstream/main`, jamais de mon `main`.** Ainsi elles
-   ne contiennent jamais `AGENTS.md` et peuvent devenir telles quelles des PR propres vers le
-   projet d'origine.
+1. **One branch per change**, always named `features/<short-kebab-case-name>`.
+2. **`features/*` branches start from `upstream/main`, never from my `main`.** That way they never
+   contain `AGENTS.md` and can become clean PRs to the original project as they are.
 
    ```sh
    git fetch upstream
-   git switch -c features/<nom> upstream/main
+   git switch -c features/<name> upstream/main
    # ... commits ...
-   git push -u origin features/<nom>
+   git push -u origin features/<name>
    ```
 
-3. **Toutes les features sont ensuite mergées dans `all-features`**, où elles sont regroupées.
-   C'est **cette branche que je teste sur mon PC**.
+3. **Every feature is then merged into `all-features`**, where they are all combined.
+   **This is the branch I test on my PC.**
 
    ```sh
-   git switch all-features          # première fois : git switch -c all-features main
-   git merge --no-ff features/<nom>
+   git switch all-features          # first time: git switch -c all-features main
+   git merge --no-ff features/<name>
    git push origin all-features
    ```
 
-   `all-features` contient aussi mon `main` (donc `AGENTS.md`). Pour la mettre à jour avec le
-   projet d'origine : `git merge upstream/main`.
-4. **Ne jamais** merger `all-features` ou `main` dans une branche `features/*`. Si une feature a
-   besoin de la dernière version d'upstream, la rebaser : `git rebase upstream/main`.
-5. **Ne jamais committer de modifications de code directement sur `main` ou `all-features`.**
-   `main` sert uniquement à garder `AGENTS.md` (et à suivre upstream via `git merge upstream/main`).
-6. Une PR vers upstream se fait **depuis `features/<nom>` vers `YouBungy/GhostofTsushimaVR:main`**,
-   seulement quand je le demande :
-   `gh pr create --repo YouBungy/GhostofTsushimaVR --base main --head phoennx:features/<nom>`.
-7. Avant de pousser une feature, vérifier qu'elle ne contient rien d'autre que la modification :
-   `git diff --stat upstream/main...features/<nom>` (ne doit pas lister `AGENTS.md`).
+   `all-features` also contains my `main` (and therefore `AGENTS.md`). To bring in the latest
+   upstream changes: `git merge upstream/main`.
+4. **Never** merge `all-features` or `main` into a `features/*` branch. If a feature needs the latest
+   upstream code, rebase it: `git rebase upstream/main`.
+5. **Never commit code changes directly to `main` or `all-features`.** `main` only holds `AGENTS.md`
+   (and follows upstream via `git merge upstream/main`).
+6. A PR to upstream goes **from `features/<name>` to `YouBungy/GhostofTsushimaVR:main`**, and only
+   when I ask for it:
+   `gh pr create --repo YouBungy/GhostofTsushimaVR --base main --head phoennx:features/<name>`.
+7. Before pushing a feature, check that it contains nothing but that change:
+   `git diff --stat upstream/main...features/<name>` (must not list `AGENTS.md`).
 
-## Présentation du projet
+## Project overview
 
-GoTVR est un mod VR PC non officiel pour **Ghost of Tsushima DIRECTOR'S CUT** (Steam, Windows) :
-motion controls, rendu stéréo, full-body VRIK, et un launcher autonome.
+GoTVR is an unofficial PC VR mod for **Ghost of Tsushima DIRECTOR'S CUT** (Steam, Windows): motion
+controls, stereo rendering, full-body VRIK, and a standalone launcher.
 
-- `mod/` — le mod, en C++17 (MinGW / llvm-mingw). Produit `xinput1_4.dll` (chargé par le jeu),
-  `HID.DLL` (early loader) et `GoTVRHost.exe` (possède la session OpenXR hors du process du jeu).
-  Point d'entrée : `mod/src/gotvr.cpp`, qui inclut de nombreux modules header-only `mod/src/*.h`/`*.inc`.
-  Réglages par défaut : `mod/gotvr.ini`.
-- `launcher/` — `GoTVRLauncher.exe` (C++ + UI WebView2 dans `launcher/ui/`). Sources dans
-  `launcher/src/`, tests dans `launcher/tests/` (`*_test.cpp` et scripts `*.cjs`).
-- `tools/` — scripts Python de build, de vérification, d'analyse et leurs tests (`*_test.py`).
-- `test/` — petits harnais Windows (self-test / quick-test contre l'exécutable du jeu).
-- `deps/` — MinHook (sources) et headers OpenXR, embarqués.
-- `DLSS/` — runtime NVIDIA DLSS signé (seule DLL autorisée dans le dépôt).
-- `docs/` — `BUILDING.md` (build détaillé) et `RELEASES.md` (pipeline de release).
+- `mod/` — the mod, in C++17 (MinGW / llvm-mingw). Produces `xinput1_4.dll` (loaded by the game),
+  `HID.DLL` (early loader) and `GoTVRHost.exe` (owns the OpenXR session outside the game process).
+  Entry point: `mod/src/gotvr.cpp`, which includes many header-only modules `mod/src/*.h` / `*.inc`.
+  Default settings: `mod/gotvr.ini`.
+- `launcher/` — `GoTVRLauncher.exe` (C++ with a WebView2 UI in `launcher/ui/`). Sources in
+  `launcher/src/`, tests in `launcher/tests/` (`*_test.cpp` and `*.cjs` scripts).
+- `tools/` — Python scripts for building, checking and analysis, plus their tests (`*_test.py`).
+- `test/` — small Windows harnesses (self-test / quick-test against the game executable).
+- `deps/` — vendored MinHook sources and OpenXR headers.
+- `DLSS/` — signed NVIDIA DLSS runtime (the only DLL allowed in the repository).
+- `docs/` — `BUILDING.md` (detailed build) and `RELEASES.md` (release pipeline).
 
 ## Build
 
-Les builds ne lancent ni n'installent le jeu ; toutes les sorties sont ignorées par git.
+Builds never launch or install the game; every output is git-ignored.
 
-- Mod (Windows, llvm-mingw x64 + Python 3) :
+- Mod (Windows, x64 llvm-mingw + Python 3):
   `python tools/build.py --compiler "C:/toolchains/llvm-mingw/bin"`
-- Mod (Linux/WSL, MinGW-w64) : `sh mod/build.sh` (ou `python3 tools/build.py`)
+- Mod (Linux/WSL, MinGW-w64): `sh mod/build.sh` (or `python3 tools/build.py`)
   → `mod/build/xinput1_4.dll`, `mod/build/HID.DLL`, `mod/build/GoTVRHost.exe`
-- Launcher (Windows) :
+- Launcher (Windows):
   ```text
   python tools/fetch_webview2.py
   python tools/build_launcher.py --compiler "C:/toolchains/llvm-mingw/bin" --tests
   ```
-- Launcher (Linux) : `python tools/fetch_webview2.py && sh launcher/build.sh`
-- Build complet de release (Linux) :
+- Launcher (Linux): `python tools/fetch_webview2.py && sh launcher/build.sh`
+- Full release build (Linux):
   `sh tools/ci_release.sh /tmp/gotvr-work /tmp/gotvr-out build-local "$(git rev-parse HEAD)"`
-- Si un shader AFW est modifié, régénérer le bytecode sous Windows avec `tools/build_afw_shaders.py`.
+- If an AFW shader changes, regenerate its bytecode on Windows with `tools/build_afw_shaders.py`.
 
-Voir `docs/BUILDING.md` pour les options (`MH`, `OXR`, `CC`, `CXX`, `STRIP`, `--payload`, etc.).
+See `docs/BUILDING.md` for options (`MH`, `OXR`, `CC`, `CXX`, `STRIP`, `--payload`, etc.).
 
-## Tests
+## Testing
 
-- Tests du launcher : `python tools/build_launcher.py --compiler <llvm-mingw-bin> --tests`
-  (dossiers de jeu factices, état isolé, clé de registre temporaire ; ne touche pas aux réglages du jeu).
-- Vérifications de combat isolées : `python tools/build_combat_checks.py --compiler <llvm-mingw-bin> --deps deps`
-- Tests Python des outils : `python tools/<nom>_test.py` (ex. `python tools/alpha_defaults_test.py`).
-- Quick-tests contre le jeu (optionnel, Wine + `GOTVR_TEST_GAME_EXE`) : `sh tools/qt.sh <tests>`.
-- Ne jamais lancer le jeu, un simulateur ou une session VR sans que je le demande explicitement :
-  le test réel se fait par moi, sur mon PC, avec la branche `all-features`.
+- Launcher tests: `python tools/build_launcher.py --compiler <llvm-mingw-bin> --tests`
+  (fake game folders, isolated state, temporary registry key; game settings are untouched).
+- Isolated combat checks: `python tools/build_combat_checks.py --compiler <llvm-mingw-bin> --deps deps`
+- Python tool tests: `python tools/<name>_test.py` (e.g. `python tools/alpha_defaults_test.py`).
+- Game-backed quick tests (optional, Wine + `GOTVR_TEST_GAME_EXE`): `sh tools/qt.sh <tests>`.
+- Never launch the game, a simulator or a VR session unless I explicitly ask: real testing is done
+  by me, on my PC, with the `all-features` branch.
+- On Windows, `python3` may resolve to the Microsoft Store alias. If a script fails with
+  "Python was not found", set `PYTHON` to a real interpreter (e.g. `PYTHON=python sh tools/check_publish.sh --all`).
 
-## Style de code
+## Code style
 
-- C++17 sans exceptions ni RTTI (`-fno-exceptions -fno-rtti`), compilé avec `-Wall` : ne pas
-  introduire de nouveaux warnings.
-- Suivre le style existant : modules header-only dans `mod/src/`, commentaires courts expliquant
-  le *pourquoi* (adresses, bugs référencés), comportement « fail closed » (build de jeu inconnu →
-  passthrough XInput pur, aucun hook).
-- Fins de ligne : `*.sh`, `*.py`, `*.yml` en LF. `mod/gotvr.ini` et
-  `launcher/ui/defaults/owner-defaults.ini` en **CRLF, octet pour octet** (le launcher vérifie leur
-  SHA-256 dans `launcher/src/services.h`) : toute modification de ces fichiers doit mettre à jour
-  le hash correspondant.
-- Garder les modifications minimales et ciblées : chaque feature doit rester une PR lisible pour
-  le mainteneur d'origine.
+- C++17 without exceptions or RTTI (`-fno-exceptions -fno-rtti`), built with `-Wall`: do not
+  introduce new warnings.
+- Follow the existing style: header-only modules in `mod/src/`, short comments explaining the *why*
+  (addresses, referenced bugs), fail-closed behavior (unknown game build → pure XInput passthrough,
+  no hooks).
+- Line endings: `*.sh`, `*.py`, `*.yml` use LF. `mod/gotvr.ini` and
+  `launcher/ui/defaults/owner-defaults.ini` use **CRLF, byte for byte** (the launcher checks their
+  SHA-256 in `launcher/src/services.h`): any change to these files must update the matching hash.
+- Keep changes minimal and focused: each feature must stay a readable PR for the upstream maintainer.
 
-## Publication et sécurité
+## Publication and security
 
-- Le dépôt a un garde-fou de publication : `sh tools/check_publish.sh --all` (les nouveaux fichiers
-  doivent être stagés avant). Installer le hook pre-push avec `sh tools/install_hooks.sh`.
-- Ce garde-fou rejette : binaires (`.dll`, `.exe`, `.zip`, `.log`, ...), images non autorisées,
-  fichiers `*HANDOFF*`, adresses e-mail et chemins personnels Windows (dossier utilisateur, bibliothèque
-  Steam). Ne jamais écrire de chemin local personnel ni d'e-mail dans les fichiers versionnés.
-- Ne jamais committer d'exécutables, de DLL du jeu, de captures ou de logs.
-- `launcher/src/update.h` (`update::kRepo`) pointe vers `YouBungy/GhostofTsushimaVR` : ne pas le
-  modifier dans une branche `features/*` destinée à une PR.
+- The repository has a publication guard: `sh tools/check_publish.sh --all` (stage new files
+  first). Install the pre-push hook with `sh tools/install_hooks.sh`.
+- The guard rejects binaries (`.dll`, `.exe`, `.zip`, `.log`, ...), unapproved images, `*HANDOFF*`
+  files, email addresses and personal Windows paths (user profile folder, Steam library). Never
+  write a personal local path or an email address in tracked files.
+- Never commit executables, game DLLs, captures or logs.
+- `launcher/src/update.h` (`update::kRepo`) points to `YouBungy/GhostofTsushimaVR`: do not change
+  it in a `features/*` branch meant for a PR.
 
 ## CI / releases
 
-- `.github/workflows/release.yml` construit et **publie une release** à chaque push sur `main` qui
-  touche le mod, le launcher ou le build (les changements uniquement `docs/` / `*.md` sont ignorés).
-- Sur mon fork, ne pas déclencher de release (pas de workflow manuel, pas de code poussé sur `main`).
-  Les pushes sur `features/*` et `all-features` ne déclenchent pas ce workflow.
+- `.github/workflows/release.yml` builds and **publishes a release** on every push to `main` that
+  touches the mod, the launcher or the build (changes limited to `docs/` / `*.md` are ignored).
+- On my fork, do not trigger releases (no manual workflow runs, no code pushed to `main`).
+  Pushes to `features/*` and `all-features` do not trigger this workflow.
 
-## Commits et Pull Requests
+## Commits and Pull Requests
 
-- Messages de commit en anglais, à l'impératif, décrivant le comportement (style des commits upstream,
-  ex. « Keep GPU crash tracing buildable with older MinGW SDKs »).
-- Avant une PR : build du mod et du launcher OK, tests concernés OK, `sh tools/check_publish.sh --all` OK,
-  et le diff contre `upstream/main` ne contient que la feature.
-- Ne pas ouvrir de PR vers upstream sans ma demande explicite.
+- Commit messages in English, imperative mood, describing behavior (matching upstream style,
+  e.g. "Keep GPU crash tracing buildable with older MinGW SDKs").
+- Before a PR: mod and launcher build cleanly, relevant tests pass, `sh tools/check_publish.sh --all`
+  passes, and the diff against `upstream/main` contains only the feature.
+- Do not open a PR to upstream without my explicit request.
