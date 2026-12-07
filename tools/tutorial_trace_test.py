@@ -50,7 +50,7 @@ namespace vrin{
 static std::atomic<u64>forceUntil{0},forceFrom{0},guardButtonUntil{0},guardButtonReadUntil{0};static std::atomic<u32>forceMask{0};
 @FORCED@
 static XINPUT_GAMEPAD last{},wanted{},promptObserved{};static DWORD packet=0;struct XS{DWORD packet;XINPUT_GAMEPAD g;};
-static void promptPhysicalPad(const XINPUT_GAMEPAD &g){promptObserved=g;}
+static void promptPhysicalPad(const XINPUT_GAMEPAD &g){promptObserved=g;}template<class...T>static void cutsceneSkipPad(T&&...){}
 static std::atomic<unsigned> deliveredInput{0};
 static bool built=true,armMid=false,liveInput=true,rawAvailable=true;static bool manualThird(){return false;}
 static bool cinematicInput(){return cine;}

@@ -35,7 +35,7 @@ struct RawInput {bool valid=false,live=false;unsigned active=0,buttons[2]{};unsi
 static thread_local RawInput raw;static std::atomic<unsigned>serial{0};static bool active(){return false;}
 }
 template<class...T>static void tutorialTracePad(T&&...){}
-template<class...T>static void promptPhysicalPad(T&&...){}
+template<class...T>static void promptPhysicalPad(T&&...){}template<class...T>static void cutsceneSkipPad(T&&...){}
 
 #include <cstdio>
 #include <cstdlib>
