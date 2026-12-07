@@ -71,7 +71,7 @@ namespace cbt{namespace trainingNative{static std::atomic<u64>trainingPadSerial{
 static void logf(const char*,...){}
 static bool g_playFlat=false;
 namespace vrin{
-static void promptPhysicalPad(const XINPUT_GAMEPAD&){}
+static void promptPhysicalPad(const XINPUT_GAMEPAD&){}template<class...T>static void cutsceneSkipPad(T&&...){}
 @CONSTANTS@
 @WHEEL@
 static Wheel wheel;
