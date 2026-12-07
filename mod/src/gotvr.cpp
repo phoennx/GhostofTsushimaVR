@@ -277,7 +277,7 @@ static std::atomic<u64> g_jinHurtAt{0}, g_jinDownAt{0};
 static std::atomic<u64> g_gameParryAt{0};   // 0.18.70 Jin's parry reward message seen (the game parried)
 static std::atomic<int> g_noGameDraw{0}; static std::atomic<int> g_flatForce{0}; static std::atomic<int> g_flatProbeStep{-1}, g_flatProbeJ{-1}; static int g_subsHud = 1;   /* 29 Nov hud_subtitles_on_panel (read only) */ static int g_uiClearEng = 1;   // 0.18.97 hud_layer_clear_game_ui   // 0.18.96 sword_no_game_draw (swd)   // 0.19.0 g_flatForce: the flat SELF-DRAW test mode (dsc)
 static std::atomic<u8 *> g_flatJin{nullptr}; static std::atomic<int> g_flatKJ{591}, g_flatGB{637}; static std::atomic<float> g_flatD637{-1.0f}, g_flatParkCm{-1.0f}; static std::atomic<u64> g_flatD637At{0}; static std::atomic<int> g_jinMode{-1}; /* 0.22.257 the game's modes with Jin in the saddle: 15 (its Horse mode) and 11 (the opening's ride beside Lord Shimura - owner's new-game session of 16 Nov: mode 11 from 108055750 to 108128296, then 1 -> 15) */ static inline bool horseModeNow() { const int m = g_jinMode.load(); return m == 15 || m == 11; }   /* 0.19.21 Jin's controller mode (SetMode hook) */ static std::atomic<int> g_stanceOffReq{0}; static std::atomic<int> g_mythHoldDraw{0}, g_mythNoHits{0}, g_mythStandoff{0}; static std::atomic<float> g_soViewYaw{0.0f}; static std::atomic<int> g_soViewOk{0};   /* 0.19.29 the frozen standoff view yaw (deg) */ static std::atomic<u64> g_lastSwingAt{0}, g_lastSwingBeganAt{0}, g_drawnAt{0}; static std::atomic<u64> g_lastSwingBeganTick{0};   /* 27 Nov the stroke's start on GetTickCount64's clock (g_lastSwingBeganAt is on the tracker's QueryPerformanceCounter clock) - the after-parry fresh test only */   /* 0.19.20 the last recognised katana swing */ static std::atomic<u64> g_mythAnimUntil{0};   /* 0.19.16 the game's own mythic move plays (no mask, no body follow, no chest turn) */   /* 0.19.15 the mythic moves hold the draw chord / guard taps / katana cuts off */ static std::atomic<u64> g_drawFlipAt{0}; static std::atomic<int> g_drawFlipDir{0};   /* 0.19.5 when the game's sword left / came back to its park spot (1 = drawn) */   // 0.18.93 flat draw scan: Jin's model, the katana / drawn-sword joints, their distance in his own pose
-static float g_rideTorsoMaxDeg = 360.0f;   /* 29 Nov night ride_torso_turn_max_deg (read only); 22:18 (owner: "always rotates on horse, even beyond the 120 degree threshold"): no limit unless the key gives one under 180 */ static float g_rideSeat[6] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f}; static int g_rideSeatOk = 0;   /* 0.22.262 ride_seat: the saddle's upright line and the hips' seated place (cm, Jin's frame), saved by ride_upright */ static std::atomic<int> g_cineCur{0}; static std::atomic<int> g_katanaOnHip{-1}; static std::atomic<u64> g_trainingSwordEpoch{0};   /* 0.22.277 1 a gadget on 591 / 592 / 637, 0 none, -1 not known */   /* 0.22.277 the scene-owned camera as switched behind the host's black frame (scene_transition) */ static int g_cineJin = 1; static u32 g_skipHoldMs = 2000;   /* cutscene_skip_hold_ms */ static int g_rideOwnsView = 1;   /* 0.22.277 ride_owns_view */   /* 0.22.260 cutscene_jin_game_camera (owner, a new game's opening played twice, 16 Nov: "THEY STILL AREN'T ALWAYS FACING ME THE RIGHT WAY/THE CAMERA IS IN THE WRONG POSITION"; the opening run on the simulator: the whole ride through the camp is a cutscene - the game's mode 6, Jin driven by the scene's animation - with no bars, so nothing called it a cutscene and every shot whose camera was within 25 m of Jin was shown from inside his head: both hands on the reins, the gallop's lean, the view wherever the last shot left it): while the game's mode is 6 the game's own camera is shown, like any other cutscene, and each new shot is faced. A standoff stays first person. 0 = as before */ static inline bool cineJinNow();   /* Scene ownership survives head-dependent bar visibility; only native mode changes end it. */
+static float g_rideTorsoMaxDeg = 360.0f;   /* 29 Nov night ride_torso_turn_max_deg (read only); 22:18 (owner: "always rotates on horse, even beyond the 120 degree threshold"): no limit unless the key gives one under 180 */ static float g_rideSeat[6] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f}; static int g_rideSeatOk = 0;   /* 0.22.262 ride_seat: the saddle's upright line and the hips' seated place (cm, Jin's frame), saved by ride_upright */ static std::atomic<int> g_cineCur{0}; static std::atomic<int> g_katanaOnHip{-1}; static std::atomic<u64> g_trainingSwordEpoch{0};   /* 0.22.277 1 a gadget on 591 / 592 / 637, 0 none, -1 not known */   /* 0.22.277 the scene-owned camera as switched behind the host's black frame (scene_transition) */ static int g_cineJin = 1; static u32 g_skipHoldMs = 2000; static float g_skipSpeed = 20.0f;   /* cutscene_skip_hold_ms / cutscene_skip_speed */ static int g_rideOwnsView = 1;   /* 0.22.277 ride_owns_view */   /* 0.22.260 cutscene_jin_game_camera (owner, a new game's opening played twice, 16 Nov: "THEY STILL AREN'T ALWAYS FACING ME THE RIGHT WAY/THE CAMERA IS IN THE WRONG POSITION"; the opening run on the simulator: the whole ride through the camp is a cutscene - the game's mode 6, Jin driven by the scene's animation - with no bars, so nothing called it a cutscene and every shot whose camera was within 25 m of Jin was shown from inside his head: both hands on the reins, the gallop's lean, the view wherever the last shot left it): while the game's mode is 6 the game's own camera is shown, like any other cutscene, and each new shot is faced. A standoff stays first person. 0 = as before */ static inline bool cineJinNow();   /* Scene ownership survives head-dependent bar visibility; only native mode changes end it. */
 static std::atomic<u64> g_sheathedAt{0};   /* 0.19.63 your katana sheathed since (0 = not sheathed) */
 static std::atomic<u64> g_hitDiagAt{0}; static std::atomic<u64> g_nHitDiag{0}; static std::atomic<u64> g_realHitAt{0}, g_ourHitAt{0}; static std::atomic<u64> g_gameClangAt{0};   /* 0.22.128 the game posted the block clang itself (VR) */   /* 0.22.127 the hit-sound learner: a real blow of Jin's / one of ours landed */   /* 0.22.126 HITFX: the sounds the game posts after each of your landed blows (diagnostic, log only) */
 static std::atomic<u64> g_autoSheatheWin{0};   /* 0.19.91 until when the game's own put-away of its hidden sword is due / running */
@@ -875,7 +875,7 @@ static void loadConfig() {
         g_pairCapMax = g_pairCap; if (!GetPrivateProfileStringW(L"gotvr", L"xr_game_fps_adaptive", L"", t, 16, ini)) WritePrivateProfileStringW(L"gotvr", L"xr_game_fps_adaptive", L"1", ini);
         g_paceAdaptive = GetPrivateProfileIntW(L"gotvr", L"xr_game_fps_adaptive", 1, ini) != 0;
         g_evenPace = GetPrivateProfileIntW(L"gotvr", L"xr_even_pacing", 0, ini) != 0 ? 1 : 0;   /* 29 Nov read only, off by default */ if (g_evenPace) logf("PACE: even pacing ON (xr_even_pacing 1) - the game runs at the headset's rate while it can make it and at exactly half while it cannot; turn the headset's motion smoothing on with it");
-        g_fgOptical = GetPrivateProfileIntW(L"gotvr", L"vr_frame_generation", 0, ini) == 1 ? 1 : 0; g_stowInBars = GetPrivateProfileIntW(L"gotvr", L"katana_stow_in_cutscene", 1, ini) != 0 ? 1 : 0; { const int w = GetPrivateProfileIntW(L"gotvr", L"native_fg_wait_ms", 20, ini); g_nativeFgWaitMs = w < 5 ? 5 : w > 100 ? 100 : w; } g_cineFace = GetPrivateProfileIntW(L"gotvr", L"cutscene_face_camera", 1, ini) != 0 ? 1 : 0; g_cineJin = GetPrivateProfileIntW(L"gotvr", L"cutscene_jin_game_camera", 1, ini) != 0 ? 1 : 0; { const int h = GetPrivateProfileIntW(L"gotvr", L"cutscene_skip_hold_ms", 2000, ini); g_skipHoldMs = h <= 0 ? 0 : h < 500 ? 500 : h > 10000 ? 10000 : h; }   /* read only: 0 = A passes through cutscenes as before */ g_rideOwnsView = GetPrivateProfileIntW(L"gotvr", L"ride_owns_view", 1, ini) != 0 ? 1 : 0;   /* 0.22.277 */
+        g_fgOptical = GetPrivateProfileIntW(L"gotvr", L"vr_frame_generation", 0, ini) == 1 ? 1 : 0; g_stowInBars = GetPrivateProfileIntW(L"gotvr", L"katana_stow_in_cutscene", 1, ini) != 0 ? 1 : 0; { const int w = GetPrivateProfileIntW(L"gotvr", L"native_fg_wait_ms", 20, ini); g_nativeFgWaitMs = w < 5 ? 5 : w > 100 ? 100 : w; } g_cineFace = GetPrivateProfileIntW(L"gotvr", L"cutscene_face_camera", 1, ini) != 0 ? 1 : 0; g_cineJin = GetPrivateProfileIntW(L"gotvr", L"cutscene_jin_game_camera", 1, ini) != 0 ? 1 : 0; { const int h = GetPrivateProfileIntW(L"gotvr", L"cutscene_skip_hold_ms", 2000, ini); g_skipHoldMs = h <= 0 ? 0 : h < 500 ? 500 : h > 10000 ? 10000 : h; const int x = GetPrivateProfileIntW(L"gotvr", L"cutscene_skip_speed", 20, ini); g_skipSpeed = (float)(x < 1 ? 1 : x > 50 ? 50 : x); }   /* read only: 0 = A passes through cutscenes as before; speed 1 = no fast-forward */ g_rideOwnsView = GetPrivateProfileIntW(L"gotvr", L"ride_owns_view", 1, ini) != 0 ? 1 : 0;   /* 0.22.277 */
         {   // 0.22.254 the multiplier OFXR is asked for (as the host reads it, render_bridge.h): its per-app profile for the host, else its profile folder's own file
             wchar_t p[MAX_PATH]; int tr = -1; swprintf(p, MAX_PATH, L"%ls\\OFXR\\profiles\\Profiles\\GoTVRHost.exe.ini", g_dir); if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) tr = (int)GetPrivateProfileIntW(L"ofxr", L"triple_frame_gen", -1, p);
             if (tr < 0) { swprintf(p, MAX_PATH, L"%ls\\OFXR\\profiles\\ofxr-bridge.ini", g_dir); if (GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES) tr = (int)GetPrivateProfileIntW(L"ofxr", L"triple_frame_gen", -1, p); }
@@ -4112,7 +4112,41 @@ static void applyPreset(int k, bool show = true) {
 // bit 1 c[6], bit 2 c[0xE], bit 3 c[0x12], bit 4 (near.txt only, diagnostic) dt c[0] / c[10] too (the candidates for the VFX update's own delta; dt c[0] stays 1e-4)
 std::atomic<int> g_frozenKeep{0}; static std::atomic<u64> g_frozenKeepN{0};
 std::atomic<int> g_sfClockKeep{0}; std::atomic<u64> g_sfClockKeepN{0};   // 0.22.167 S2 same-frame: the second (right) render's clock fields kept (bits as fclk; 0 = as before)
+static bool cutsceneNow();
+// Cutscene fast-forward (cutscene_skip.h, cutscene_skip_speed): the game clock gets its own time-scale request - slot 0x11 of
+// the clock's 28 (0x56F340 multiplies them; the game itself uses 0, 2, 4, 6-9, 0x10, 0x15, 0x16, 0x18-0x1B) - and a scene's
+// playback time (0x5B9A60, read from its audio position, so the clock alone cannot move it) advances as many times faster.
+namespace cinefwd {
+static std::atomic<float> speed{1.0f};   // set by the pad; applied on the game thread
+static bool ok = false; static SRWLOCK lk = SRWLOCK_INIT;
+typedef float (*FnTime)(void *); static FnTime oTime;
+struct Track { void *p; cutscene_skip::Playback b; }; static Track tr[8]; static int nTr = 0;
+static float want() { return cutsceneNow() ? speed.load(std::memory_order_relaxed) : 1.0f; }
+static void scale(float *clock) {   // game thread, from the clock update
+    static float applied = 1.0f; const float s = want();
+    if (!ok || s == applied) return;
+    ((void (*)(float *, int, float))(g_base + GV_RVA(0x56F340)))(clock, 0x11, s); applied = s;
+    logf("CUTSCENE: fast-forward %s (x%.0f)", s > 1.0f ? "on" : "off", s);
+}
+static float hTime(void *p) {
+    const float raw = oTime(p), s = want();
+    AcquireSRWLockExclusive(&lk); float out = raw;
+    if (s <= 1.0f) nTr = 0;
+    else {
+        int i = 0; while (i < nTr && tr[i].p != p) i++;
+        if (i < nTr) out = tr[i].b.step(raw, s);
+        else if (nTr < 8) tr[nTr++] = {p, {raw, raw}};
+    }
+    ReleaseSRWLockExclusive(&lk); return out;
+}
+static void install() {
+    static const Sig set{"clock time scale", GV_RVA(0x56F340), "4C 63 D2 4C 8B C1 F3 42 0F 10 AC 91 84 00 00 00 0F 2E EA 74"},
+        get{"scene playback time", GV_RVA(0x5B9A60), "F3 0F 10 41 6C 0F 57 C9 0F 2F C1 73 05 F3 0F 10 41 68 C3"};
+    const MH_STATUS st = g_skipSpeed > 1.0f && checkSig(set) && checkSig(get) ? MH_CreateHook(g_base + get.rva, (void *)hTime, (void **)&oTime) : MH_ERROR_NOT_EXECUTABLE;
+    ok = st == MH_OK; logf("CUTSCENE: fast-forward x%.0f on a full hold of A (cutscene_skip_speed) - hook %s", g_skipSpeed, MH_StatusToString(st)); }
+}
 static void hClock(float *c) {
+    if ((u8 *)c == g_base + RVA_CLOCK && !g_freezeNow.load()) cinefwd::scale(c);
     if (!g_freezeNow.load() || (u8 *)c != g_base + RVA_CLOCK) { oClock(c); return; }
     const int k = g_frozenKeep.load(std::memory_order_relaxed);
     if (!(k & 16)) { c[0] = 1e-4f; c[10] = c[0xc] * 1e-4f; } if (!(k & 1)) c[2] = 0; if (!(k & 2)) c[6] = 0; if (!(k & 4)) c[0xe] = 0; if (!(k & 8)) c[0x12] = 0; if (k) g_frozenKeepN++;
@@ -27551,6 +27585,11 @@ bool vrin::gameplayFacingReady(){
 void vrin::alignViewToGame(){viewTurn.setHold(0);catching=false;bleedUntil=0;headingReset=true;m_recenterYaw=1;moveCapture(150);fp::bodyAlignArm(2);logf("controls: scene/load exit aligned headset yaw to native gameplay facing; height and position unchanged");}
 void vrin::recenterView() { vrin::moveCapture(150); m_recenter = 1; if (S) InterlockedIncrement(&S->theaterRecenter); g_flatCut = 2; occ::reseed(); logf("controls: wheel -> recenter view (F11)"); }
 void vrin::hudToggle() { ui::hudBoostUntil = GetTickCount64() + 6000; ui::hudHidden = 0; ui::placeReq = 1; logf("controls: HUD panel placed in front of you (left hand at the head + trigger)"); }
+// A native cutscene (not a standoff, the pause menu or a load): A belongs to the hold-to-skip there.
+static bool cutsceneNow() {
+    return !g_playFlat && !g_mythStandoff.load() && !ui::pausedTick.load() && !ui::loadingTick.load() &&
+        (g_activityMode.load() == scripted_activity::Cutscene || g_cineCur.load() != 0 || g_jinMode.load() == 6);
+}
 namespace vrin {
 struct XS { DWORD packet; XINPUT_GAMEPAD g; };
 // 0.22.44 (owner: "the game randomly did a dance of wrath without my input and went third person"; u0243: Jin's health fell to 1.0 (a lethal blow survived) ->
@@ -27583,14 +27622,12 @@ static bool startupPad(DWORD, u8 *st, bool realOk) {
 static std::atomic<HWND> padWindow{nullptr};
 static std::atomic<unsigned> deliveredInput{0};
 #include "native_prompt_route.inc"
-// Hold A in a cutscene to skip it (cutscene_skip.h). A native cutscene owns the pad (not a standoff, the pause
-// menu or a load), so A belongs to the hold there; the host draws the ring from skipHold.
+// Hold A in a cutscene to skip it (cutscene_skip.h); the host draws the ring from skipHold.
 static void cutsceneSkipPad(XINPUT_GAMEPAD &g, u64 now) {
-    static cutscene_skip::Hold skip; u32 progress = 0;
-    const bool scene = g_skipHoldMs && !g_playFlat && !g_mythStandoff.load() && !ui::pausedTick.load() && !ui::loadingTick.load() &&
-        (g_activityMode.load() == scripted_activity::Cutscene || g_cineCur.load() != 0 || g_jinMode.load() == 6);
+    static cutscene_skip::Hold skip; u32 progress = 0; const bool scene = g_skipHoldMs && cutsceneNow();
     const bool a = skip.step(scene, (g.wButtons & XB_A) != 0, now, g_skipHoldMs, progress);
     if (scene) g.wButtons = (WORD)((g.wButtons & ~XB_A) | (a ? XB_A : 0));
+    cinefwd::speed.store(skip.forward ? g_skipSpeed : 1.0f, std::memory_order_relaxed);
     if (S && (progress || S->skipHold)) { S->skipHold = (LONG)progress; S->skipHoldAt = (LONG)(u32)now; }
 }
 static bool padImpl(DWORD, u8 *st, bool realOk) {
@@ -33533,6 +33570,7 @@ static DWORD WINAPI worker(void *) {
 #endif
     if (g_cfg.xr == 4 && !g_playFlat) z0::celestialQuery::install();
     if (g_cfg.xr == 4 && !g_playFlat) camlb::install();   // 0.22.226 cutscene_bars_scale
+    if (!g_playFlat) cinefwd::install();   // cutscene_skip_speed
     if (g_cfg.xr == 4 && !g_playFlat) ui::installSubtitles();   // 29 Nov hud_subtitles_on_panel
     if (g_cfg.xr == 4 && !g_playFlat) windfix::install();   // 0.22.230
     if (g_cfg.xr == 4 && !g_playFlat) shadowowner::install();
