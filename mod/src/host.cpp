@@ -524,36 +524,38 @@ static int g_afwTransSrc = 2; static float g_afwTransMin = 8.0f / 15.0f, g_afwTr
 static int g_afwFixedEye = 0;   // 0.18.26 afw_fixed_eye (the game reads the same key): 1 = the left eye rendered every tick, the right always warped
 // AFW late pick (afw_late_pick_us, default 3000; 0 = off). The pick takes only eye images the GPU has finished at that instant, right after
 // xrWaitFrame. An image finishing a little later was replaced by the next one before it was ever shown, and the other eye warped an old image
-// for a frame (AFW/10s: "missed headset frames" = "the same eye twice in a row", on a GPU half idle). With no new image ready while AFW is
-// taking them, wait for the one in flight up to the budget: on its fence once the game has presented it, else in 250 us steps. The game's
+// for a frame (AFW/10s: "missed headset frames" = "the same eye twice in a row", on a GPU half idle). When the next image is DUE - its pose
+// ticket as old as the last image's was when it was taken - and not finished, wait for it up to the budget: on its fence once the game has
+// presented it, else in 250 us steps. Never for an image not yet due: that would take every image a frame younger, and the game's time from
+// pose to pick would shrink by a whole frame (a first try waited for any new image: 7.2 missed frames a second instead of 3.6). The game's
 // pose is already published, so only this frame's submit moves; an on-time frame never waits.
-static u32 g_afwLatePickUs = 3000; static u64 g_afwLastNative = 0, g_afwLastNativeUs = 0;   // the last new native image AFW took (its fence) and when
+static u32 g_afwLatePickUs = 3000, g_afwLastTicket = 0, g_afwLastAge = 0; static u64 g_afwLastNativeUs = 0;   // the last new native image AFW took: its ticket, its age then, when
 namespace latepick { static u64 waits, rescued, waitUs, maxUs; }
-static u64 newestEyeFence() {
-    u64 m = 0;
-    for (auto &eye : S->slot) for (auto &s : eye) { u64 f = 0; u32 g = 0, fl = 0;
-        if (gvRead(&s.seq, [&] { f = s.fence; g = s.gen; fl = s.flags; }) && (LONG)g == texGen && !(fl & (GV_SLOT_FLAT | GV_SLOT_THEATER)) && f > m) m = f; }
-    return m; }
+// the newest finished eye image with a ticket from `due` on (true), and the newest presented one still drawing (pending fence, 0 = none)
+static bool dueEyeImage(u32 due, u64 done, u64 &pending) {
+    bool ready = false; pending = 0;
+    for (auto &eye : S->slot) for (auto &s : eye) { u64 f = 0; u32 g = 0, fl = 0, t = 0;
+        if (!gvRead(&s.seq, [&] { f = s.fence; g = s.gen; fl = s.flags; t = s.ticket; }) || (LONG)g != texGen || !f || !t || (fl & (GV_SLOT_FLAT | GV_SLOT_THEATER)) || (int)(t - due) < 0) continue;
+        if (f <= done) ready = true; else if (f > pending) pending = f; }
+    return ready; }
 static void afwLatePick(u64 t0) {
     static const HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     static const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);   // null before Windows 10 1803: off (a coarse timer would overshoot the budget)
     {   static u64 last = 0; const u64 now = GetTickCount64(); if (!last) last = now;
-        if (now - last >= 10000) { last = now; if (latepick::waits) logf("AFW LATE PICK/10s: %llu frames had no new eye image at the pick - %llu got it within %u us (mean %.2f ms, max %.2f ms after xrWaitFrame), the rest showed an old one",
+        if (now - last >= 10000) { last = now; if (latepick::waits) logf("AFW LATE PICK/10s: %llu frames found their due eye image unfinished at the pick - %llu got it within %u us (mean %.2f ms, max %.2f ms after xrWaitFrame), the rest showed an old one",
             (unsigned long long)latepick::waits, (unsigned long long)latepick::rescued, g_afwLatePickUs, latepick::rescued ? latepick::waitUs / 1000.0 / latepick::rescued : 0.0, latepick::maxUs / 1000.0);
             latepick::waits = latepick::rescued = latepick::waitUs = latepick::maxUs = 0; } }
-    if (!ev || !timer) return;
-    u64 nw = newestEyeFence(), done = gameFence->GetCompletedValue();
-    if (nw > g_afwLastNative && nw <= done) return;
+    const u32 due = g_afwLastTicket + 1;
+    if (!ev || !timer || (int)((u32)S->poseFrame - due) < (int)g_afwLastAge) return;   // not due yet in this rhythm
+    u64 pending; if (dueEyeImage(due, gameFence->GetCompletedValue(), pending)) return;
     latepick::waits++;
     for (;;) {
         const u64 now = hostCpuUs(); if (now >= t0 + g_afwLatePickUs) return;
-        const bool pending = nw > g_afwLastNative;   // presented, the GPU still drawing it
         u64 step = t0 + g_afwLatePickUs - now; if (!pending && step > 250) step = 250;
-        LARGE_INTEGER due; due.QuadPart = -(LONGLONG)step * 10; if (!SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) return;
-        if (pending && FAILED(gameFence->SetEventOnCompletion(nw, ev))) return;
+        LARGE_INTEGER dt; dt.QuadPart = -(LONGLONG)step * 10; if (!SetWaitableTimer(timer, &dt, 0, nullptr, nullptr, FALSE)) return;
+        if (pending && FAILED(gameFence->SetEventOnCompletion(pending, ev))) return;
         const HANDLE hs[2] = {timer, ev}; WaitForMultipleObjects(pending ? 2 : 1, hs, FALSE, INFINITE);   // a stale event only costs one more look
-        nw = newestEyeFence(); done = gameFence->GetCompletedValue();
-        if (nw > g_afwLastNative && nw <= done) { const u64 w = hostCpuUs() - t0; latepick::rescued++; latepick::waitUs += w; if (w > latepick::maxUs) latepick::maxUs = w; return; }
+        if (dueEyeImage(due, gameFence->GetCompletedValue(), pending)) { const u64 w = hostCpuUs() - t0; latepick::rescued++; latepick::waitUs += w; if (w > latepick::maxUs) latepick::maxUs = w; return; }
     }
 }
 static int g_afwPlainFringe = 0;   // 0.18.25 afw_plain_fringe (xrafw.h resolve, afwmath fringePickNear): the other eye's plain warp - a silhouette's fringe texel shows the surface its destination point is on (no outline left one parallax step behind); 0 = 0.18.24
@@ -1141,7 +1143,7 @@ static void frame() {
     if(!transitionRead)imageEpoch=S->renderEpoch;
     static LONG priorEpoch=0;
     if(priorEpoch!=imageEpoch){afw::lastKey[0].ok=afw::lastKey[1].ok=false;priorEpoch=imageEpoch;}
-    if (g_afwLatePickUs && S->afwOn && useGame && gameFresh && gameFence && g_afwLastNative && hostCpuUs() - g_afwLastNativeUs < 50000) afwLatePick(frameWaitDone);   // AFW late pick: only while AFW is taking images
+    if (g_afwLatePickUs && S->afwOn && useGame && gameFresh && gameFence && g_afwLastTicket && g_afwLastAge && g_afwLastAge <= 4 && hostCpuUs() - g_afwLastNativeUs < 50000) afwLatePick(frameWaitDone);   // AFW late pick: only while AFW is taking images
     Shown cand[2][3]; u64 done = gameFence ? gameFence->GetCompletedValue() : 0;
     // Inspect metadata without claiming GPU images in every rendering mode.
     // The chosen native pair or independent eye is borrowed and revalidated below.
@@ -1202,7 +1204,7 @@ static void frame() {
                   const float qb[4] = {v[1 - a].pose.orientation.x, v[1 - a].pose.orientation.y, v[1 - a].pose.orientation.z, v[1 - a].pose.orientation.w}, pb[3] = {v[1 - a].pose.position.x, v[1 - a].pose.position.y, v[1 - a].pose.position.z};
                   afwDst = afw::otherEye(pick[a].pose, qa, pa, qb, pb); afwDst3 = afw::otherEye(pick[a].imgPose, qa, pa, qb, pb); }
                 leadNote(fs.predictedDisplayTime, pick[0]);
-                { static int lastA = -1; static u64 lastF = 0; if (pick[a].fence != lastF) { lastF = g_afwLastNative = pick[a].fence; g_afwLastNativeUs = hostCpuUs(); afw::nNative++; if (a == lastA) afw::nRepeat++; lastA = a; afw::noteTicket(pick[a].ticket, (u32)S->poseFrame); } } }   // 0.18.2 a new native image; the same eye twice in a row = a repeat   // 0.18.0 (u0255: "prediction lead 4.2 ms, new pairs reach the display 41.7 ms after"): the lead keeps adapting in AFW - it was only measured on the paired path
+                { static int lastA = -1; static u64 lastF = 0; if (pick[a].fence != lastF) { lastF = pick[a].fence; g_afwLastTicket = pick[a].ticket; g_afwLastAge = (u32)S->poseFrame - pick[a].ticket; g_afwLastNativeUs = hostCpuUs(); afw::nNative++; if (a == lastA) afw::nRepeat++; lastA = a; afw::noteTicket(pick[a].ticket, (u32)S->poseFrame); } } }   // 0.18.2 a new native image; the same eye twice in a row = a repeat   // 0.18.0 (u0255: "prediction lead 4.2 ms, new pairs reach the display 41.7 ms after"): the lead keeps adapting in AFW - it was only measured on the paired path
             else { afw::nSkips++; S->hostAfwSkips++; pres::refuse[letterbox ? 0 : !dtex[t] ? 1 : pick[a].dFrame != pick[a].frame ? 2 : 3]++; } } else pres::refuse[4]++; }   /* 0.18.72 A: why no eye is AFW's this present */
     if (afwWant) {} else if (S->mode == 4) {
       // Native stereo discovers metadata without monopolising all six destinations,
