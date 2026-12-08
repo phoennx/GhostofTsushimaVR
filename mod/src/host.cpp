@@ -558,21 +558,6 @@ static void afwLatePick(u64 t0) {
         if (dueEyeImage(due, gameFence->GetCompletedValue(), pending)) { const u64 w = hostCpuUs() - t0; latepick::rescued++; latepick::waitUs += w; if (w > latepick::maxUs) latepick::maxUs = w; return; }
     }
 }
-// Same-frame pair pick stats (measurement only): each new native pair's pose ticket against the last one shown. A pair shown again and then a
-// jump of two tickets is the late-pair signature - the late pair was finished just after the pick, then replaced by the next before it was shown
-// (AFW's "missed headset frames" = "the same eye twice in a row"). Log: PAIRS/10s.
-namespace pairstat { static u64 fresh, again, step1, step2, stepMore, againSkip; static u32 lastTicket; static bool lastAgain; }
-static void pairStats(const Shown &p) {
-    using namespace pairstat;
-    {   static u64 last = 0; const u64 now = GetTickCount64(); if (!last) last = now;
-        if (now - last >= 10000) { last = now; if (fresh) logf("PAIRS/10s: new native pairs shown %llu, the previous pair shown again %llu | pose ticket +1 %llu, +2 %llu (after a pair shown again: %llu - a late pair skipped), +3 or more %llu",
-            (unsigned long long)fresh, (unsigned long long)again, (unsigned long long)step1, (unsigned long long)step2, (unsigned long long)againSkip, (unsigned long long)stepMore);
-            fresh = again = step1 = step2 = stepMore = againSkip = 0; } }
-    if (!p.valid || !p.ticket || (p.flags & (GV_SLOT_FLAT | GV_SLOT_THEATER))) { lastTicket = 0; lastAgain = false; return; }
-    if (p.ticket == lastTicket) { again++; lastAgain = true; return; }
-    fresh++; const u32 d = p.ticket - lastTicket;
-    if (lastTicket) { if (d == 1) step1++; else if (d == 2) { step2++; if (lastAgain) againSkip++; } else if (d < 1000u) stepMore++; }
-    lastTicket = p.ticket; lastAgain = false; }
 static int g_afwPlainFringe = 0;   // 0.18.25 afw_plain_fringe (xrafw.h resolve, afwmath fringePickNear): the other eye's plain warp - a silhouette's fringe texel shows the surface its destination point is on (no outline left one parallax step behind); 0 = 0.18.24
 static int g_afwPlain = 1; static int g_afwPlainTrans = 1; static float g_afwPlainEdge = 1.2f;   // 0.18.23 afw_plain_edge_dilate: the other eye's plain warp moves a silhouette texel with the near thing beside it (no detached second outline)
 static int g_srcOwn1 = 0;   /* 0.18.59 audit 2226 FIX 1: afw_src_own_record - resolve 1 also warps every source from the image's own record (pose / frame tag / flags) instead of the shown[] copy; default 0 (resolve 3 always does) */
@@ -1266,7 +1251,6 @@ static void frame() {
         break;
       }
     }
-    if (!afwWant && S->mode == 4 && useGame) pairStats(pick[0]);   // PAIRS/10s (measurement only)
     // A world0-only cinematic bridge is presentation reuse, not a fresh render
     // from the new epoch. Keep the released image/pose and its owned lease; a
     // genuine new native pair always wins and all guide histories still retire.
