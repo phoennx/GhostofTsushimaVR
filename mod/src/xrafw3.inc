@@ -260,22 +260,20 @@ bool r3movingOwn(C3 f,C3 h) {
   }
   return true;
 }
-// One pixel's decision at the target point P (pixels): the candidate the ladder takes, not its colour. P is a pixel centre in the
-// full-size compose, the centre of a 2 x 2 block in the half-size decision pass (afw_r3_half). false = the native layer's own texel
-// (resolve 1's answer). smp: P is the beat line's 1-in-256 sample (its counters).
-struct R3D { uint cls; bool wb, wf, have; float2 wu; float tz; };
-bool r3decide(float2 P, bool smp, out R3D r) {
-  r.cls = 7u; r.wb = false; r.wf = true; r.have = false; r.wu = float2(0, 0); r.tz = 1e30;
-  float2 ud = P / sz.xy; int2 px = int2(P); int2 mx = int2(sz.zw) - 1; int2 m = min(int2(ud * sz.zw), mx);
+PO ps3(float4 pos : SV_Position) {
+  float2 ud = pos.xy / sz.xy; int2 px = int2(pos.xy); int2 mx = int2(sz.zw) - 1; int2 m = min(int2(ud * sz.zw), mx);
+  bool smp = ((uint)(pos.x) & 15u) == 0u && ((uint)(pos.y) & 15u) == 0u;
   bool layerOn = hprm.x > 0.5;   // 0.18.57 R3-3: the game's native hero layer is present in this warp (eye B's own hands drawn this tick)
-  if (layerOn) { uint v = MA.Load(int3(m, 0)); if (v > 3u && (v & 2u) != 0u) { if (smp) InterlockedAdd(CNT[19], 1u); return false; } }   // 0.18.57 R3-3 (audit 2119 note 9a): the layer's OWN texel only (was +-2 map texels: the ring round the hands - the owner's outline - went to resolve 1's ladder uncounted); counted
+  if (layerOn) { uint v = MA.Load(int3(m, 0)); if (v > 3u && (v & 2u) != 0u) { if (smp) InterlockedAdd(CNT[19], 1u); return ps(pos); } }   // 0.18.57 R3-3 (audit 2119 note 9a): the layer's OWN texel only (was +-2 map texels: the ring round the hands - the owner's outline - went to resolve 1's ladder uncounted); counted
   float tol = R3_TOLMUL * max(1.0, sz.x / sz2.x); C3 cF = r3cand(false, px, ud, tol);
   // A valid fresh foreground wins unconditionally when own-eye still shading
   // and the native layer are off. Do not refine/validate a held candidate that
   // cannot affect this pixel. Preserve class-0 tint, counters and output depth.
   [branch] if (r3enabled(67108864u) && !layerOn && cF.ok && cF.fg && (hprm.w >= -0.5 || (hprm.w < -1.5 && !r3movingPossible(cF)))) {
+    float3 fresh=r3plain(false,cF.su);
+    if ((((int)(prm.y+0.5))&1)!=0) fresh=lerp(fresh,float3(0,0.8,0),0.5);
     if(smp) InterlockedAdd(CNT[8],1u);
-    r.cls = 0u; r.wu = cF.su; r.have = true; r.tz = cF.tz; return true;
+    return po((which&1u)!=0u?lin(fresh):fresh,cF.tz<1e29?dP.w/cF.tz:0.0);
   }
   C3 cH = r3cand(true, px, ud, tol);
   bool stale = false; if (cH.have && cH.err < R3_NEARMISS && cH.sz < 1e29) { float2 uf; float mz; if (r3toA(r3heldW(cH.su, cH.sz, cH.fg), uf, mz) && all(uf >= 0.0) && all(uf < 1.0)) { int2 f = int2(uf * sz2.xy);
@@ -318,20 +316,20 @@ bool r3decide(float2 P, bool smp, out R3D r) {
     if (r3toA(r3heldW(cH.su, cH.sz, true), uf, mz) && all(uf >= 0.0) && all(uf < 1.0))
       hiddenHeldForeground = r3z(false, int2(uf * sz2.xy)) < mz * (1.0 - R3_STALE) - 0.005;
   }
-  int cls = 7; bool hv = false; float tz = 1e30; bool wb = false, wf = true; float2 wu = float2(0, 0);   /* the chosen sample: source, uv, foreground (wf true = no footprint) */
+  int cls = 7; float3 c = float3(0, 0, 0); float tz = 1e30; bool wb = false, wf = true; float2 wu = float2(0, 0);   /* the chosen sample: source, uv, foreground (wf true = no footprint) */
   // 0.18.57 R3-3 (plan 0c.1, audit 2119 note 9b): with the native layer present it IS the hands - rules 1 / 2 only where it is missing, and
   // no fresh / held foreground texel may land outside it as "world" (a second hand); counted (CNT[20])
   bool fgOut = layerOn && ((cF.ok && cF.fg) || (cH.ok && cH.fg));
   if (smp && fgOut) InterlockedAdd(CNT[20], 1u);
-  if (!layerOn && hprm.w < -0.5 && cF.ok && cF.fg && cH.ok && cH.fg && !stale && (hprm.w > -1.5 ? abs(cH.tz-cF.tz)<=0.03*cF.tz+0.005 : r3movingOwn(cF,cH))) { cls=4;hv = true; wb = true; wu = cH.su; wf = cH.fg;tz=cH.tz;if(smp)InterlockedAdd(CNT[22],1u); }
-  else if (!layerOn && cF.ok && cF.fg) { cls = 0; hv = true; wb = false; wu = cF.su; wf = cF.fg; tz = cF.tz; }
-  else if (hiddenHeldForeground) { cls = 4;   /* 0.18.61: anywhere on the held hands once moved by grips (guide 7 rule 2) */ hv = true; wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
-  else if (cH.ok && !cH.fg && !stale && !freshNearer) { cls = 1; hv = true; wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
-  else if (cH.have && !cH.ok && !cH.fg && cH.err < R3_NEARMISS && !stale && cF.ok && !cF.fg && cF.tz > cH.tz * (1.0 + R3_STALE)) { cls = 6; hv = true; wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
-  else if (cF.ok && !(layerOn && cF.fg)) { cls = 2; hv = true; wb = false; wu = cF.su; wf = cF.fg; tz = cF.tz; }
-  else if (cH.ok && !stale && !(layerOn && cH.fg)) { cls = 3; hv = true; wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
+  if (!layerOn && hprm.w < -0.5 && cF.ok && cF.fg && cH.ok && cH.fg && !stale && (hprm.w > -1.5 ? abs(cH.tz-cF.tz)<=0.03*cF.tz+0.005 : r3movingOwn(cF,cH))) { cls=4;c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg;tz=cH.tz;if(smp)InterlockedAdd(CNT[22],1u); }
+  else if (!layerOn && cF.ok && cF.fg) { cls = 0; c = r3plain(false, cF.su); wb = false; wu = cF.su; wf = cF.fg; tz = cF.tz; }
+  else if (hiddenHeldForeground) { cls = 4;   /* 0.18.61: anywhere on the held hands once moved by grips (guide 7 rule 2) */ c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
+  else if (cH.ok && !cH.fg && !stale && !freshNearer) { cls = 1; c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
+  else if (cH.have && !cH.ok && !cH.fg && cH.err < R3_NEARMISS && !stale && cF.ok && !cF.fg && cF.tz > cH.tz * (1.0 + R3_STALE)) { cls = 6; c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
+  else if (cF.ok && !(layerOn && cF.fg)) { cls = 2; c = r3plain(false, cF.su); wb = false; wu = cF.su; wf = cF.fg; tz = cF.tz; }
+  else if (cH.ok && !stale && !(layerOn && cH.fg)) { cls = 3; c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
   else { bool wF = cF.have && !cF.fg && cF.err < R3_NEARMISS, wH = cH.have && !cH.fg && !stale && cH.err < R3_NEARMISS;
-    if (wF || wH) { bool useH = wH && (!wF || cH.err <= cF.err); cls = 6; hv = true; wb = useH; wu = useH ? cH.su : cF.su; wf = useH ? cH.fg : cF.fg; tz = useH ? cH.tz : cF.tz; }
+    if (wF || wH) { bool useH = wH && (!wF || cH.err <= cF.err); cls = 6; c = useH ? r3plain(true, cH.su) : r3plain(false, cF.su); wb = useH; wu = useH ? cH.su : cF.su; wf = useH ? cH.fg : cF.fg; tz = useH ? cH.tz : cF.tz; }
     else { float bz = -1.0; int bs = -1; float2 bu = float2(0, 0); int offs[6] = { 4, 8, 16, 32, 64, 128 }; int2 sw = int2(sz.xy) / 2;
       bool lastF=cF.have && cF.err<R3_NEARMISS && (!cF.fg || r3enabled(2097152u)) && !(layerOn && cF.fg);
       bool lastH=cH.have && cH.err<R3_NEARMISS && !stale && (!cH.fg || r3enabled(2097152u)) && !(layerOn && cH.fg);
@@ -363,41 +361,12 @@ bool r3decide(float2 P, bool smp, out R3D r) {
             float zz=s.z<1e29?s.z:1e30;if(zz>bz){bz=zz;bs=si;bu=s.xy;}
           }
         }
-      if (bs >= 0) { float cw, ch; if (bs == 1) CB.GetDimensions(cw, ch); else CA.GetDimensions(cw, ch); float2 bq = (floor(bu * float2(cw, ch)) + 0.5) / float2(cw, ch); cls = 5; hv = true; wb = bs == 1; wu = bq; wf = false; tz = bz; }
-      else if ((cF.have && cF.err<R3_NEARMISS && (!cF.fg || r3enabled(2097152u)) && !(layerOn && cF.fg)) || (cH.have && cH.err<R3_NEARMISS && !stale && (!cH.fg || r3enabled(2097152u)) && !(layerOn && cH.fg))) { bool useH = cH.have && cH.err<R3_NEARMISS && !stale && (!cH.fg || r3enabled(2097152u)) && !(layerOn && cH.fg) && (!cF.have || cF.err>=R3_NEARMISS || (!r3enabled(2097152u) && cF.fg) || (layerOn && cF.fg) || cH.err < cF.err); cls = 7;   /* 0.18.58 R3-5 (audit 2119 note 10, 1819 6a): last resort is bounded by the same near-miss tolerance; never display an arbitrarily misplaced sample */ hv = true; wb = useH; wu = useH ? cH.su : cF.su; wf = useH ? cH.fg : cF.fg; tz = useH ? cH.tz : cF.tz; } } }
+      if (bs >= 0) { float cw, ch; if (bs == 1) CB.GetDimensions(cw, ch); else CA.GetDimensions(cw, ch); float2 bq = (floor(bu * float2(cw, ch)) + 0.5) / float2(cw, ch); cls = 5; c = r3plain(bs == 1, bq); wb = bs == 1; wu = bq; wf = false; tz = bz; }
+      else if ((cF.have && cF.err<R3_NEARMISS && (!cF.fg || r3enabled(2097152u)) && !(layerOn && cF.fg)) || (cH.have && cH.err<R3_NEARMISS && !stale && (!cH.fg || r3enabled(2097152u)) && !(layerOn && cH.fg))) { bool useH = cH.have && cH.err<R3_NEARMISS && !stale && (!cH.fg || r3enabled(2097152u)) && !(layerOn && cH.fg) && (!cF.have || cF.err>=R3_NEARMISS || (!r3enabled(2097152u) && cF.fg) || (layerOn && cF.fg) || cH.err < cF.err); cls = 7;   /* 0.18.58 R3-5 (audit 2119 note 10, 1819 6a): last resort is bounded by the same near-miss tolerance; never display an arbitrarily misplaced sample */ c = useH ? r3plain(true, cH.su) : r3plain(false, cF.su); wb = useH; wu = useH ? cH.su : cF.su; wf = useH ? cH.fg : cF.fg; tz = useH ? cH.tz : cF.tz; } } }
+  [branch] if (!wf && r3enabled(1073741824u) && (wb ? (which & 4096u) != 0u : (which & 2048u) != 0u)) c = r3footprint(wb, wu, c);   // afw_r3_world_color_footprint: world shading without hand-marked colour taps
+  if ((((int)(prm.y + 0.5)) & 1) != 0) { float3 tc[8] = { float3(0, 0.8, 0), float3(0.5, 0.5, 0.5), float3(0.1, 0.3, 1), float3(1, 0.1, 0.1), float3(1, 1, 0), float3(1, 0, 1), float3(0, 1, 1), float3(0, 0, 0) }; if (cls != 1) c = lerp(c, tc[cls], 0.5); }   // the tint (guide 14.2): green F hands, none H world, blue F world, red H fallback, yellow H hands unseen, magenta fill, cyan near-miss, black none
   if (smp) InterlockedAdd(CNT[8u + (uint)cls], 1u);   // the beat line: 1 pixel in 256 per class
   if (smp && cls == 7 && !(cF.have && cF.err<R3_NEARMISS && (!cF.fg || r3enabled(2097152u)) && !(layerOn && cF.fg)) && !(cH.have && cH.err<R3_NEARMISS && !stale && (!cH.fg || r3enabled(2097152u)) && !(layerOn && cH.fg))) InterlockedAdd(CNT[21], 1u);   // 0.18.60 audit 2317 note 9: class 7 with no candidate at all (black) apart from the last resort
-  if (smp && cls != 1 && cls != 0 && cH.have && !cH.fg) InterlockedAdd(CNT[!cH.ok ? 16u : stale ? 17u : 18u], 1u);   // 0.18.56 audit 2119 note 8: why the held world was not taken (none within tolerance / stale / the fresh one nearer)
-  r.cls = (uint)cls; r.wb = wb; r.wf = wf; r.have = hv; r.wu = wu; r.tz = tz; return true; }
-float3 r3shade(R3D d) {
-  float3 c = d.have ? r3plain(d.wb, d.wu) : float3(0, 0, 0);
-  [branch] if (d.have && !d.wf && r3enabled(1073741824u) && (d.wb ? (which & 4096u) != 0u : (which & 2048u) != 0u)) c = r3footprint(d.wb, d.wu, c);   // afw_r3_world_color_footprint: world shading without hand-marked colour taps
-  if ((((int)(prm.y + 0.5)) & 1) != 0) { float3 tc[8] = { float3(0, 0.8, 0), float3(0.5, 0.5, 0.5), float3(0.1, 0.3, 1), float3(1, 0.1, 0.1), float3(1, 1, 0), float3(1, 0, 1), float3(0, 1, 1), float3(0, 0, 0) }; if (d.cls != 1u) c = lerp(c, tc[d.cls], 0.5); }   // the tint (guide 14.2): green F hands, none H world, blue F world, red H fallback, yellow H hands unseen, magenta fill, cyan near-miss, black none
-  return c; }
-PO r3out(R3D d) { float3 c = r3shade(d); return po((which & 1u) != 0u ? lin(c) : c, d.tz < 1e29 ? dP.w / d.tz : 0.0); }
-PO ps3(float4 pos : SV_Position) { R3D d; if (!r3decide(pos.xy, ((uint)(pos.x) & 15u) == 0u && ((uint)(pos.y) & 15u) == 0u, d)) return ps(pos); return r3out(d); }
-// afw_r3_half: the ladder runs once per 2 x 2 block (ps3d, at the seed maps' size) - the depth it reads is the render's, about 0.67 x the output
-// per axis, so the full-size ladder decided every surface ~2.2 times. The compose (ps3h) interpolates the four decisions round each pixel and keeps
-// the result only where all four took the same candidate kind from the same image and the interpolated source point, checked and corrected once
-// as r3refine does, lands within 0.5 px of the pixel; anywhere else (silhouettes, fills, the native layer) the pixel runs the full ladder.
-// Decision texel (RGBA16_UINT): source uv in 1/65535, -, cls | 8 held image | 16 foreground | 32 a candidate | 64 the layer's.
-Texture2D<uint4> DEC : register(t11);
-uint4 ps3d(float4 pos : SV_Position) : SV_Target0 { const uint2 h = (uint2)pos.xy; R3D d; const bool own = r3decide(pos.xy * 2.0, (h.x & 7u) == 0u && (h.y & 7u) == 0u, d);
-  return uint4((uint)round(saturate(d.wu.x) * 65535.0), (uint)round(saturate(d.wu.y) * 65535.0), 0u, d.cls | (d.wb ? 8u : 0u) | (d.wf ? 16u : 0u) | (d.have ? 32u : 0u) | (own ? 0u : 64u)); }
-PO ps3h(float4 pos : SV_Position) {
-  const int2 hm = int2(sz.xy) / 2 - 1; const float2 g = pos.xy * 0.5 - 0.5, f = frac(g); const int2 i0 = int2(floor(g));
-  const uint4 q0 = DEC.Load(int3(clamp(i0, int2(0, 0), hm), 0)), q1 = DEC.Load(int3(clamp(i0 + int2(1, 0), int2(0, 0), hm), 0));
-  const uint4 q2 = DEC.Load(int3(clamp(i0 + int2(0, 1), int2(0, 0), hm), 0)), q3 = DEC.Load(int3(clamp(i0 + int2(1, 1), int2(0, 0), hm), 0));
-  R3D d; d.cls = q0.w & 7u; d.wb = (q0.w & 8u) != 0u; d.wf = (q0.w & 16u) != 0u; d.have = true; d.wu = float2(0, 0); d.tz = 1e30;
-  bool fast = (q0.w & 96u) == 32u && d.cls <= 4u && q1.w == q0.w && q2.w == q0.w && q3.w == q0.w;   // a real candidate of one kind (no fill, near miss or last resort)
-  [branch] if (fast) {
-    const float2 dsz = float2(r3dsz(d.wb)), ud = pos.xy / sz.xy; const float2 u0 = q0.xy / 65535.0, u1 = q1.xy / 65535.0, u2 = q2.xy / 65535.0, u3 = q3.xy / 65535.0;
-    fast = all(abs(u1 - u0) * dsz <= 4.0) && all(abs(u2 - u0) * dsz <= 4.0) && all(abs(u3 - u0) * dsz <= 4.0);   // one surface: neighbouring decisions ~1.3 texels apart
-    float2 s = lerp(lerp(u0, u1, f.x), lerp(u2, u3, f.x), f.y);
-    [unroll] for (int i = 0; i < 2 && fast; i++) { bool fg; const float z = r3refineSample(d.wb, clamp(int2(s * dsz), int2(0, 0), int2(dsz) - 1), fg); float2 m; float tz;
-      fast = fg == d.wf && r3map(d.wb, s, z, fg, m, tz); const float2 e = (ud - m) * sz.xy;
-      if (fast && dot(e, e) <= 0.25) { d.wu = s; d.tz = tz; break; }
-      fast = fast && i == 0; s = saturate(s + (ud - m)); } }
-  if (!fast) { if (((uint)(pos.x) & 15u) == 0u && ((uint)(pos.y) & 15u) == 0u) InterlockedAdd(CNT[23], 1u); if (!r3decide(pos.xy, false, d)) return ps(pos); }   // CNT[23]: the full ladder's share (the decisions counted the classes)
-  return r3out(d); }
+  if (((uint)(pos.x) & 15u) == 0u && ((uint)(pos.y) & 15u) == 0u && cls != 1 && cls != 0 && cH.have && !cH.fg) InterlockedAdd(CNT[!cH.ok ? 16u : stale ? 17u : 18u], 1u);   // 0.18.56 audit 2119 note 8: why the held world was not taken (none within tolerance / stale / the fresh one nearer)
+  return po((which & 1u) != 0u ? lin(c) : c, tz < 1e29 ? dP.w / tz : 0.0); }
 )HLSL"

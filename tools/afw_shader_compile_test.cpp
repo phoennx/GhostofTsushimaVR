@@ -6,10 +6,10 @@ int main() {
     HMODULE dc=LoadLibraryW(L"d3dcompiler_47.dll");
     auto compile=dc?(afw::FnCompileA)(void*)GetProcAddress(dc,"D3DCompile"):nullptr;
     if(!compile) return 2;
-    const char* entries[]={"vs","ps","clr","splat","dup","emask","ident","tclr","tsplat","tidx","hsplat","ps2","seedvs","seedps","ps3","ps3d","ps3h"};
-    const char* profiles[]={"vs_5_0","ps_5_0","cs_5_0","cs_5_0","ps_5_0","cs_5_0","cs_5_0","cs_5_0","cs_5_0","cs_5_0","cs_5_0","ps_5_0","vs_5_0","ps_5_0","ps_5_0","ps_5_0","ps_5_0"};
+    const char* entries[]={"vs","ps","clr","splat","dup","emask","ident","tclr","tsplat","tidx","hsplat","ps2","seedvs","seedps","ps3"};
+    const char* profiles[]={"vs_5_0","ps_5_0","cs_5_0","cs_5_0","ps_5_0","cs_5_0","cs_5_0","cs_5_0","cs_5_0","cs_5_0","cs_5_0","ps_5_0","vs_5_0","ps_5_0","ps_5_0"};
     int failed=0;
-    for(int i=0;i<17;i++) { ID3DBlob *blob=nullptr,*errors=nullptr;
+    for(int i=0;i<15;i++) { ID3DBlob *blob=nullptr,*errors=nullptr;
         auto hr=compile(afw::kSrc,sizeof afw::kSrc-1,"afw",nullptr,nullptr,entries[i],profiles[i],(1u<<15),0,&blob,&errors);
         printf("%s: %s\n",entries[i],SUCCEEDED(hr)?"PASS":"FAIL");
         if(SUCCEEDED(hr) && (afw::shaderSourceHash()!=afw::kAfwSourceHash || blob->GetBufferSize()!=afw::kAfwShaders[i].size || memcmp(blob->GetBufferPointer(),afw::kAfwShaders[i].data,blob->GetBufferSize()))) {printf("CACHE MISMATCH\n");failed++;}
