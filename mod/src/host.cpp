@@ -529,7 +529,10 @@ static int g_afwFixedEye = 0;   // 0.18.26 afw_fixed_eye (the game reads the sam
 // presented it, else in 250 us steps. Never for an image not yet due: that would take every image a frame younger, and the game's time from
 // pose to pick would shrink by a whole frame (a first try waited for any new image: 7.2 missed frames a second instead of 3.6). The game's
 // pose is already published, so only this frame's submit moves; an on-time frame never waits.
+// A GPU that cannot hold the rate (render_size 2656 + DLSS preset K: 78 of 90 frames, 36 of 55 waits in 10 s timed out) leaves most waits
+// empty, and each one only pushes this frame's warp 3 ms later. Two timed-out waits within 1 s stop the waiting for 2 s.
 static u32 g_afwLatePickUs = 3000, g_afwLastTicket = 0, g_afwLastAge = 0; static u64 g_afwLastNativeUs = 0;   // the last new native image AFW took: its ticket, its age then, when
+static u64 g_afwPickMissUs = 0, g_afwPickOffUntilUs = 0;   // the last timed-out wait, the end of the pause
 // the newest finished eye image with a ticket from `due` on (true), and the newest presented one still drawing (pending fence, 0 = none)
 static bool dueEyeImage(u32 due, u64 done, u64 &pending) {
     bool ready = false; pending = 0;
@@ -542,9 +545,10 @@ static void afwLatePick(u64 t0) {
     static const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);   // null before Windows 10 1803: off (a coarse timer would overshoot the budget)
     const u32 due = g_afwLastTicket + 1;
     if (!ev || !timer || (int)((u32)S->poseFrame - due) < (int)g_afwLastAge) return;   // not due yet in this rhythm
-    u64 pending; if (dueEyeImage(due, gameFence->GetCompletedValue(), pending)) return;
+    u64 pending; if (dueEyeImage(due, gameFence->GetCompletedValue(), pending) || hostCpuUs() < g_afwPickOffUntilUs) return;
     for (;;) {
-        const u64 now = hostCpuUs(); if (now >= t0 + g_afwLatePickUs) return;
+        const u64 now = hostCpuUs();
+        if (now >= t0 + g_afwLatePickUs) { if (now - g_afwPickMissUs < 1000000) g_afwPickOffUntilUs = now + 2000000; g_afwPickMissUs = now; return; }
         u64 step = t0 + g_afwLatePickUs - now; if (!pending && step > 250) step = 250;
         LARGE_INTEGER dt; dt.QuadPart = -(LONGLONG)step * 10; if (!SetWaitableTimer(timer, &dt, 0, nullptr, nullptr, FALSE)) return;
         if (pending && FAILED(gameFence->SetEventOnCompletion(pending, ev))) return;
