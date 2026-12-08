@@ -21944,7 +21944,8 @@ static void frame(fp::ArmPub &ap) {
             vrin::thrAllowed = fp::activeNow && shade::gameplayNow() && !g_mythStandoff.load() && !g_playFlat && !fp::ridingNow.load() && !g_ghOn.load() && !duel_pouch::active(g_base) ? 1 : 0;
             vrin::thrKatanaFree = sys.state == sword::S_SHEATHED && !sys.onHilt ? 1 : 0; vrin::thrRightOnHilt = sys.onHilt ? 1 : 0;
             vrin::thrLeftFree = !sys.onSheath && !twoHand ? 1 : 0;   // 0.22.58 (owner: "both hands can grab kunai / any throwable"): the left hand takes one when it holds neither the sheath nor the hilt
-            if (vrin::thrHeld[1].load()) in.noGrab = true; if (vrin::thrHeld[0].load()) in.leftBusy = true; }
+            if (vrin::thrHeld[1].load()) in.noGrab = true; if (vrin::thrHeld[0].load()) in.leftBusy = true;
+            if (vrin::grapHeld.load()) in.noGrab = true; }   // the grappling hook in the right hand: its aim may cross the hilt without taking it
         { const int jmT = g_jinMode.load(); in.noDraw = jmT == 4 || jmT == 18;   /* 0.19.57 (owner: "make sure the player can't pull out their sword when on ropes/logs") */
               static bool told = false; if (in.noDraw && sys.onHilt && sys.state == sword::S_SHEATHED) { if (!told) { told = true; logf("katana: no draw on a beam / log / rope (Jin's mode %d) - the blade stays in", jmT); } } else if (!in.noDraw) told = false; } { static u64 m17At = 0; if (g_jinMode.load() == 17) m17At = GetTickCount64(); in.noSheath = (m17At && GetTickCount64() - m17At < 700) || g_ghOn.load() != 0;
               // 30 Nov (owner: the mouth took his blade twice in a fight - 1438 ms after the last RECOGNISED swing start but in the tick his blade met an enemy's weapon at

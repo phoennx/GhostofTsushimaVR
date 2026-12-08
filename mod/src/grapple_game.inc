@@ -13,7 +13,7 @@ static std::atomic<int> want{0};                  // a ray to cast in this tick 
 static float rayFrom[3], rayTo[3];                // world, game units
 static bool queried = false, hitOk = false; static float hitP[3], hitN[3];
 static int hitAge = 1000;                         // ticks since the last answered query
-static u64 seenFire = 0, nQueries = 0, nHits = 0, nFailed = 0, nNoQuery = 0;
+static u64 seenFire = 0, nQueries = 0, nHits = 0, nFailed = 0, nNoQuery = 0, nLenient = 0;
 static bool shown = false;
 struct Pull { bool on = false; float target[3]{}, windowP[3]{}; u64 at = 0, windowAt = 0, logAt = 0; float limitS = 0; };
 static Pull pull;
@@ -34,9 +34,16 @@ static void afterWorldQuery(u8 *manager) {
     contact_native::acquiring = true;
     const auto st = segment_query::closest((segment_query::Function)contact_native::original, manager, &ray, 1, {filter, (void *)fp::heroPtr()}, scratch, &hit);
     contact_native::acquiring = false;
-    queried = true; nQueries++; hitOk = st == segment_query::Status::Ok && hit.touching;
-    if (st != segment_query::Status::Ok) nFailed++;
-    if (hitOk) { memcpy(hitP, hit.point, 12); memcpy(hitN, hit.normal, 12); nHits++; }
+    nQueries++;
+    if (st == segment_query::Status::Ok) { queried = true; hitOk = hit.touching; if (hitOk) { memcpy(hitP, hit.point, 12); memcpy(hitN, hit.normal, 12); nHits++; } return; }
+    // The strict check is the contact solver's (one unit-normal hit, nothing linked). A refused answer still carries this ray's nearest
+    // hit for aiming: its point and fraction when sane, the normal made unit (or back along the ray). Otherwise the last hit is kept.
+    nFailed++; const segment_query::NativeHit *p = scratch.heads[0];
+    if (st != segment_query::Status::InvalidResult || !segment_query::owns(p, scratch) || !segment_query::finite3(p->point) || !std::isfinite(p->fraction) || p->fraction < 0 || p->fraction > 1) return;
+    float n[3] = {p->normal[0], p->normal[1], p->normal[2]}; const float l = segment_query::finite3(n) ? sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) : 0.0f;
+    for (int k = 0; k < 3; k++) n[k] = l > 0.1f ? n[k] / l : rayFrom[k] - rayTo[k];
+    if (l <= 0.1f) { const float m = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]); if (!(m > 0)) return; for (float &v : n) v /= m; }
+    queried = true; hitOk = true; memcpy(hitP, p->point, 12); memcpy(hitN, n, 12); nHits++; nLenient++;
 }
 static void hide() { if (shown && S) { gvPublishGrapple(S, world_spark_event::Event{}); shown = false; } }
 static void stop(u8 *hero, const char *why) {
@@ -68,8 +75,8 @@ static void tick() {
         gvPublishGrapple(S, e); shown = true;
     } else hide();
     if (held) { static u64 told = 0; if (now - told > 1000) { told = now;
-        logf("GRAPPLE/s: %s | queries %llu, hits %llu, failed %llu, ticks without a world query %llu", aimed ? "aimed at a surface" : dirOk ? "nothing within reach" : "no room-to-world map yet",
-             (unsigned long long)nQueries, (unsigned long long)nHits, (unsigned long long)nFailed, (unsigned long long)nNoQuery);
+        logf("GRAPPLE/s: %s | queries %llu, hits %llu, refused by the strict check %llu (of them read anyway %llu), ticks without a world query %llu", aimed ? "aimed at a surface" : dirOk ? "nothing within reach" : "no room-to-world map yet",
+             (unsigned long long)nQueries, (unsigned long long)nHits, (unsigned long long)nFailed, (unsigned long long)nLenient, (unsigned long long)nNoQuery);
         if (aimed) logf("   GRAPPLE aim: hit %.1f m away, normal %.2f %.2f %.2f", sqrtf((hitP[0] - rayFrom[0]) * (hitP[0] - rayFrom[0]) + (hitP[1] - rayFrom[1]) * (hitP[1] - rayFrom[1]) + (hitP[2] - rayFrom[2]) * (hitP[2] - rayFrom[2])) / U, hitN[0], hitN[1], hitN[2]); } }
     const u64 fs = vrin::grapFireSeq.load();
     if (fs != seenFire) { seenFire = fs;
