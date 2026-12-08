@@ -207,7 +207,7 @@ static void cancelDuelThrows() {
 static const int THR_KUNAI_AMMO = 18;   // the quick-fire ammo kind the game's wheel sets for the kunai (D-pad left), read at 0x1CE2D44 (research 0.22.57)
 static int thrSelected() { return g_base ? *(volatile int *)(g_base + GV_RVA(0x1CE2D44)) : -1; }
 // The grappling hook (grapple.h): held, its aim (room: the right controller's pointing ray), each trigger press; read by the game thread (grapple_game.inc)
-static grapple::Cfg grapCfg; static grapple::Sys grapSys; static int grapOn = 1, grapMethod = 1; static float grapRangeM = 40.0f, grapSpeed = 15.0f;
+static grapple::Cfg grapCfg; static grapple::Sys grapSys; static int grapOn = 1, grapMethod = 1; static float grapRangeM = 40.0f, grapSpeed = 15.0f, grapCarryDrag = 0.3f;
 static std::atomic<int> grapHeld{0}, grapTrig{0}; static std::atomic<float> grapFrom[3] = {}, grapDir[3] = {}; static std::atomic<u64> grapFireSeq{0};
 static bow::Cfg bowCfg; static bow::Sys bowSys; static int bowOn = 1; static u32 bowLongDir = 0x8 /* D-pad right: the long bow */, bowHalfDir = 0x1 /* D-pad up: the half bow (owner) */, bowSwitchDir = 0x8;
 // 0.19.60 where the bow points (room space, unit): the arrow's line from the string hand through the bow hand while one is drawn, else the
@@ -325,7 +325,7 @@ static void loadCfg(const wchar_t *ini) {
     str("throw", "1", b, 128); thrOn = atoi(b) != 0;   /* 0.22.57 throwables (phase 1: the kunai at the right hip) */
     str("grapple", "1", b, 128); grapOn = atoi(b) != 0; str("grapple_pull_method", "1", b, 128); grapMethod = atoi(b) == 2 ? 2 : 1;   /* the grappling hook: 1 = Jin's velocity, 2 = his position */
     grapCfg.sideM = flt("grapple_chest_side_m", 0.15f, -0.4f, 0.4f); grapCfg.downM = flt("grapple_chest_down_m", 0.30f, 0.1f, 0.9f); grapCfg.fwdM = flt("grapple_chest_fwd_m", 0.08f, -0.3f, 0.4f);
-    grapCfg.grabM = flt("grapple_grab_m", 0.18f, 0.04f, 0.4f); grapRangeM = flt("grapple_range_m", 40.0f, 2.0f, 150.0f); grapSpeed = flt("grapple_speed_mps", 15.0f, 1.0f, 60.0f);
+    grapCfg.grabM = flt("grapple_grab_m", 0.18f, 0.04f, 0.4f); grapRangeM = flt("grapple_range_m", 40.0f, 2.0f, 150.0f); grapSpeed = flt("grapple_speed_mps", 15.0f, 1.0f, 60.0f); grapCarryDrag = flt("grapple_carry_drag", 0.3f, 0.0f, 10.0f);   /* the momentum kept after letting go mid-pull fades by this per second */
     str("throw_gadgets", "1", b, 128); gwOn = atoi(b) != 0;   /* 0.22.80 the ghost weapons from the pouch behind your back */
     str("throw_quick_at_hip", "1", b, 128); thrQuickHip = atoi(b) != 0;   /* 0.22.92 kunai / sticky / smoke at the hip (X / Y), the pouch for the aimed three */
     str("throw_arc_mode", "1", b, 128); thrCfg.arcMode = atoi(b) < 0 ? 0 : atoi(b) > 3 ? 3 : atoi(b);   /* 0.22.80 0 off, 1 the free hand raised, 2 its trigger, 3 always */
