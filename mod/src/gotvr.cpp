@@ -28759,6 +28759,8 @@ static bool copyInto(void *ctx, u32 idx, const D3D12_TEXTURE_COPY_LOCATION &dst)
 }
 } // namespace bbmap
 #include "swapchain_queue.h"
+#include "render_lifetime.h"
+#include "light_upload_guard.inc"
 #include "gpu_fault.h"
 namespace meter { static void onNative(IDXGISwapChain *self); static void *nsc; static IDXGISwapChain3 *sc; }
 namespace wui { static void publish(int k, u32 frame); }   // 0.19.49 below
@@ -28812,7 +28814,7 @@ static void *nscRaw;
 static void hookNative(void *swap=nullptr,bool publisher=true);
 static bool hooked = false;
 static CRITICAL_SECTION cs;   // init / texture rebuild / copy are mutually exclusive (native Present may be another thread)
-static void *native(PFN_slGetNativeInterface fn, void *p) { void *n = nullptr; if (fn && p && fn(p, &n) == 0 && n) return n; return p; }
+static void *native(PFN_slGetNativeInterface fn, void *p) { return render_lifetime::borrow<IUnknown>(fn,p); }
 
 static void releaseTextures() {
     rsz::observeSize(0,0);
@@ -33983,6 +33985,8 @@ static DWORD WINAPI worker(void *) {
         else logf("VR AO: stereo XeGTAO projection hook ready");
     }
     if (g_cfg.xr == 4 && !g_playFlat) cinematicLens::install();
+    if (g_cfg.xr == 4 && !g_playFlat)
+        logf("LIGHT UPLOAD: %s",light_upload_guard::install()?"four scene light copies guarded":"layout unsupported, native unchanged");
 #ifdef GOTVR_ISOLATED_VR_TEST
     if (g_cfg.xr == 4 && !g_playFlat) r1::particleSubmitScan::install();
     if (g_cfg.xr == 4 && !g_playFlat) z0::flareDiagnostics::install();
@@ -39105,6 +39109,7 @@ static int selfTestGameImage(const wchar_t *exePath, bool layoutOnly) {
         {RVA_OCC_VIEWFN, (void *)occ::hOccView, (void **)&occ::oOccView, "Occ_View (foliage culling gets the engine view)"},
     };
     int bad = 0;
+    if(game_layout::updated && !light_upload_guard::install()){logf("FAIL: scene light upload layout or hook");++bad;}
     if(!aoProjection::install()){logf("FAIL: XeGTAO layout or hook");++bad;}
     if(!sun_range::install()||!sun_range::installFit()){logf("FAIL: directional cascade layout or hook");++bad;}
     for (auto &h : hooks) {
