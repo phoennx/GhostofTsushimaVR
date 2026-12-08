@@ -1285,7 +1285,7 @@ static defense_recoil::EnemyMotion g_recoilEnemy;
 #include "bowprop.h"   // 0.19.62 the bow / arrow props carried by the VR hands
 #include "uifit.h"   // 0.19.63 the bow's HUD pieces found in the UI image
 namespace wmap { static bool dirToWorld(const float *l, float *w); static bool toLocal(const float *w, float *l); }
-namespace grapple_game { static void tick(); static void afterWorldQuery(u8 *manager); static bool absorbFall(float damage); }   // the grappling hook (grapple_game.inc, after wmap)   // 0.19.63 (defined with the world UI); 0.22.65 toLocal
+namespace grapple_game { static void tick(); static void afterWorldQuery(u8 *manager); static bool absorbFall(float damage, bool deadly); }   // the grappling hook (grapple_game.inc, after wmap)   // 0.19.63 (defined with the world UI); 0.22.65 toLocal
 namespace arrow { static void tick(); }   // 0.19.63
 namespace bowaim { static void tick(); }   // 0.19.66
 namespace bowaim { namespace gwfly { static void tick(); } }   // 0.22.116 (inside bowaim, beside hAim)
@@ -11309,10 +11309,11 @@ namespace gdw { static bool nativeGuardWillPlay(u8 *enemy); static bool dropWant
 #include "native_charge_probe.inc"
 #endif
 static u64 hHandleHit(u8 *ch, u8 *d) {
-    // The grappling hook breaks a fall: the landing's damage (a hit on Jin with flags exactly 0x41, damage at +0x94; enemies' blows carry
-    // other bits) is zeroed while the hook's guard lasts - the reaction is still the game's (grapple_game.inc)
-    if (ch && ch == fp::heroPtr() && d && readable(d, 0xA8) && *(const u32 *)(d + 0x90) == 0x41 && grapple_game::absorbFall(rdF(d + 0x94)))
-        for (int k = 0; k < 5; k++) *(float *)(d + 0x94 + 4 * k) = 0.0f;
+    // The grappling hook breaks a fall: the landing's damage (a hit on Jin with flags exactly 0x41, damage at +0x94; a deadly fall is
+    // 0x400001 with -FLT_MAX; enemies' blows carry other bits) is zeroed while the hook's guard lasts, a deadly one made an ordinary landing
+    // first - the reaction is still the game's (grapple_game.inc)
+    if (ch && ch == fp::heroPtr() && d && readable(d, 0xA8)) { u32 &fl = *(u32 *)(d + 0x90);
+        if ((fl == 0x41 || fl == 0x400001) && grapple_game::absorbFall(rdF(d + 0x94), fl == 0x400001)) { fl = 0x41; for (int k = 0; k < 5; k++) *(float *)(d + 0x94 + 4 * k) = 0.0f; } }
     if(vrin::manualThird())return oHandleHit(ch,d);
     // 0.22.118 GUARD RESEARCH R3 (flat, debug_guard_research): Jin's blows reach the enemy here (0.22.117 looked at HitSubmit, which Jin's never pass);
     // each is logged with Jin's last action and the outcome the contact took (Jin's attack result, hero +0x9C8 -> +0x570 -> +0x678 -> +0x28); with the
