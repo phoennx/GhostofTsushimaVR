@@ -171,8 +171,22 @@ C3 r3cand(bool b, int2 px, float2 t, float tol) {
         float2 uv=proj(b?bT:aT,origin+direction*distance);
         if(!(distance>0) || any(int2(floor(uv*float2(dsz)))!=center))c.have=false;
       }
-      [loop]for(int dy=-2;dy<=2;dy++)[loop]for(int dx=-2;dx<=2;dx++) {
-        int2 p=center+int2(dx,dy);if(any(p<0)||any(p>=dsz))continue;
+      // An accepted texel holds the projection of this pixel's ray, so its square
+      // meets the ray's image: the line A x + B y + C = 0 in texels (the plane
+      // through the source eye and the ray). Walk the 5x5 block along that line,
+      // a step per texel on its major axis, at most three texels across; the
+      // texels it misses would all be rejected below. Accepting needs a nearer
+      // point on the same ray, so the walk's order keeps the result.
+      float4 sT=b?bT:aT;float3 n=cross(origin,direction);
+      float lA=n.x*(sT.y-sT.x)/float(dsz.x),lB=-n.y*(sT.z-sT.w)/float(dsz.y),lC=dot(n,float3(sT.x,sT.z,-1.0));
+      bool hx=abs(lB)>=abs(lA);float la=hx?lA:lB,lb=hx?lB:lA;int cM=hx?center.x:center.y,cm=hx?center.y:center.x;
+      bool hasLine=abs(lb)>1e-30;
+      [loop]for(int i=-2;i<=2;i++) {
+        int k0=cm-2,k1=cm+2;
+        [branch] if(hasLine) { float m0=-(la*float(cM+i)+lC)/lb,m1=-(la*float(cM+i+1)+lC)/lb;
+          k0=max(k0,(int)floor(clamp(min(m0,m1)-0.1,float(cm-3),float(cm+3))));k1=min(k1,(int)floor(clamp(max(m0,m1)+0.1,float(cm-3),float(cm+3)))); }
+        [loop]for(int k=k0;k<=k1;k++) {
+        int2 p=hx?int2(cM+i,k):int2(k,cM+i);if(any(p<0)||any(p>=dsz))continue;
         float dep=r3d(b,p);float z=dep>1e-7?(b?bP.w:aP.w)/dep:1e30;
         bool hero=b?(which&4096u)!=0u:(which&2048u)!=0u;
         bool fg=hero?(asuint(dep)&32u)!=0u:z<R3_BAND;
@@ -185,7 +199,7 @@ C3 r3cand(bool b, int2 px, float2 t, float tol) {
         if(!r3thinWorld(b,p,z))continue;
         float2 mapped;float tz;if(!r3map(b,uv,z,false,mapped,tz)||(c.ok && !(tz<c.tz)))continue;
         c.have=true;c.ok=true;c.fg=false;c.su=uv;c.sz=z;c.tz=tz;c.err=0;
-      }
+      }}
     }
   }
   return c; }
