@@ -252,7 +252,7 @@ static bool worldRay(void *world,const float *from,const float *to,const void *f
     static thread_local unsigned depth=0;
     ++depth;
     const bool found=originalWorldRay(world,from,to,filter,hit,normal,object,part,fraction);
-    if(!--depth)refreshAfterWorldQuery(static_cast<u8*>(world));
+    if(!--depth){refreshAfterWorldQuery(static_cast<u8*>(world));grapple_game::afterWorldQuery(static_cast<u8*>(world));}
     return found;
 }
 static int hook(u8 *manager,unsigned flags,unsigned count,const float *rays,
@@ -261,6 +261,7 @@ static int hook(u8 *manager,unsigned flags,unsigned count,const float *rays,
     const auto next=observer&&!acquiring?observer:original;
     const int result=next(manager,flags,count,rays,filter,heads,capacity,storage);
     acquire(manager,flags,count,filter,capacity,result);
+    if(result>=0)grapple_game::afterWorldQuery(manager);
     callerAddress=saved;return result;
 }
 static bool install(){
