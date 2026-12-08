@@ -530,7 +530,6 @@ static int g_afwFixedEye = 0;   // 0.18.26 afw_fixed_eye (the game reads the sam
 // pose to pick would shrink by a whole frame (a first try waited for any new image: 7.2 missed frames a second instead of 3.6). The game's
 // pose is already published, so only this frame's submit moves; an on-time frame never waits.
 static u32 g_afwLatePickUs = 3000, g_afwLastTicket = 0, g_afwLastAge = 0; static u64 g_afwLastNativeUs = 0;   // the last new native image AFW took: its ticket, its age then, when
-namespace latepick { static u64 waits, rescued, waitUs, maxUs; }
 // the newest finished eye image with a ticket from `due` on (true), and the newest presented one still drawing (pending fence, 0 = none)
 static bool dueEyeImage(u32 due, u64 done, u64 &pending) {
     bool ready = false; pending = 0;
@@ -541,21 +540,16 @@ static bool dueEyeImage(u32 due, u64 done, u64 &pending) {
 static void afwLatePick(u64 t0) {
     static const HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     static const HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);   // null before Windows 10 1803: off (a coarse timer would overshoot the budget)
-    {   static u64 last = 0; const u64 now = GetTickCount64(); if (!last) last = now;
-        if (now - last >= 10000) { last = now; if (latepick::waits) logf("AFW LATE PICK/10s: %llu frames found their due eye image unfinished at the pick - %llu got it within %u us (mean %.2f ms, max %.2f ms after xrWaitFrame), the rest showed an old one",
-            (unsigned long long)latepick::waits, (unsigned long long)latepick::rescued, g_afwLatePickUs, latepick::rescued ? latepick::waitUs / 1000.0 / latepick::rescued : 0.0, latepick::maxUs / 1000.0);
-            latepick::waits = latepick::rescued = latepick::waitUs = latepick::maxUs = 0; } }
     const u32 due = g_afwLastTicket + 1;
     if (!ev || !timer || (int)((u32)S->poseFrame - due) < (int)g_afwLastAge) return;   // not due yet in this rhythm
     u64 pending; if (dueEyeImage(due, gameFence->GetCompletedValue(), pending)) return;
-    latepick::waits++;
     for (;;) {
         const u64 now = hostCpuUs(); if (now >= t0 + g_afwLatePickUs) return;
         u64 step = t0 + g_afwLatePickUs - now; if (!pending && step > 250) step = 250;
         LARGE_INTEGER dt; dt.QuadPart = -(LONGLONG)step * 10; if (!SetWaitableTimer(timer, &dt, 0, nullptr, nullptr, FALSE)) return;
         if (pending && FAILED(gameFence->SetEventOnCompletion(pending, ev))) return;
         const HANDLE hs[2] = {timer, ev}; WaitForMultipleObjects(pending ? 2 : 1, hs, FALSE, INFINITE);   // a stale event only costs one more look
-        if (dueEyeImage(due, gameFence->GetCompletedValue(), pending)) { const u64 w = hostCpuUs() - t0; latepick::rescued++; latepick::waitUs += w; if (w > latepick::maxUs) latepick::maxUs = w; return; }
+        if (dueEyeImage(due, gameFence->GetCompletedValue(), pending)) return;
     }
 }
 static int g_afwPlainFringe = 0;   // 0.18.25 afw_plain_fringe (xrafw.h resolve, afwmath fringePickNear): the other eye's plain warp - a silhouette's fringe texel shows the surface its destination point is on (no outline left one parallax step behind); 0 = 0.18.24
