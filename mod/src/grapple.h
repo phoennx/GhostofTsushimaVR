@@ -54,6 +54,16 @@ static inline const char *pullEnd(float leftM, float arriveM, float elapsedS, fl
     if (windowS >= 0.3f && movedM < 0.05f) return "blocked";
     return nullptr;
 }
+// Something on the way (owner: "a pull got me stuck in a tree"): the game moved Jin under 40 % of the step the velocity we set asks for, three
+// ticks running - his collision is holding him, so stop pushing before he is forced into the obstacle. A step too small to tell resets it.
+struct Progress {
+    int slow = 0;
+    bool step(float moved, float expected, float minStep) {
+        if (!(expected > minStep)) { slow = 0; return false; }
+        slow = moved < 0.4f * expected ? slow + 1 : 0;
+        return slow >= 3;
+    }
+};
 static inline bool selfTest() {
     bool ok = true; Cfg c; Sys s; Out o; In in{};
     in.headQ[3] = 1; in.head[1] = 1.6f; in.valid = true; in.allowed = true;
@@ -68,6 +78,8 @@ static inline bool selfTest() {
     in.hand[0] = p[0]; in.grip = 0; s.step(in, c, o); in.allowed = false; in.grip = 1; s.step(in, c, o); ok &= !s.held;
     ok &= pullEnd(0.2f, 0.5f, 0.1f, 2, 0, 0) && !pullEnd(5, 0.5f, 0, 2, 0, 0) && !pullEnd(5, 0.5f, 0.2f, 2, 0, 0.2f);   // arrived; the first tick and a young window are not "blocked"
     ok &= pullEnd(5, 0.5f, 0.4f, 2, 0.01f, 0.3f) && !pullEnd(5, 0.5f, 0.4f, 2, 1, 0.3f) && pullEnd(5, 0.5f, 2.1f, 2, 1, 0.1f);
+    Progress g; ok &= !g.step(0, 10, 1) && !g.step(0, 10, 1) && g.step(0, 10, 1);   // three blocked ticks
+    g = Progress{}; ok &= !g.step(0, 10, 1) && !g.step(9, 10, 1) && !g.step(0, 10, 1) && !g.step(0, 10, 1) && !g.step(0, 0.5f, 1) && !g.step(0, 10, 1);   // free, or too small: reset
     return ok;
 }
 } // namespace grapple

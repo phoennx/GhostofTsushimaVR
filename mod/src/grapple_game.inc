@@ -9,6 +9,8 @@
 //  - inertia (owner: "letting go of the hook mid-way, Jin drops straight down and loses his forward momentum"): let go of the trigger
 //    (or the hook) mid-pull and Jin keeps his level velocity while he is in the air (mode 2), fading by grapple_carry_drag per second, for
 //    3 s at most; the fall itself stays the game's. Arriving (or being blocked) still stops him there.
+//  - obstacles: the pull and the momentum both stop as soon as the game holds Jin back (grapple::Progress: under 40 % of the step asked,
+//    three ticks running) - pushing on made him tunnel into trees.
 //  - fall guard (owner: "jumping off a cliff and using the grapple, I should take no fall damage"): from a pull until Jin has been off the
 //    air (mode 2) for 1 s, the landing's damage is zeroed (absorbFall, from the HandleHit hook: flags 0x41 alone, as every logged fall).
 //    grapple_pull_method 1 (default) sets his velocity (+0x1E0, the float3 projectiles fly by), 2 moves his position (+0x180) by each
@@ -59,11 +61,20 @@ static void afterWorldQuery(u8 *manager) {
 static void hide() { if (shown && S) { gvPublishGrapple(S, world_spark_event::Event{}); shown = false; } }
 struct Carry { bool on = false; float v[2]{}; u64 at = 0; };
 static Carry carry;
+static grapple::Progress prog; static float progP[3], progExp = 0;   // where Jin was last tick, the step our velocity asked for (game units)
+static float stepS() { const float dt = *(const float *)(g_base + GV_RVA(0x1489DF8)); return dt > 0 && dt < 0.1f ? dt : 0.0f; }
+static bool held_back(const float *P, bool level, float U) {   // this tick's step against the last one asked; records this tick
+    float m = 0; for (int k = 0; k < (level ? 2 : 3); k++) m += (P[k] - progP[k]) * (P[k] - progP[k]);
+    m = sqrtf(m); const float asked = progExp; memcpy(progP, P, 12);
+    const bool stop = prog.step(m, asked, 0.01f * U);
+    if (stop) logf("GRAPPLE: held back - moved %.1f cm of the %.1f cm asked, three ticks running", 100.0f * m / U, 100.0f * asked / U);
+    return stop;
+}
 static void stop(u8 *hero, const char *why, bool keep = false) {
     if (!pull.on) return; pull.on = false;
     if (vrin::grapMethod == 1 && hero && readable(hero + 0x1E0, 12)) {
         float *v = (float *)(hero + 0x1E0);
-        if (keep) { carry.on = true; carry.v[0] = v[0]; carry.v[1] = v[1]; carry.at = GetTickCount64(); }   // let go mid-way: the momentum carries on
+        if (keep) { carry.on = true; carry.v[0] = v[0]; carry.v[1] = v[1]; carry.at = GetTickCount64(); prog = {}; progExp = 0; memcpy(progP, hero + 0x180, 12); }   // let go mid-way: the momentum carries on
         else memset(v, 0, 12); }   // arrived / blocked: still there; the game's gravity takes over
     logf("GRAPPLE: pull ended - %s (%.1f s)", why, (GetTickCount64() - pull.at) * 0.001f);
 }
@@ -99,7 +110,7 @@ static void tick() {
         if (aimed && play && hero && readable(hero + 0x150, 0x100)) {
             const float *M = (const float *)(hero + 0x150); float dist = 0;
             for (int k = 0; k < 3; k++) { pull.target[k] = hitP[k] + hitN[k] * 0.3f * U; pull.windowP[k] = M[12 + k]; dist += (pull.target[k] - M[12 + k]) * (pull.target[k] - M[12 + k]); }
-            dist = sqrtf(dist) / U; pull.on = true; carry.on = false; fallGuard = true; guardGroundAt = guardPullEnd = 0; pull.at = pull.windowAt = now; pull.logAt = 0; pull.limitS = dist / vrin::grapSpeed + 1.0f;
+            dist = sqrtf(dist) / U; pull.on = true; carry.on = false; prog = {}; progExp = 0; memcpy(progP, M + 12, 12); fallGuard = true; guardGroundAt = guardPullEnd = 0; pull.at = pull.windowAt = now; pull.logAt = 0; pull.limitS = dist / vrin::grapSpeed + 1.0f;
             logf("GRAPPLE: fired - pulling Jin %.1f m toward %.0f %.0f %.0f (method %d: %s, %.0f m/s; mode %d)", dist, pull.target[0], pull.target[1], pull.target[2], vrin::grapMethod,
                  vrin::grapMethod == 1 ? "velocity" : "position", vrin::grapSpeed, g_jinMode.load());
         } else logf("GRAPPLE: fired at nothing (%s)", !held ? "not held" : !aimed ? "no surface within reach" : "not in play");
@@ -111,7 +122,9 @@ static void tick() {
     if (carry.on) {   // the momentum of a pull let go mid-way, level only, while Jin is in the air
         const float t = (now - carry.at) * 0.001f;
         if (pull.on || !play || !hero || !readable(hero + 0x1E0, 12) || t > 3.0f || (t > 0.1f && g_jinMode.load() != 2)) carry.on = false;
-        else { const float k = expf(-vrin::grapCarryDrag * t); float *v = (float *)(hero + 0x1E0); v[0] = carry.v[0] * k; v[1] = carry.v[1] * k; } }
+        else if (held_back((const float *)(hero + 0x180), true, U)) { carry.on = false; float *v = (float *)(hero + 0x1E0); v[0] = v[1] = 0; logf("GRAPPLE: momentum stopped - something on the way"); }
+        else { const float k = expf(-vrin::grapCarryDrag * t); float *v = (float *)(hero + 0x1E0); v[0] = carry.v[0] * k; v[1] = carry.v[1] * k;
+            progExp = sqrtf(v[0] * v[0] + v[1] * v[1]) * stepS(); } }
     if (!pull.on) return;
     if (!held) { stop(hero, "the hook was put away", true); return; }
     if (!vrin::grapTrig.load()) { stop(hero, "the trigger was let go", true); return; }
@@ -128,7 +141,10 @@ static void tick() {
     if (now - pull.logAt >= 100) { pull.logAt = now;
         logf("   GRAPPLE pull: %.2f m to go, Jin at %.0f %.0f %.0f, mode %d, velocity +0x1E0 %.0f %.0f %.0f, +0x220 %.0f %.0f %.0f", left / U, M[12], M[13], M[14], g_jinMode.load(),
              vel[0], vel[1], vel[2], ((const float *)(hero + 0x220))[0], ((const float *)(hero + 0x220))[1], ((const float *)(hero + 0x220))[2]); }
-    if (vrin::grapMethod == 1) { float *v = (float *)(hero + 0x1E0); for (int k = 0; k < 3; k++) v[k] = to[k] * vrin::grapSpeed * U; }
+    if (vrin::grapMethod == 1) {
+        if (now - pull.at <= 150) { prog = {}; memcpy(progP, M + 12, 12); }   // its first ticks: leaving the ground
+        else if (held_back(M + 12, false, U)) { stop(hero, "something on the way"); return; }
+        float *v = (float *)(hero + 0x1E0); for (int k = 0; k < 3; k++) v[k] = to[k] * vrin::grapSpeed * U; progExp = vrin::grapSpeed * U * stepS(); }
     else { const float dt = *(const float *)(g_base + GV_RVA(0x1489DF8)); const float step = fminf(left, vrin::grapSpeed * U * (dt > 0 && dt < 0.1f ? dt : 0.0f));
         for (int k = 0; k < 3; k++) M[12 + k] += to[k] * step; }
 }
