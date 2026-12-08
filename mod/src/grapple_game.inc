@@ -6,6 +6,9 @@
 //    light of constant angular size on it (power 1); nothing hit within grapple_range_m = the line alone, to its end (power 0.5).
 //  - pull: the trigger fired at a hit pulls Jin toward it (a little off the surface, along its normal) at grapple_speed_mps while it is held,
 //    until he is within 0.5 m, stops moving (0.3 s under 5 cm), runs out of time, leaves play, or the hook is put away.
+//  - inertia (owner: "letting go of the hook mid-way, Jin drops straight down and loses his forward momentum"): let go of the trigger
+//    (or the hook) mid-pull and Jin keeps his level velocity while he is in the air (mode 2), fading by grapple_carry_drag per second, for
+//    3 s at most; the fall itself stays the game's. Arriving (or being blocked) still stops him there.
 //  - fall guard (owner: "jumping off a cliff and using the grapple, I should take no fall damage"): from a pull until Jin has been off the
 //    air (mode 2) for 1 s, the landing's damage is zeroed (absorbFall, from the HandleHit hook: flags 0x41 alone, as every logged fall).
 //    grapple_pull_method 1 (default) sets his velocity (+0x1E0, the float3 projectiles fly by), 2 moves his position (+0x180) by each
@@ -54,9 +57,14 @@ static void afterWorldQuery(u8 *manager) {
     queried = true; hitOk = true; memcpy(hitP, p->point, 12); memcpy(hitN, n, 12); nHits++; nLenient++;
 }
 static void hide() { if (shown && S) { gvPublishGrapple(S, world_spark_event::Event{}); shown = false; } }
-static void stop(u8 *hero, const char *why) {
+struct Carry { bool on = false; float v[2]{}; u64 at = 0; };
+static Carry carry;
+static void stop(u8 *hero, const char *why, bool keep = false) {
     if (!pull.on) return; pull.on = false;
-    if (vrin::grapMethod == 1 && hero && readable(hero + 0x1E0, 12)) memset(hero + 0x1E0, 0, 12);   // arrive still; the game's gravity takes over
+    if (vrin::grapMethod == 1 && hero && readable(hero + 0x1E0, 12)) {
+        float *v = (float *)(hero + 0x1E0);
+        if (keep) { carry.on = true; carry.v[0] = v[0]; carry.v[1] = v[1]; carry.at = GetTickCount64(); }   // let go mid-way: the momentum carries on
+        else memset(v, 0, 12); }   // arrived / blocked: still there; the game's gravity takes over
     logf("GRAPPLE: pull ended - %s (%.1f s)", why, (GetTickCount64() - pull.at) * 0.001f);
 }
 // Before each simulated (not frozen) game tick.
@@ -91,7 +99,7 @@ static void tick() {
         if (aimed && play && hero && readable(hero + 0x150, 0x100)) {
             const float *M = (const float *)(hero + 0x150); float dist = 0;
             for (int k = 0; k < 3; k++) { pull.target[k] = hitP[k] + hitN[k] * 0.3f * U; pull.windowP[k] = M[12 + k]; dist += (pull.target[k] - M[12 + k]) * (pull.target[k] - M[12 + k]); }
-            dist = sqrtf(dist) / U; pull.on = true; fallGuard = true; guardGroundAt = guardPullEnd = 0; pull.at = pull.windowAt = now; pull.logAt = 0; pull.limitS = dist / vrin::grapSpeed + 1.0f;
+            dist = sqrtf(dist) / U; pull.on = true; carry.on = false; fallGuard = true; guardGroundAt = guardPullEnd = 0; pull.at = pull.windowAt = now; pull.logAt = 0; pull.limitS = dist / vrin::grapSpeed + 1.0f;
             logf("GRAPPLE: fired - pulling Jin %.1f m toward %.0f %.0f %.0f (method %d: %s, %.0f m/s; mode %d)", dist, pull.target[0], pull.target[1], pull.target[2], vrin::grapMethod,
                  vrin::grapMethod == 1 ? "velocity" : "position", vrin::grapSpeed, g_jinMode.load());
         } else logf("GRAPPLE: fired at nothing (%s)", !held ? "not held" : !aimed ? "no surface within reach" : "not in play");
@@ -100,9 +108,13 @@ static void tick() {
         if (!guardPullEnd) guardPullEnd = now;
         if (g_jinMode.load() == 2) guardGroundAt = 0; else if (!guardGroundAt) guardGroundAt = now;
         if ((guardGroundAt && now - guardGroundAt > 1000) || now - guardPullEnd > 15000) fallGuard = false; }
+    if (carry.on) {   // the momentum of a pull let go mid-way, level only, while Jin is in the air
+        const float t = (now - carry.at) * 0.001f;
+        if (pull.on || !play || !hero || !readable(hero + 0x1E0, 12) || t > 3.0f || (t > 0.1f && g_jinMode.load() != 2)) carry.on = false;
+        else { const float k = expf(-vrin::grapCarryDrag * t); float *v = (float *)(hero + 0x1E0); v[0] = carry.v[0] * k; v[1] = carry.v[1] * k; } }
     if (!pull.on) return;
-    if (!held) { stop(hero, "the hook was put away"); return; }
-    if (!vrin::grapTrig.load()) { stop(hero, "the trigger was let go"); return; }
+    if (!held) { stop(hero, "the hook was put away", true); return; }
+    if (!vrin::grapTrig.load()) { stop(hero, "the trigger was let go", true); return; }
     if (!play || !hero || !readable(hero + 0x150, 0x100)) { stop(hero, "Jin is not in play"); return; }
     float *M = (float *)(hero + 0x150); float to[3], left = 0;
     for (int k = 0; k < 3; k++) { to[k] = pull.target[k] - M[12 + k]; left += to[k] * to[k]; }
