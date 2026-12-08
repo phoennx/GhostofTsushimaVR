@@ -1293,6 +1293,7 @@ static XrRect2Di screenRect(u32 w, u32 h, bool crop) {   // the part of the game
 #include "xroverlay.h"
 #include "xrgauge.h"   // v16 the wrist gauge (WRIST_HUD.md W2)
 #include "xrfx.h"
+#include "xrfps.h"   // vr_fps_counter: the game's real frame rate, low right in the view
 
 #include "xrafw.h"     // 0.17.0 AFW - alternate frame warping
 #include "xrworldsparks.h"
@@ -2090,6 +2091,7 @@ static void frame() {
         afwInteractive && !practiceTitle,(u32)imageEpoch,displayOrigin);
     u32 ovIdx = 0; const bool ovAcq = ovNeed && acquire(ov::sc, ovIdx);   // v13 overlay
     u32 gaIdx = 0; const bool gaAcq = !presentationHold && !skipTheatreHud && useGame && wrist::shownNow && (wrist::mode & 2) && gauge::want(ovNow, wrist::gcfg.low) && !gauge::sc.broken && acquire(gauge::sc, gaIdx);   // v16 W2: our own gauge
+    u32 fpIdx = 0; const bool fpAcq = !presentationHold && useGame && fps::want() && !fps::sc.broken && acquire(fps::sc, fpIdx);
     const bool fxPlay = useGame && shown[0].valid && !(shown[0].flags & GV_SLOT_THEATER);
     u32 fxIdx = 0; const bool fxAcq = fx::want(ovNow, fxPlay) && !fx::sc.broken && acquire(fx::sc, fxIdx);   // v17
     u32 bgIdx[2]={}; bool bgAcq[2]={};
@@ -2105,6 +2107,7 @@ static void frame() {
     first_steps_panel::record(practicePanel,c,ring);
     const bool ovWritten = ovAcq && ov::record(c, ov::sc.img[ovIdx], ring, ovNow);
     if (gaAcq) gauge::record(c, gauge::sc.img[gaIdx], ring, ovNow, wrist::gcfg.low);
+    if (fpAcq) fps::record(c, fps::sc.img[fpIdx], ring);
     afw_hud::KeyRegion hudRegion{};
     // The faint corner of the game's quest backdrop ends at the monitor
     // border. A moving quad exposes this hard edge against the scene.
@@ -2668,6 +2671,7 @@ static void frame() {
     const bool haveWrist=wrReleased || (reuseParts && partsStamp.wrist);
     const bool haveWorld=wuiReleased || (reuseParts && wuiN);
     if (gaAcq) { release(gauge::sc); gauge::haveImage = true; }
+    if (fpAcq) { release(fps::sc); fps::haveImage = true; }
     if (fxAcq) { release(fx::sc); fx::haveImage = fxRecorded; }
     if(ovAcq){
         ov::haveImage=release(ov::sc)&&ovWritten;
@@ -3144,6 +3148,13 @@ static void frame() {
             layers[nLayers++] = (XrCompositionLayerBaseHeader *)&gq;
         }
     }
+    XrCompositionLayerQuad fpq{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    if (fps::on && fps::haveImage && fps::sc.everReleased && useGame && !theatre && layerOk && nLayers < g_maxLayers) {   // vr_fps_counter, low in the right of the view
+        fpq.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT; fpq.space = viewSp; fpq.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        fpq.subImage.swapchain = fps::sc.sc; fpq.subImage.imageRect = {{0, 0}, {(int32_t)fps::W, (int32_t)fps::H}};
+        fpq.pose.orientation.w = 1; fpq.pose.position = {0.26f, -0.20f, -0.8f}; fpq.size = {0.096f, 0.096f * (float)fps::H / (float)fps::W};
+        layers[nLayers++] = (XrCompositionLayerBaseHeader *)&fpq;
+    }
     bool fadeSubmitted=false;
     XrCompositionLayerQuad fq{XR_TYPE_COMPOSITION_LAYER_QUAD};
     // A transition must not wait for a black layer dropped by the HUD budget.
@@ -3510,6 +3521,7 @@ static void frame() {
         (frameWaitDone-frameCpuStart)/1000.0, (submitBegin-frameWaitDone)/1000.0, (submitEnd-submitBegin)/1000.0, (frameAfterControl-submitEnd)/1000.0,
         fgNative, fgFlat, fgPublish);
     u64 nf = ++S->hostFrames;
+    if (fps::on) fps::tick(GetTickCount64(), S->afwOn ? afw::nNative : (u64)S->hostCopied, S->afwOn != 0);
     {   // 0.18.12 (docs/AFW_REVIEW_0_22_72.md 1, rubric A2): the game must make the display rate - a one-line warning every 5 s when the new eye
         // images reaching the host are under 90 % of what the headset shows (AFW: one image a frame; pairs: two), stereo game frames only
         // The producer switches AFW off in the theatre. Sampling that flag
@@ -3572,7 +3584,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmd, int) {
     if (!S || S->magic != GV_MAGIC || S->version != GV_VERSION) { logf("shared block version mismatch (game DLL and host must be the same build)"); return 1; }
     InterlockedExchange(&S->motionRequest,GV_MOTION_DEMAND);
     S->hostPid = GetCurrentProcessId(); logf("attached to game pid %u, mode %u", g_pid, S->mode);
-    wrist::load(g_dir); fx::load(g_dir); key::load(g_dir);
+    wrist::load(g_dir); fx::load(g_dir); key::load(g_dir); fps::load(g_dir);
     { wchar_t hi[MAX_PATH]; swprintf(hi, MAX_PATH, L"%ls\\gotvr.ini", g_dir); g_hdrEye8 = GetPrivateProfileIntW(L"gotvr", L"vr_hdr_eye_8bit", 1, hi) != 0; }   // 25 Nov (xreyeblit.h)   // v16 the wrist HUD settings (gotvr.ini, next to this exe)
     {   // v11 (BUG-69): the host's copies and the runtime's submission must not queue behind a GPU-bound game (playbook ch19
         // host starvation). WDDM GPU scheduling class: HIGH (4), else ABOVE_NORMAL (3).
