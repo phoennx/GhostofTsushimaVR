@@ -46,7 +46,8 @@ using u64=uint64_t;
 using u32=uint32_t;
 namespace sword { enum { S_SHEATHED=0,S_DRAWN=2 }; }
 struct ArmPub { long long sourceTime=0; int sourceRecenter=1; int ok[2]={1,1}; unsigned sourceGripMask=3; int marker=0; float yaw=0; };
-struct SwordPub { long long drawSample=0; int sourceRecenter=1,state=sword::S_DRAWN,katOk=1; avatar_rig::Owner owner{100,1,655}; int marker=0; };
+struct SwordPub { long long drawSample=0; int sourceRecenter=1,state=sword::S_DRAWN,katOk=1; avatar_rig::Owner owner{100,1,655}; int marker=0;
+    bool carrySheath=false;unsigned carrySerial=0;struct {bool trackedValid=false;} carryMount; };
 static std::atomic<u64> g_simTicks{10},rigEpoch{1};
 static std::atomic<u32> g_renderEpoch{1};
 static avatar_rig::Owner rigOwner(uintptr_t nd,int cnt){return {nd,rigEpoch.load(),cnt};}
@@ -103,6 +104,17 @@ int main(){
       arms.sourceTime=1000;arms.ok[1]=0;
       swordPublish(0,sword,&arms);check(arm(SwordPoseInput{},-1),"missing wrist"); }
     send(15);SwordPub empty{};swordPublish(1,empty);check(arm(SwordPoseInput{},-1),"detached publish clears pair");
+    { SwordPub held{};held.state=sword::S_SHEATHED;held.katOk=0;held.carrySheath=true;
+      held.carrySerial=8;held.carryMount.trackedValid=true;
+      ArmPub carrying{};carrying.marker=57;carrying.yaw=57*.03125f;carrying.sourceTime=334;
+      carrying.sourceGripMask=1;
+      swordPublish(1,held,&carrying);SwordPoseInput first{};
+      check(arm(first,57)&&first.value.drawSample==0,"detached rail matches left hand without invoking draw easing");
+      carrying.marker=58;carrying.yaw=58*.03125f;carrying.sourceGripMask=3;
+      swordPublish(0,held,&carrying);
+      check(arm(first,57)&&arm(SwordPoseInput{},58),"same-time moving carry publishes both hands atomically");
+      carrying.sourceGripMask=2;swordPublish(1,held,&carrying);
+      check(arm(SwordPoseInput{},-1),"missing left grip must not capture a held pose"); }
     send(16);
     std::atomic<bool> start{false};
     std::thread writer([&]{while(!start.load())std::this_thread::yield();for(int i=0;i<50000;i++)send(i);});

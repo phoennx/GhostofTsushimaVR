@@ -25,6 +25,23 @@ SOFTWARE.
 )license";
 #include "contact_world_sparks.inc"
 #include "scenery_contact.inc"
+// All collision reads for a skin job must describe the same rail and grip
+// ownership that was used to place that job's wrists. A later tick may
+// publish a release in the middle of an otherwise identical pose.
+struct PosePublication {
+    const SwordPub &value;
+    const int index;
+    inline static thread_local const PosePublication *current=nullptr;
+    const PosePublication *previous=current;
+    PosePublication(const SwordPub& v,int k,bool enabled=true):value(v),index(k){current=enabled?this:nullptr;}
+    ~PosePublication(){current=previous;}
+    PosePublication(const PosePublication&)=delete;
+    static int snapshot(SwordPub& out){
+        if(!current)return swordSnapshot(out);
+        if(current->index>=0)out=current->value;
+        return current->index;
+    }
+};
 static void clearSupportArm();
 static contact_runtime::Resolver resolver,freeHandResolver;
 static contact_service::Service::Snapshot captured;
@@ -470,6 +487,17 @@ static bool carriedCase(const SwordPub& sword,const float* pose,int count,const 
     for(int i=0;i<3;++i)for(int j=0;j<3;++j)mouth.t[i]+=mouth.R[3*i+j]*sword.mouthL[j];
     return scabbard_pair::poseAtMouth(mouth,sword.contactRailL,sword.contactSword.guardCm,scale,visual);
 }
+// Offer only the free hand that reached the rendered pose. A controller
+// through the casing is not a second physical hand behind the visible one.
+static std::shared_ptr<const contact_scene::Scene> freePalmAgainstCase(
+        const contact_scene::Scene& base,const contact_avatar::Rig& rig,
+        const contact_runtime::Frame& previous,const contact_runtime::Frame& visible,
+        const scabbard_slide::Pose& casing,u64 serial,const contact_scene::Scene* prior,bool adjusted){
+    auto pair=std::make_shared<contact_scene::Scene>();
+    if(!adjusted || !contact_avatar::withPosedArms(rig,previous,visible,base,*pair))*pair=base;
+    scabbard_pair::addFreeHand(*pair,visible.hand[1],casing,casing,serial,visible.time,prior);
+    return pair;
+}
 static unsigned readSheath(contact_runtime::Frame &frame,const float *pose,int count,const float *nodeMatrix,
                            float scale,bool handOn,const SwordPub &sword,bool sheathed,bool onRail){
     using namespace contact_constraints;
@@ -717,7 +745,7 @@ static bool applyPose(u8 *nd,float *pose,int count,u32 worldEpoch,bool transitio
     if(vrin::bowHeld.load()||vrin::thrHeld[0].load()||vrin::thrHeld[1].load()){
         return unrelatedPose();
     }
-    SwordPub sword{};const int have=swordSnapshot(sword);
+    SwordPub sword{};const int have=PosePublication::snapshot(sword);
     contact_control::stage=2; // publication / ownership / pose gates
     const bool publication=have>=0&&sword.owner.matches(rigOwner(nd,count));
     const bool sheathed=publication&&sword.state==sword::S_SHEATHED;
@@ -885,21 +913,33 @@ static bool applyPose(u8 *nd,float *pose,int count,u32 worldEpoch,bool transitio
         const bool freeSteel=weaponOn&&sword.state==sword::S_DRAWN&&!frame.support;
         const unsigned caseParts=unsigned(freeRight)|(unsigned(freeSteel)<<1);
         const bool independentCase=caseParts&&carriedCase(sword,pose,count,nodeMatrix,scale,visualCase);
+        std::shared_ptr<const contact_scene::Scene> pendingPalm;
         if(scabbardRequested&&worldReady&&!lowInterval.replay){
             std::shared_ptr<const contact_scene::Scene> withSteel;
             const bool handAvailable=freeRight&&frame.hand[1].valid&&frame.hand[1].palmTracked&&!frame.hand[1].fixedGrip;
             const bool steelAvailable=freeSteel&&sameReleasedItem&&drawn.accepted.valid[frame.holder];
-            if(independentCase&&(handAvailable||steelAvailable)){
+            if(independentCase&&handAvailable){
+                // The free palm is solved against this frame's fixed left
+                // grip below. Publishing its raw target here would push the
+                // next casing solve back through that same contact.
+                pendingPalm=scene;
+            }else if(independentCase&&steelAvailable){
                 auto combined=std::make_shared<contact_scene::Scene>(*scene);
-                const auto prior=scabbard_scene_link::link.previousPair(current,sword.carrySerial,handAvailable);
-                if(handAvailable)scabbard_pair::addFreeHand(*combined,frame.hand[1],visualCase,visualCase,sword.carrySerial,time,prior.get());
-                else scabbard_pair::addSteel(*combined,drawn.shown.hand[frame.holder],visualCase,visualCase,sword.carrySerial,time,prior.get());
+                const auto prior=scabbard_scene_link::link.previousPair(current,sword.carrySerial,false);
+                scabbard_pair::addSteel(*combined,drawn.shown.hand[frame.holder],visualCase,visualCase,sword.carrySerial,time,prior.get());
                 withSteel=std::move(combined);
             }
             const V sampledRoot=mul(position,1.f/scale);
-            scabbard_scene_link::link.publish(current,request,captured,scene,withSteel,sword.carrySerial,handAvailable,&sampledRoot);
+            if(!pendingPalm)scabbard_scene_link::link.publish(current,request,captured,scene,withSteel,sword.carrySerial,false,&sampledRoot,jobTurnNow);
             if(independentCase)scene=std::make_shared<contact_scene::Scene>(*scene);
         }
+        const auto publishPalm=[&](const contact_runtime::Frame& visible,bool adjusted){
+            if(!pendingPalm)return;
+            const auto prior=scabbard_scene_link::link.previousPair(current,sword.carrySerial,true);
+            const auto paired=freePalmAgainstCase(*pendingPalm,rig,drawn.shown,visible,visualCase,sword.carrySerial,prior.get(),adjusted);
+            const V sampledRoot=mul(position,1.f/scale);
+            scabbard_scene_link::link.publish(current,request,captured,pendingPalm,paired,sword.carrySerial,true,&sampledRoot,jobTurnNow);
+        };
         if(independentCase)
             scabbard_pair::addCasing(*scene,visualCase,(sword.contactSword.tipCm+sword.contactSword.guardCm)*.01f,
                                     sword.carrySerial,time,drawn.scene.get(),caseParts);
@@ -2162,8 +2202,19 @@ const bool worldArmEligible=worldReady&&sameGrip&&haveBody&&frame.playerBlade&&!
                 auto placed=rig;placed.pose=retainedPose.data();
                 contact_runtime::Output verified{};verified.valid[0]=verified.valid[1]=true;
                 contact_scene::Scene observed;
-                if(!contact_avatar::clearFinal(placed,next,verified) ||
-                   !contact_avatar::withPosedArms(placed,drawn.shown,next,sweepFromDisplayed(),observed) ||
+                // A blocked animation elbow does not imply a blocked wrist.
+                // Fit the owned arms at the tracked grip, then measure and sweep
+                // from the last displayed pose before publishing either hand.
+                int blocked=-1;
+                const unsigned driven=frame.support?3u:1u<<h;
+                if(!contact_avatar::clearFinal(placed,next,verified,&blocked)){
+                    if(blocked<0||blocked>1||!(driven&(1u<<blocked))||
+                       !fitGripElbows(placed,next,verified,blocked,driven,scene.get(),&tested)||
+                       !measureGrip(next)||!contact_avatar::clearFinal(placed,next,verified))return false;
+                    trial.moved[h]=true;
+                    if(frame.support)trial.moved[other]=true;
+                }
+                if(!contact_avatar::withPosedArms(placed,drawn.shown,next,sweepFromDisplayed(),observed) ||
                    !contact_runtime::clearGripPath(drawn.shown,next,observed,&tested))return false;
                 contact_avatar::GripTurnArms movement{placed,drawn.shown,next,observed,tested};
                 if(!movement.clearArmTravel(observed,drawn.shown,next)||!final.worldValid())return false;
@@ -2344,7 +2395,14 @@ const bool worldArmEligible=worldReady&&sameGrip&&haveBody&&frame.playerBlade&&!
                     // Carrying the grip along the body at the previous angle
                     // is a valid slide, but it must not pre-empt a clear turn.
                     // Keep that exact candidate if a fitted pivot cannot pass.
-                    if(movingGrip&&!shifted&&part*angle<.001f&&angle>.03f){
+                    // A tiny nonzero clipped fraction can look exactly like a freeze.
+                    // Keep the certified stop as a backup, but allow the wrist to
+                    // move around the obstruction before committing that stop.
+                    const float interval=recoverySeconds(time,shownGrip.time);
+                    const bool pinned=part<.25f && interval>0 && span>interval*2.f &&
+                                      length(sub(target.wrist,start.wrist))>interval && worldReady &&
+                                      scene->complete && !output.crossedUnresolved && !drawn.face.touching;
+                    if(movingGrip&&!shifted&&((part*angle<.001f&&angle>.03f)||pinned)){
                         slideFallback.swap(retainedPose);haveSlideFallback=true;continue;
                     }
                 }else if(placement==Placement::CarriedSlide){
@@ -2425,7 +2483,7 @@ const bool worldArmEligible=worldReady&&sameGrip&&haveBody&&frame.playerBlade&&!
                                 sub(drawn.tracked.hand[h].wrist,shownGrip.hand[h].wrist))));
                     const float seek=length(sub(target,start));
                     const float recent=length(drift);
-                    // A two-hand turn can sweep the entire blade around a fixed
+                    // Either grip can sweep the entire blade around a fixed
                     // dominant wrist. Measure only new controller-driven rotation
                     // in actor space. Neither body yaw nor a stationary request
                     // held beyond an obstacle can supply a fresh movement budget.
@@ -2433,7 +2491,7 @@ const bool worldArmEligible=worldReady&&sameGrip&&haveBody&&frame.playerBlade&&!
                     float arc=0.f;
                     if(pivotOnly){
                         const auto &prior=drawn.tracked.hand[h],&current=frame.hand[h];
-                        if(!frame.support||prior.weapons!=current.weapons||prior.item!=current.item)continue;
+                        if(!prior.weapons||prior.weapons!=current.weapons||prior.item!=current.item)continue;
                         for(unsigned k=0;k<prior.weapons;++k){
                             const auto &a=prior.weapon[k],&b=current.weapon[k];
                             for(unsigned j=0;j<2;++j){
@@ -2445,7 +2503,11 @@ const bool worldArmEligible=worldReady&&sameGrip&&haveBody&&frame.playerBlade&&!
                         if(arc<.002f)continue;
                     }
                     const float dt=recoverySeconds(time,shownGrip.time);
-                    const float allowed=pivotOnly?std::min(arc,3.f*dt):std::min(seek,recent+3.5f*dt);
+                    // The 20 cm coverage proof belongs only to a missing scenery
+                    // sample. With fresh geometry use elapsed tracking time and
+                    // the same continuity bound as the physical sweep.
+                    const float cap=bodyOnly?.20f:std::min(.75f,continuousTravel(time-shownGrip.time));
+                    const float allowed=std::min(cap,pivotOnly?std::min(arc,3.f*dt):std::min(seek,recent+3.5f*dt));
                     const auto forward=contact_runtime::BladeTurn(base,frame.hand[h]);
                     if(!forward.measured)continue;
                     const float maxTurn=pivotOnly?std::min(1.f,(arc+3.5f*dt)/std::max(.0001f,forward.angle*forward.reach)):1.f;
@@ -2490,9 +2552,27 @@ const bool worldArmEligible=worldReady&&sameGrip&&haveBody&&frame.playerBlade&&!
                     // shorter radius or an in-place pivot can clear where every
                     // outward step failed. These are still just candidates for
                     // the two-arm, body and scenery sweeps below.
+                    // The previous first-fit order could pick a backwards nudge
+                    // while the wrist was trying to cross an arm. Test tangential
+                    // progress with clearance before trying arbitrary relief.
+                    const bool advancing=!bodyOnly&&!pivotOnly && recent>dt && seek>.02f;
+                    const auto slidePast=[&](V n){
+                        if(!advancing||!contact_geometry::normal(n,n))return V{};
+                        const V tangent=sub(move,mul(n,std::min(0.f,dot(move,n))));
+                        const V proposed=add(tangent,mul(n,std::min(.025f,allowed*.25f)));
+                        return mul(proposed,std::min(1.f,allowed/std::max(.0001f,length(proposed))));
+                    };
+                    // Around the elbow the free direction can be vertical. The
+                    // torso lift vectors below are horizontal by construction.
+                    // Try a short rising/falling arc before anchoring in space.
+                    const float rise=std::min({allowed*.65f,dt*2.5f,.045f});
+                    const V along=mul(move,.30f),up{0,0,move.z<0.f?-rise:rise};
                     const V moves[]={move,pivotOnly?mul(sub(target,start),std::min(1.f,allowed/std::max(.0001f,seek))):drift,
+                                     slidePast(normal),slidePast(lift),
+                                     pivotOnly?V{}:mul(move,.80f),pivotOnly?V{}:mul(move,.60f),
                                      pivotOnly?mul(lift,-.45f):mul(move,.35f),outward,lift,left,right,
-                                     mul(lift,-.65f),mul(left,-1.f),mul(right,-1.f),V{}};
+                                     mul(lift,-.65f),mul(left,-1.f),mul(right,-1.f),
+                                     advancing?add(along,up):V{},advancing?sub(along,up):V{},V{}};
                     // Try an oblique step before keeping the grip at the
                     // old angle. Compute the relative velocity of the closest
                     // material, not just the translation of the wrist: a blocked
@@ -2543,7 +2623,7 @@ const bool worldArmEligible=worldReady&&sameGrip&&haveBody&&frame.playerBlade&&!
                             spin=add(spin,mul(p.angular,inertia*impulse));
                         }
                         if(!constrained||!finite(motion)||!finite(spin))return false;
-                        const float bound=std::min({1.f,std::min(.2f,allowed)/std::max(.0001f,length(motion)),
+                        const float bound=std::min({1.f,allowed/std::max(.0001f,length(motion)),
                                                      std::min(.55f,forward.angle*maxTurn)/std::max(.0001f,length(spin))});
                         spin=mul(spin,bound);motion=mul(motion,bound);
                         if(length(spin)<.002f||!contact_geometry::normal(spin,axis))return false;
@@ -2553,8 +2633,11 @@ const bool worldArmEligible=worldReady&&sameGrip&&haveBody&&frame.playerBlade&&!
                     
                     const unsigned moveCount=std::size(moves);
                     const unsigned turnCount=std::size(gripTurns);
+                    static std::vector<float> closestGrip;
+                    float bestCost=1.e10f;unsigned extra=0;
                     for(unsigned outer=0;outer<turnCount;++outer){
                         for(unsigned inner=0;inner<moveCount+unsigned(outer<4);++inner){
+                            if(found){if(!extra)break;--extra;}
                             V motion{};fbik::Rot turn{};
                             if(inner==moveCount){
                                 if(!steerGrip(gripTurns[outer],motion,turn))continue;
@@ -2562,7 +2645,7 @@ const bool worldArmEligible=worldReady&&sameGrip&&haveBody&&frame.playerBlade&&!
                                 motion=moves[inner];
                                 if(pivotOnly){
                                     if(gripTurns[outer]<=0.f||(inner>0&&length(motion)<.00025f))continue;
-                                }else if(length(motion)>.2f||(length(motion)<.00025f&&
+                                }else if(length(motion)>cap+.000001f||(length(motion)<.00025f&&
                                          !(inner+1==moveCount&&gripTurns[outer]>0.f)))continue;
                                 const float progress=gripTurns[outer]*maxTurn;
                                 turn=fbik::scaled(forward.rotation,std::max(progress,-.10f/std::max(.0001f,forward.angle)));
@@ -2594,12 +2677,25 @@ const bool worldArmEligible=worldReady&&sameGrip&&haveBody&&frame.playerBlade&&!
                             contact_avatar::GripTurnArms checked{placed,shownGrip,next,observed,tested};
                             // clearArmTravel checks only external surfaces.
                             if(!bodyOnly&&!checked.clearArmTravel(observed,shownGrip,next))continue;
-                            steered=inner==moveCount;
-                            found=true;break;
+                            // Rank only fully certified alternatives. Estimate the
+                            // error at the wrist and a point 18 cm along the grip.
+                            // A good full step still exits without extra solves.
+                            const float gap=length(sub(next.hand[h].wrist,target));
+                            if(!found&&(!advancing||gap<.015f)){
+                                steered=inner==moveCount;found=true;break;
+                            }
+                            const float remaining=contact_runtime::BladeTurn(next.hand[h],frame.hand[h]).angle;
+                            const float cost=gap*gap+.0324f*remaining*remaining;
+                            if(cost<bestCost){
+                                if(!found)extra=9;
+                                bestCost=cost;steered=inner==moveCount;
+                                closestGrip=retainedPose;found=true;
+                            }
                         }
                         if(found)break;
                     }
                     if(!found)continue;
+                    if(bestCost<1.e10f)retainedPose.swap(closestGrip);
                 }else if(placement==Placement::FollowShoulders){
                     if(!workspace.retainGrasp(retainedPose,pose,appliedPose,count,parents,armsD,held,frame.holder,frame.support,nodeMatrix,scale))continue;
                 }else if(placement==Placement::RequestedGrip){
@@ -2644,7 +2740,10 @@ const bool worldArmEligible=worldReady&&sameGrip&&haveBody&&frame.playerBlade&&!
                 if(frame.support)applied.moved[1-frame.holder]=moved;
                 displayed=next;
                 // 10 + Placement, bit 6 for moving-clavicle reseat, bit 7 for deflection.
-                posePath=10u+unsigned(placement)+(reachedAgain?64u:0u)+(steered?128u:0u);
+                // Do not attribute a discarded pivot attempt to the later
+                // fallback that actually reached the screen.
+                posePath=10u+unsigned(placement);
+                if(placement==Placement::TrackWrist)posePath|=(reachedAgain?64u:0u)|(steered?128u:0u);
                 retained=placement!=Placement::RequestedGrip;
                 if(retained){
                     for(unsigned h=0;h<2;++h){
@@ -4755,7 +4854,10 @@ const bool worldArmEligible=worldReady&&sameGrip&&haveBody&&frame.playerBlade&&!
             if(batch.count==previousCount)++probeNoMotion;
             if(local.count)offerSceneryProbe(local);
         }
-        if(!applied.accepted){++contact_control::refused;resolver.reset();heldWorld.reset();if(!lowInterval.replay)worldSparksStop();}
+        if(!applied.accepted){
+            publishPalm(follow?displayed:frame,follow);
+            ++contact_control::refused;resolver.reset();heldWorld.reset();if(!lowInterval.replay)worldSparksStop();
+        }
         else {
             // The physical solver may select a second, distant two-hand deflection on
             // the same face. Carry the certified on-screen sword and its two actual
@@ -4796,6 +4898,7 @@ const bool worldArmEligible=worldReady&&sameGrip&&haveBody&&frame.playerBlade&&!
             const bool adjusted=applied.moved[0]||applied.moved[1]||retained||glanced||fitted||recoveredTracking;
             const bool measured=!adjusted||measureDrawn(physical,pose,pose,count,nodeMatrix,scale,fixedGrips);
             if(!follow&&measured)displayed=physical;
+            publishPalm((follow||measured)?displayed:frame,follow||(adjusted&&measured));
             const bool sceneryPose=sameGrip&&measured&&worldReady&&output.valid[frame.holder]&&
                weaponOn&&contactItems.has(1,contact_items::Sword)&&!contactItems.has(1,contact_items::TrainingSword)&&
                drawn.world.scene&&captured.scene;
@@ -4964,7 +5067,7 @@ static bool applyAt(u8 *nd,float *pose,int count,u32 worldEpoch,bool transition,
         armsReady.load()&&parState.load()>0&&legsReady.load()&&contactItems.has(1,contact_items::Sword)&&!contactItems.has(1,contact_items::TrainingSword)&&
         !activityBody()&&!vrin::bowHeld.load()&&!vrin::thrHeld[0].load()&&!vrin::thrHeld[1].load();
     SwordPub sword{};
-    const bool eligible=real&&swordSnapshot(sword)>=0&&sword.owner.matches(rigOwner(nd,count))&&
+    const bool eligible=real&&PosePublication::snapshot(sword)>=0&&sword.owner.matches(rigOwner(nd,count))&&
         sword.state==sword::S_DRAWN&&!sword.twoHand&&sword.twoW<=.001f&&!sword.contactGrip[0]&&
         contactItems.matches(sword.owner,frameCtr(),pose);
     if(!eligible) {
@@ -5135,7 +5238,7 @@ static bool applyCopiedAt(u8 *nd,float *pose,int count,u32 worldEpoch,bool trans
     const V root{nodeMatrix[12],nodeMatrix[13],nodeMatrix[14]};
     if(!finite(root)||length(sub(root,lastNode))>units*.5f)return false;
     auto wanted=drawn.shown;wanted.rawPresentation=false;
-    SwordPub sword{};const bool known=swordSnapshot(sword)>=0&&sword.owner.matches(owner);
+    SwordPub sword{};const bool known=PosePublication::snapshot(sword)>=0&&sword.owner.matches(owner);
     const bool sheathed=known&&sword.state==sword::S_SHEATHED;
     const bool onRail=known&&(sword.state==sword::S_DRAWING||sword.state==sword::S_SHEATHING);
     const bool blade=known&&sword.state==sword::S_DRAWN&&
@@ -5168,9 +5271,18 @@ static bool applyCopiedAt(u8 *nd,float *pose,int count,u32 worldEpoch,bool trans
     scabbard_slide::Pose visualCase{};
     const unsigned caseParts=unsigned(wanted.hands&&!sword.contactGrip[1]&&!wanted.support)|
         (unsigned(wanted.weapons&&sword.state==sword::S_DRAWN&&!wanted.support)<<1);
-    if(caseParts&&carriedCase(sword,pose,count,nodeMatrix,units,visualCase))
+    std::shared_ptr<const contact_scene::Scene> copiedPalmBase;
+    if(caseParts&&carriedCase(sword,pose,count,nodeMatrix,units,visualCase)){
+        // A copied animation palette can still be a new simulated body
+        // tick. Save the casing-free scene for the next left-hand sweep.
+        // Never publish the case as an obstacle to itself or advance the
+        // physics hand a second time for the partner eye.
+        if(!stereoPartner && (caseParts&1u) && haveBody && scene->complete && drawn.world.scene &&
+           wanted.hand[1].movable() && wanted.hand[1].palmTracked && scabbard_scene_link::link.needed(at))
+            copiedPalmBase=std::make_shared<contact_scene::Scene>(*scene);
         scabbard_pair::addCasing(*scene,visualCase,(sword.contactSword.tipCm+sword.contactSword.guardCm)*.01f,
                                 sword.carrySerial,at,drawn.scene.get(),caseParts);
+    }
     // A collapsed-head job may carry the arms already corrected by the primary pose,
     // even if the body has since translated. Verify all bones from shoulder through
     // fingertips before using their displayed history as the start of the next sweep.
@@ -5409,6 +5521,12 @@ static bool applyCopiedAt(u8 *nd,float *pose,int count,u32 worldEpoch,bool trans
     // recovery on the next real frame. Only a new body tick can advance it.
     if(stereoPartner)return moved;
     if(moved&&!measureDrawn(wanted,drawn.source,pose,count,nodeMatrix,units,fixed))return moved;
+    if(copiedPalmBase && result.valid[1] && commit.worldValid()){
+        const auto prior=scabbard_scene_link::link.previousPair(owner,sword.carrySerial,true);
+        const auto paired=freePalmAgainstCase(*copiedPalmBase,rig,drawn.shown,wanted,visualCase,sword.carrySerial,prior.get(),moved);
+        const V sampledRoot=mul(root,1.f/units);
+        scabbard_scene_link::link.publish(owner,commit.request,drawn.world,copiedPalmBase,paired,sword.carrySerial,true,&sampledRoot,jobTurnNow);
+    }
     drawn.lastCopyWasRaw=wanted.rawPresentation;drawn.shown=wanted;
     drawn.scene=scene;
     if(drawn.following){visualPose.assign(pose,pose+size_t(count)*16);memcpy(visualNode,nodeMatrix,64);}

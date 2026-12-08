@@ -21,18 +21,32 @@ inline constexpr Field off[] = {
     {"ScreenSpaceReflections",0x84, 4, 3},
     {"FrameGen",              0x13C,4, 2},
 };
-inline std::uint32_t activeMask(const void* settings) {
+// BUG-80: the two SSAO presets share the temporal pass. The alternate
+// XeGTAO path corrects the centered reconstruction for each eye.
+constexpr std::uint32_t allowedAO(std::uint32_t mode) {
+    return mode==4 ? mode : 0;
+}
+inline std::uint32_t parseAO(const wchar_t* value) {
+    return value && value[0] && !value[1] && value[0]==L'4' ? 4u : 0u;
+}
+constexpr std::uint32_t wanted(const Field& field,std::uint32_t mode) {
+    return field.offset==0x60 ? allowedAO(mode) : 0;
+}
+inline std::uint32_t activeMask(const void* settings,std::uint32_t mode=0) {
     const auto* b=static_cast<const unsigned char*>(settings);
     std::uint32_t mask=0;
     for(std::size_t i=0;i<sizeof(off)/sizeof(off[0]);++i) {
         std::uint32_t value=0;std::memcpy(&value,b+off[i].offset,off[i].bytes);
-        if(value)mask|=1u<<i;
+        if(value!=wanted(off[i],mode))mask|=1u<<i;
     }
     return mask;
 }
-inline std::uint32_t sanitize(void* settings) {
-    const auto mask=activeMask(settings);auto* b=static_cast<unsigned char*>(settings);
-    for(const auto& field:off)std::memset(b+field.offset,0,field.bytes);
+inline std::uint32_t sanitize(void* settings,std::uint32_t mode=0) {
+    const auto mask=activeMask(settings,mode);auto* b=static_cast<unsigned char*>(settings);
+    for(const auto& field:off) {
+        const auto target=wanted(field,mode);
+        std::memcpy(b+field.offset,&target,field.bytes);
+    }
     // Off screen-space shadows makes the player's arms transparent. Preserve
     // every already-enabled quality, including the owner's current setting.
     std::uint32_t shadow=0;std::memcpy(&shadow,b+0x98,4);
@@ -42,8 +56,8 @@ inline std::uint32_t sanitize(void* settings) {
 
 // Only on the engine's validated boot copy, before window creation. Fullscreen
 // and ExclusiveFullscreen are adjacent byte fields in the retail descriptor.
-inline void sanitizeStartup(void* settings, bool headsetSize, bool allowDynamicResolution) {
-    sanitize(settings);
+inline void sanitizeStartup(void* settings, bool headsetSize, bool allowDynamicResolution,std::uint32_t mode=0) {
+    sanitize(settings,mode);
     auto* bytes=static_cast<unsigned char*>(settings);
     if (headsetSize) { bytes[0]=0; bytes[1]=0; }
     if (!allowDynamicResolution) std::memset(bytes+0x4c,0,sizeof(std::uint32_t));

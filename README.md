@@ -58,12 +58,14 @@ Start with the shipped settings. **Make changes in the GoTVR launcher with the g
 | Dynamic resolution | **Off** | Changing render size during play can break DLSS in VR. |
 | VSync | **Off** | The headset controls frame timing. |
 | Motion blur | **Off** | Reduces smearing when turning your head. |
-| Ambient occlusion / SSAO | **Off** | Helps prevent see-through hands and arms. |
+| Ambient occlusion | **XeGTAO (experimental)** | Applies when no value is saved, including on upgrades. Switch it off if shading shows through your hands. |
 | Screen-space shadows | **On** | Turning this off can bring back transparent arms. |
 | Screen-space reflections | **Off** | Avoids incorrect reflections of your hands. |
-| Depth of field | **Your choice** | Some cutscenes still apply it incorrectly. |
+| Depth of field | **Your choice** | Adjust the strength of the background blur in cutscenes. |
 | Upscaling | **TAA, DLSS or FSR** | Choose in the launcher. DLSS requires an NVIDIA RTX card. |
 | Graphics preset | **Custom** | Switching presets can override the settings above. |
+
+In 0.2, open **Graphics** to select a **DLSS runtime override** and **DLSS transformer preset**. **Latest** bundles DLSS 4.5 (310.9.1). Try **Legacy** (3.7.0) if performance or image quality suffers. **Off** restores your original file. Choose DLSS as your upscaler separately to use Super Resolution. [Runtime details and licenses](DLSS/README.md)
 
 Optional frame generation through OFXR Bridge works with Native Stereo. You can install OFXR Bridge and Cheeky Foveated DLSS from the launcher's **Updates** page.
 

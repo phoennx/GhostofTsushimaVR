@@ -171,6 +171,54 @@ struct EnemyAttack {
     }
 };
 
+// Only for an adult attack that was offered a perfect parry. Its result
+// can still be pending or resolve as a normal parry/block. Keep the same
+// defensive pass out of the ordinary damage path in those cases, too.
+// Every time is on GetTickCount64, never a raw QPC stroke ID.
+inline bool perfectFollowThrough(const EnemyAttack &a, const void *actor, Time attack,
+                                 Time first, Time touched, Time began, Time recognized,
+                                 Time protectedMs, Time stepMinMs, Time freeMs,
+                                 Time offered=0, Time lastOffer=0, Time reaction=0) {
+    if (!actor || !attack || !first || a.actor!=actor || a.attack!=attack ||
+        a.first!=first || a.nextWindup) return false;
+    const Time committed=a.nativePerfect?a.nativePerfect:offered?(a.nativeParry?a.nativeParry:a.nativeBlock):0;
+    const Time anchor=committed?committed:offered && reaction>=offered?reaction:offered;
+    if (!anchor || anchor<first || touched<anchor) return false;
+    const Time since=touched-anchor;
+    if (since<protectedMs) return true;
+    if (since>=stepMinMs || (freeMs && since>=freeMs)) return false;
+    // While the decision is provisional, only a still-overlapping offer can
+    // reject a brush. It never refreshes the first offer's outer window.
+    if (!committed && anchor==offered) {
+        if (!a.activeAt(touched) || lastOffer<offered || lastOffer>touched ||
+            touched-lastOffer>=protectedMs) return false;
+        return began<=lastOffer || began-lastOffer<protectedMs;
+    }
+    // A fresh stroke outside the existing perfect protection interval is
+    // allowed immediately, including fast counters before a step is possible.
+    return began<=anchor || began-anchor<protectedMs || recognized<began || recognized>touched;
+}
+
+// Incoming melee only. A body's closing speed can reflect the enemy's
+// movement even while a defensive hand is still being raised. Look at
+// the stroke at contact, never a swing recognized after this touch.
+// Stroke IDs use the tracking clock. Only the age uses the game clock.
+inline bool defensiveBrush(const EnemyAttack &incoming, const void *actor, Time attack,
+                           Time first, Time defenseAt, int outcome, Time now,
+                           const BladePass &pass, Time stroke, Time recognizedAt,
+                           float trackedSpeed, float clearSwingSpeed) {
+    if (!actor || !attack || !first || incoming.actor!=actor || incoming.attack!=attack ||
+        incoming.first!=first || !incoming.activeAt(now) || incoming.last>now ||
+        incoming.nativeBlock || incoming.nativeParry || incoming.nativePerfect || incoming.learned ||
+        (outcome!=9 && outcome!=10) || defenseAt<first || defenseAt>now || now-defenseAt>=150)
+        return false;
+    // Match the existing vrBlade fresh-swing test. Preserve a fast early
+    // cut even if recognition needs one more tracking sample.
+    if (stroke && stroke==pass.id && pass.recognizedPass && !pass.rearmed &&
+        recognizedAt && now>=recognizedAt && now-recognizedAt<400) return false;
+    return trackedSpeed>=0.f && trackedSpeed<clearSwingSpeed;
+}
+
 struct AttackBook {
     EnemyAttack rows[32]{};
     EnemyAttack &forActor(const void *actor) {

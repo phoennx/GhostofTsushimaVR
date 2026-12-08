@@ -6,14 +6,16 @@
 // GamepadXInput::Poll, with the game's own edge/dead-zone functions. Only used
 // for a focused VR pad when the normal game's XInput -> GoTVR path was bypassed.
 namespace native_touch_pad {
-const unsigned pollRva=GV_RVA(0x498030), loaderReadyRva=GV_RVA(0x19b2678), nativeGateRva=GV_RVA(0x148595c);
-const unsigned getStateRva=GV_RVA(0x19b2688), advanceRva=GV_RVA(0x497550), buttonRva=GV_RVA(0x4973d0), axisRva=GV_RVA(0x497a90);
+// Resolve after PE selection. A namespace-scope initializer can observe the
+// zero-initialized layout and cache June offsets inside a November process.
+inline unsigned pollRva(){return GV_RVA(0x498030);}
+inline unsigned loaderReadyRva(){return GV_RVA(0x19b2678);}
+inline unsigned nativeGateRva(){return GV_RVA(0x148595c);}
+inline unsigned getStateRva(){return GV_RVA(0x19b2688);}
+inline unsigned advanceRva(){return GV_RVA(0x497550);}
+inline unsigned buttonRva(){return GV_RVA(0x4973d0);}
+inline unsigned axisRva(){return GV_RVA(0x497a90);}
 constexpr unsigned changedOffset=0x78, connectedOffset=0x79, stateOffset=0x80, packetOffset=0x118, slotOffset=0x11c;
-
-inline bool legacyOrQuest2(const char *s) {
-    return s && (!std::strcmp(s,"/interaction_profiles/oculus/touch_controller") ||
-                 !std::strcmp(s,"/interaction_profiles/meta/touch_controller_quest_2"));
-}
 
 struct Fresh {
     uint64_t sample=0, advanced=0;

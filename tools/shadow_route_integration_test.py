@@ -29,6 +29,7 @@ cpp=r'''
 #include "game_layout.h"
 #include "native_motion_history.h"
 #include "shadow_pair_policy.h"
+#include "aer_camera_cut.h"
 using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;
 struct Desc {unsigned width=4;};
 struct ID3D12Resource {int owner=-1;Desc GetDesc(){return {};}};
@@ -48,8 +49,9 @@ static std::atomic<int> g_zPhase{0},g_afw{0},g_dlssEyeChain{1},on{1},velSkip{1};
 static bool g_dlssShadowsPerEye=true,g_afwIni=false,g_depthLayer=false;
 static int eye=0,render=0,g_p25Exp=2;static float g_p25Mix=0,velDiffMax=0;
 static bool companionMissing=false;static int expectedInput=-2;
-struct Rep {int eye=0;alignas(float)u8 r2c0[192]{},r400[48]{};};
+struct Rep {int eye=0;alignas(float)u8 r2c0[192]{},r400[48]{};aer_jitter::ViewSample stamp{};};
 static Rep currentRep;
+static int cutBankEye(const u8*,const Rep&,int){std::abort();}  // repFor always succeeds here
 static bool repFor(u8*,Rep &r){r=currentRep;r.eye=eye;return true;}
 static u8 *fakeCam(u8 *c,const Rep&){return c;}
 static ID3D12Resource mask,companion,motion,storage[8];

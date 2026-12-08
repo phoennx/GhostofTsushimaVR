@@ -28,7 +28,7 @@ cpp=r'''
 using u8=unsigned char;using u32=unsigned;
 static struct {int xr=4;}g_cfg;
 static bool g_playFlat=false,canRead=true,g_allowNativeDynamicResolution=false;
-static int g_renderSize=2656;
+static int g_renderSize=2656;static unsigned g_vrAO=0;
 static u8* g_base=nullptr;
 static constexpr uintptr_t RVA_BOOT_PROFILE_RETURN=0x423667;
 static uintptr_t fixtureCaller=RVA_BOOT_PROFILE_RETURN;
@@ -71,6 +71,12 @@ static void startupTest() {
  for(unsigned offset:{0u,1u,0x71u,0x81u,0x82u}) expected[offset]=0;
  check(hValidateDisplay(&app,out,input)==out && !memcmp(out,expected,sizeof out) && validationCalls==1,
        "native validated boot output is repaired before copying; every other field including DOF survives");
+ for(unsigned choice : {0u,1u,2u,3u,4u,5u,0xffffffffu}){
+    g_vrAO=choice;expected[0x60]=choice==4?4:0;
+    hValidateDisplay(&app,out,input);
+    check(!memcmp(out,expected,sizeof out)&&!vr_graphics_policy::activeMask(out,g_vrAO),"only opt-in XeGTAO accepted at startup");
+ }
+ expected[0x60]=0;g_vrAO=0;
  check(input[0]==1 && input[0x4c]==0x37,"source profile is preserved");
  g_renderSize=0;g_allowNativeDynamicResolution=true;
  hValidateDisplay(&app,out,input);
@@ -130,6 +136,11 @@ int main(){
  regov::hS(nullptr,"UpscaleQuality",0,REG_DWORD,(BYTE*)&value,4);
  regov::hS(nullptr,"AA",0,REG_DWORD,(BYTE*)&value,4);check(registryWrites==3,"game upscaler writes persist for both launchers");
  const auto inherited=startup_graphics::chooseFor(1,L"game");check(inherited.method==1&&inherited.quality==-1,"game quality never silently leaves TAA on");
+ g_vrAO=4;g_cfg.xr=4;g_playFlat=false;canRead=true;
+ memcpy(request,original,sizeof request);memset(request+0x98,0,4);
+ hApply(app,request);
+ check(delivered[0x60]==4 && delivered[0x98]==1 && !delivered[0x84] && delivered[0x5c]==3,"in-game apply preserves requested AO and VR locks");
+ g_playFlat=true;hApply(app,request);check(!memcmp(delivered,request,sizeof request),"flat ignores VR AO");
  puts("PASS actual VR graphics apply: forced-off fields, editable DOF, flat exclusion, caller preservation and native call/return");
 }
 '''

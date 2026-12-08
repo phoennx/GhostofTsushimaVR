@@ -1,12 +1,7 @@
-# Every push to main that changes the mod, the launcher or the build publishes a release:
-# GoTVRLauncher.exe (the single-file launcher with the mod inside) and latest.json, which
-# launchers already installed read to offer the update. See docs/RELEASES.md.
+# Publishing requires an explicit manual run. Pushing source never issues an update.
 name: Release
 
 on:
-  push:
-    branches: [main]
-    paths-ignore: ['docs/**', '**.md', 'ui-kit/**', 're/**']
   workflow_dispatch:
 
 permissions:

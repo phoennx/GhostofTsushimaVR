@@ -70,7 +70,7 @@ for name, oid, mode in entries:
     cover = name == 'launcher/ui/assets/castle-shimura.jpg'
     sound = bool(re.fullmatch(r'mod/sounds/(blade|hand|scabbard)_(wood|metal|ground|stone|generic)_[01]\.wav', name))
     # Exact, signed Super Resolution component of the launcher. All other PE files stay blocked.
-    dlss_runtime = name == 'DLSS/nvngx_dlss.dll'
+    dlss_runtime = name in ('DLSS/nvngx_dlss.dll','DLSS/legacy/nvngx_dlss.dll')
     forbidden = ((p.suffix.lower() in bad_extensions and not cover and not dlss_runtime) or any(x in bad_dirs or x.startswith(('handoff', 'gpthandoff')) for x in parts)
                  or 'handoff' in p.name.lower() or p.name == 'near.txt' or p.name.startswith('afwcap_')
                  or name.startswith(('docs/night_', 're/out/', 'docs/zdiff/', 'ui-kit/launcher/previews/'))
@@ -86,9 +86,12 @@ for name, oid, mode in entries:
         raise SystemExit('Cannot read indexed blob: ' + name)
     size = int(header[2]); data = proc.stdout.read(size); proc.stdout.read(1)
     total_bytes += size
-    if dlss_runtime or name == 'DLSS/NVIDIA-LICENSE.txt':
+    if dlss_runtime or name in ('DLSS/NVIDIA-LICENSE.txt','DLSS/legacy/NVIDIA-LICENSE.txt'):
         approved = ('3975567b8943c53acce397f2b72380092f84f162d00b0d2c7d08a1025c563983' if dlss_runtime else
                     'd4216e39ebef5f9b50a6712ebb37beeb5379862a67733a9999c651f21592aaf0')
+        if name.startswith('DLSS/legacy/'):
+            approved = ('8bea8eee99861d0cdc9b8b90e1fb915f5d96750c2d575ed8d2417452105581df' if dlss_runtime else
+                        '21b5daec892b12bea692e66bc8fe45cf5902ccaf3a7b831e78050d8859881c37')
         if hashlib.sha256(data).hexdigest() != approved:
             errors.append(name + ': unreviewed NVIDIA payload')
         continue

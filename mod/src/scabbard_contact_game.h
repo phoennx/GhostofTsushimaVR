@@ -14,7 +14,21 @@ struct Held {
     Pose lastRequest{};
     V playerRoot{};bool rootKnown=false,playerBlocked=false,worldBlocked=false;
     V lastSampleRoot{};bool continuousRoot=false;
+    bool releasing=false;
+    V anchor{};float turnDegrees=0;bool turnKnown=false;
 };
+// The two grips share explicit stick rotation about the eye anchor. The
+// animated actor can turn independently, so do not infer this from his pose.
+struct CarryTurn {
+    V pivot{};float c=1,s=0;
+    CarryTurn(V p,float a):pivot(p),c(std::cos(a)),s(std::sin(a)){}
+    V axis(V a)const{return {c*a.x-s*a.y,s*a.x+c*a.y,a.z};}
+    V point(V p)const{return add(pivot,axis(sub(p,pivot)));}
+    Pose pose(const Pose& p)const{return {point(p.guard),axis(p.out),axis(p.side)};}
+};
+inline float turnDelta(float next,float prior){
+    return std::remainder(next-prior,360.f)*.01745329252f;
+}
 // Only the sword input tick calls these functions. The scene link handles the
 // different thread on which the VRIK pose and native world snapshot are made.
 inline Held held;
@@ -89,10 +103,48 @@ inline V cornerSlide(V v,V n0,V n1){
     const float n=dot(edge,edge);
     return n>1.e-9f ? mul(edge,dot(v,edge)/n) : V{};
 }
+// A collider can move clear between two valid measurements. Only damp the
+// correction that accumulated against it. A general pose low-pass here would
+// trail the player during locomotion and make a second grip drag the rail.
+// These are requested poses only: every admitted motion still has to sweep.
+inline bool releasePressure(Pose& goal,const Pose& priorGrip,const Pose& priorShown,
+                            V rootMotion,float dt){
+    bool easing=false;
+    const float alpha=1.f-std::exp(-dt/.045f);
+    const auto remaining=[&](float gap,float base,float limit){
+        return std::max(0.f,gap-std::min(limit*dt,base*dt+gap*alpha));
+    };
+    const V error=sub(priorGrip.guard,priorShown.guard);
+    const float gap=length(error);
+    if(gap>.001f){
+        const V axis=mul(error,1.f/gap);
+        // The old error is local to the carried grip. Motion parallel to
+        // the old surface and retreat past it are both admitted immediately.
+        const float ahead=dot(sub(sub(goal.guard,priorShown.guard),rootMotion),axis);
+        const float keep=remaining(std::clamp(ahead,0.f,gap),.20f,3.f);
+        if(keep>.0005f){goal.guard=sub(goal.guard,mul(axis,keep));easing=true;}
+    }
+    const Path oldTurn(priorShown,priorGrip);
+    if(oldTurn.angle>.003f){
+        // Keep the old correction about its own axis. A fresh roll around a
+        // different axis should never inherit a frozen tip's entire delay.
+        const float next=Path(priorShown,goal).angle,fresh=Path(priorGrip,goal).angle;
+        const float overlap=(oldTurn.angle*oldTurn.angle+next*next-fresh*fresh)/(2*oldTurn.angle);
+        const float keep=remaining(std::clamp(overlap,0.f,oldTurn.angle),.45f,8.f);
+        if(keep>.001f){
+            const auto undo=fbik::scaled(Path(priorGrip,priorShown).rotation,keep/oldTurn.angle);
+            goal.out=contact_runtime::BladeTurn::rotate(undo,goal.out);
+            goal.side=contact_runtime::BladeTurn::rotate(undo,goal.side);
+            easing=true;
+        }
+    }
+    return easing;
+}
 inline bool resolveHeld(const avatar_rig::Owner& owner,bool drawingHand,bool onRail,const Pose& nativeSeat,
                         const Pose& requested,float blade,float hilt,float exposed,Pose& resolved,
                         float* admittedExposedM=nullptr,uint64_t serial=0,contact_feedback::ImpactSound* impact=nullptr,
-                        uint64_t now=contact_control::nowNs(),const V *playerRoot=nullptr){
+                        uint64_t now=contact_control::nowNs(),const V *playerRoot=nullptr,bool exposureOnly=false,
+                        float turnDegrees=0,const V *anchor=nullptr){
     if(impact)*impact={};
     const auto publish=[&](const Pose& p,float travel){
         resolved=p;if(admittedExposedM)*admittedExposedM=travel;
@@ -123,6 +175,8 @@ inline bool resolveHeld(const avatar_rig::Owner& owner,bool drawingHand,bool onR
     const float stepSeconds=held.lastAttempt && now>held.lastAttempt
         ? std::min(.025f,float(now-held.lastAttempt)*1e-9f):0.f;
     const bool haveRoot=playerRoot&&finite(*playerRoot);
+    if(exposureOnly&&held.turnKnown){turnDegrees=held.turnDegrees;anchor=&held.anchor;}
+    const bool haveTurn=haveRoot&&anchor&&finite(*anchor)&&std::isfinite(turnDegrees);
     // Even when physics misses a publication, locomotion still samples Jin.
     // A cut, a missing input interval or a single large step breaks that chain.
     const bool continuous=held.haveSweep&&held.continuousRoot&&haveRoot&&
@@ -131,7 +185,7 @@ inline bool resolveHeld(const avatar_rig::Owner& owner,bool drawingHand,bool onR
     if(haveRoot)held.lastSampleRoot=*playerRoot;
     held.continuousRoot=continuous;
     held.lastAttempt=now;
-    const bool catchingUp=held.recovering||sampleGap;
+    const bool catchingUp=!exposureOnly&&(held.recovering||sampleGap);
     const Pose lastRequest=held.lastRequest;
     held.lastRequest=requested;
     held.recovering=held.haveSweep; // keep recovery armed across any refusal below
@@ -152,7 +206,8 @@ inline bool resolveHeld(const avatar_rig::Owner& owner,bool drawingHand,bool onR
             fraction=std::min(1.f,std::min(motion+recover,8.f*stepSeconds)/lag);
         }
     }
-    const Pose goal=toTarget.at(fraction);
+    Pose goal=toTarget.at(fraction);
+    const Pose originalGoal=goal;
     scabbard_scene_link::Snapshot snap;
     if(!request(owner,now,Path(held.shown,goal),blade,hilt,std::max(previous,exposed),snap)){
         if(!lastHeldScene.currentBody(now)||now<lastHeldScene.scene->time)return false;
@@ -169,7 +224,7 @@ inline bool resolveHeld(const avatar_rig::Owner& owner,bool drawingHand,bool onR
         return false;
     }
     lastHeldScene=snap;
-    const auto& obstacles=(serial&&snap.serial==serial&&snap.withSteel&&(snap.freeHand?!drawingHand:!onRail))?snap.withSteel:snap.scene;
+    auto obstacles=(serial&&snap.serial==serial&&snap.withSteel&&(snap.freeHand?!drawingHand:!onRail))?snap.withSteel:snap.scene;
     const auto shape=onRail?Shape::Seated:Shape::Case;const unsigned masks=1u|(drawingHand?2u:0u);
     contact_scene::SweptBounds tested;
     Pose next=held.shown;float extension=previous;
@@ -179,6 +234,49 @@ inline bool resolveHeld(const avatar_rig::Owner& owner,bool drawingHand,bool onR
     const V firstShift=rooted?sub(held.playerRoot,snap.playerRoot):V{};
     const V lastShift=rooted?sub(*playerRoot,snap.playerRoot):V{};
     V fromShift=firstShift;
+    Pose priorRequest=lastRequest;
+    goal=originalGoal;
+    if(rooted&&haveTurn&&obstacles==snap.withSteel&&snap.freeHand){
+        // A copied skin can be one or more input ticks behind. Only rotate
+        // the independent palm suffix. The world and the rest of the body
+        // stay in their actual measured frames.
+        const float lag=turnDelta(turnDegrees,snap.turnDegrees);
+        if(std::fabs(lag)>.00001f&&std::fabs(lag)<=1.58f){
+            const CarryTurn turn(sub(sub(*anchor,lastShift),obstacles->origin),lag);
+            auto paired=std::make_shared<contact_scene::Scene>(*obstacles);
+            for(size_t i=snap.scene->surfaces.size();i<paired->surfaces.size();++i){
+                auto& old=paired->surfaces[i];
+                if(!old||!scabbard_pair::handPad(serial,old->id)||old->form!=contact_scene::Form::Capsule)continue;
+                auto pad=std::make_shared<contact_scene::Surface>(*old);
+                pad->a=turn.point(pad->a);pad->b=turn.point(pad->b);
+                old=std::move(pad);
+            }
+            obstacles=std::move(paired);
+        }
+        // Sweep the shared part of this turn separately. Only the other
+        // grip is co-rotating. A wall, torso or arm still vetoes transport.
+        const float delta=turnDelta(turnDegrees,held.turnDegrees);
+        if(continuous&&held.turnKnown&&!held.worldBlocked&&!catchingUp&&
+           std::fabs(delta)>.00001f&&std::fabs(delta)<=1.58f){
+            const V keepShift[]={firstShift,firstShift};
+            const int n=int(std::ceil(std::fabs(delta)/.06f));
+            Pose cursor=held.shown;
+            bool clear=true;
+            for(int i=1;i<=n;++i){
+                const CarryTurn turn(held.anchor,delta*i/n);
+                const auto step=turn.pose(held.shown);Hit block{};
+                if(!sweep(*snap.scene,Path(cursor,step),shape,blade,hilt,extension,extension,masks,
+                          now,tested,block,false,nullptr,keepShift)||block.touching){clear=false;break;}
+                cursor=step;
+            }
+            if(clear){next=cursor;priorRequest=CarryTurn(held.anchor,delta).pose(lastRequest);}
+        }
+    }
+    const bool release=!exposureOnly&&held.haveSweep&&!catchingUp&&(held.playerBlocked||held.worldBlocked||held.releasing)
+        && releasePressure(goal,priorRequest,next,
+            continuous&&held.rootKnown&&!held.worldBlocked?sub(*playerRoot,held.playerRoot):V{},stepSeconds);
+    const V freshGrip=sub(sub(requested.guard,priorRequest.guard),sub(lastShift,firstShift));
+    float freshFraction=1.f;
     bool sawWorld=false,sawPlayer=false;
     auto advance=[&](const Pose& target,float targetExtension,Hit& stop,bool* casing=nullptr){
         const Path path(next,target);
@@ -191,6 +289,7 @@ inline bool resolveHeld(const avatar_rig::Owner& owner,bool drawingHand,bool onR
             const float travel=length(sub(target.guard,next.guard))+path.angle*reach+std::fabs(targetExtension-extension);
             t=std::clamp(stop.fraction-.001f/std::max(.001f,travel),0.f,1.f);
         }
+        freshFraction*=1.f-t;
         next=path.at(t);extension+=(targetExtension-extension)*t;fromShift=add(fromShift,mul(sub(lastShift,fromShift),t));return true;
     };
     Hit stop{};bool struckCasing=false;
@@ -204,16 +303,36 @@ inline bool resolveHeld(const avatar_rig::Owner& owner,bool drawingHand,bool onR
         const V arm=sub(stop.point,next.guard);
         const V moved=add(goal.guard,contact_runtime::BladeTurn::rotate(turn.rotation,arm));
         const V surfaceTravel=rooted&&stop.kind==Kind::Player?sub(lastShift,fromShift):V{};
+        // Stored pressure is not another swipe across the next fingertip.
+        // Re-project only new tangential tracking when a palm stays pressed.
+        const bool palm=serial&&stop.kind==Kind::Player&&scabbard_pair::handPad(serial,stop.surface);
+        const bool pressing=palm&&held.playerBlocked&&!catchingUp&&!exposureOnly;
+        const auto fresh=mul(freshGrip,freshFraction);
+        const auto tangent=sub(fresh,mul(stop.normal,std::min(0.f,dot(fresh,stop.normal))));
         const float closing=std::min(0.f,dot(sub(sub(moved,stop.point),surfaceTravel),stop.normal));
         Pose glide=goal;glide.guard=sub(glide.guard,mul(stop.normal,closing));
-        if(stop.kind==Kind::Player&&length(arm)>.17f&&closing<-.001f){
-            // The far end turning into a forearm must not lever the grip
-            // sideways by the full tip displacement. Use the safe fraction
-            // of the turn, preserving translation along the surface. Sweep
-            // this alternative too, including the hilt and all world geometry.
+        if(pressing)glide.guard=add(add(next.guard,surfaceTravel),tangent);
+        if(turn.angle>.0001f&&closing<-.0001f){
+            // A wrist turn can meet a fingertip near the mouth, an arm,
+            // or scenery at the far tip. In every case shorten the turn
+            // before moving the grip sideways. Keep the user's translation
+            // along the surface and sweep the complete alternative pose.
             const float shift=dot(sub(sub(goal.guard,next.guard),surfaceTravel),stop.normal);
             const float rotation=closing-shift;
-            if(rotation<-.001f){
+            const float tilt=length(sub(next.out,goal.out));
+            // Rolling the oval casing needs a few tenths of a millimetre
+            // of clearance at the palm. Cancelling that rotation completely
+            // locked roll until the fingers separated, then paid it at once.
+            const bool axial=tilt<.25f*turn.angle;
+            if(axial&&palm){
+                V pressure=sub(goal.guard,add(next.guard,surfaceTravel));
+                float depth=length(pressure);
+                if(depth>.001f && dot(pressure,stop.normal)<-.65f*depth){
+                    pressure=mul(pressure,1.f/depth);
+                    const float rollClearance=std::min(.015f,.025f*turn.angle+.00025f);
+                    glide.guard=sub(add(add(next.guard,surfaceTravel),pressing?tangent:V{}),mul(pressure,rollClearance));
+                }
+            }else if(rotation<-.0001f){
                 glide=turn.at(std::clamp(shift/(-rotation),0.f,1.f));
                 glide.guard=sub(goal.guard,mul(stop.normal,std::min(shift,0.f)));
             }
@@ -223,12 +342,23 @@ inline bool resolveHeld(const avatar_rig::Owner& owner,bool drawingHand,bool onR
         // An acute corner can veto a compound roll while leaving a pure
         // translation along the original face free.
         if(second.touching){
-            const V cornerTravel=stop.kind==Kind::Player&&second.kind==Kind::Player&&rooted?sub(lastShift,fromShift):V{};
-            V slide=sub(sub(goal.guard,next.guard),cornerTravel);
-            const Plane planes[]={{stop.normal,0},{second.normal,0}};
             const bool playerCorner=stop.kind==Kind::Player && second.kind==Kind::Player;
-            if(playerCorner && unit(second.normal))slide=cornerSlide(slide,stop.normal,second.normal);
-            if(unit(second.normal)&&(playerCorner||project(slide,planes,2))&&length(slide)>.0001f){
+            const bool mixed=(stop.kind==Kind::Player)!=(second.kind==Kind::Player);
+            V cornerTravel=playerCorner&&rooted?sub(lastShift,fromShift):V{};
+            if(continuous&&rooted&&mixed&&!catchingUp&&unit(second.normal)){
+                // Move with the arm along the stationary wall. In this
+                // frame each of the two planes has zero normal velocity.
+                const V player=stop.kind==Kind::Player?stop.normal:second.normal;
+                const V wall=stop.kind==Kind::Player?second.normal:stop.normal;
+                const V tangent=sub(player,mul(wall,dot(player,wall)));
+                const float d=dot(tangent,tangent);
+                if(d>.01f)cornerTravel=mul(tangent,dot(sub(lastShift,fromShift),player)/d);
+            }
+            V slide=sub(sub(goal.guard,next.guard),cornerTravel);
+            if(pressing)slide=mul(freshGrip,freshFraction);
+            const Plane planes[]={{stop.normal,0},{second.normal,0}};
+            if((playerCorner||mixed) && unit(second.normal))slide=cornerSlide(slide,stop.normal,second.normal);
+            if(unit(second.normal)&&(playerCorner||mixed||project(slide,planes,2))&&length(mixed?add(slide,cornerTravel):slide)>.0001f){
                 glide=next;glide.guard=add(add(next.guard,slide),cornerTravel);
                 if(!advance(glide,extension,second))return false;
             }
@@ -268,7 +398,8 @@ inline bool resolveHeld(const avatar_rig::Owner& owner,bool drawingHand,bool onR
     }
     held={owner,next,extension,onRail,now,true,moreRecovery,requested,
           haveRoot?*playerRoot:V{},haveRoot,sawPlayer&&!sawWorld,sawWorld,
-          haveRoot?*playerRoot:V{},haveRoot};
+          haveRoot?*playerRoot:V{},haveRoot,release&&!sawWorld&&!sawPlayer,
+          haveTurn?*anchor:V{},turnDegrees,haveTurn};
     publish(next,extension);return true;
     }
     return false;
@@ -277,9 +408,13 @@ inline bool resolveHeld(const avatar_rig::Owner& owner,bool drawingHand,bool onR
 // Keep its admitted extension, but never let it erase a wall contact, mark
 // the hand free or replace the motion clock of the primary carry solve.
 inline bool resolveExposure(const avatar_rig::Owner& owner,bool drawingHand,const Pose& native,
-                            const Pose& rail,float blade,float hilt,float& exposed,const V* root){
+                            const Pose& rail,float blade,float hilt,float& exposed,const V* root,uint64_t serial){
     const Held before=held;Pose same;
-    const bool ok=resolveHeld(owner,drawingHand,true,native,rail,blade,hilt,exposed,same,&exposed,0,nullptr,contact_control::nowNs(),root);
+    // Preserve the pickup identity for free-palm geometry. The active drawing
+    // hand is already exempt. Never emit a second impact or ease the wrist
+    // again while testing only a change of extension.
+    const bool ok=resolveHeld(owner,drawingHand,true,native,rail,blade,hilt,exposed,same,&exposed,
+                              serial,nullptr,contact_control::nowNs(),root,true);
     if(before.owner.matches(owner) && held.owner.matches(owner)){
         held=before;
         if(ok)held.exposed=exposed;

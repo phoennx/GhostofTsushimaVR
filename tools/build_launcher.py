@@ -114,6 +114,15 @@ if hashlib.sha256((dlss/'nvngx_dlss.dll').read_bytes()).hexdigest() != '3975567b
 (out/'DLSS').mkdir(exist_ok=True)
 for name in ('nvngx_dlss.dll','NVIDIA-LICENSE.txt','README.md'):
     shutil.copy2(dlss/name, out/'DLSS'/name)
+(out/'DLSS/legacy').mkdir(exist_ok=True)
+for name, digest in {
+    'nvngx_dlss.dll':'8bea8eee99861d0cdc9b8b90e1fb915f5d96750c2d575ed8d2417452105581df',
+    'NVIDIA-LICENSE.txt':'21b5daec892b12bea692e66bc8fe45cf5902ccaf3a7b831e78050d8859881c37',
+}.items():
+    legacy_file = dlss/'legacy'/name
+    if hashlib.sha256(legacy_file.read_bytes()).hexdigest() != digest:
+        raise SystemExit('Unexpected DLSS 3.7.0 component: ' + name)
+    shutil.copy2(legacy_file,out/'DLSS/legacy'/name)
 if args.single_exe:
     # One file to hand out: the package above (everything but the exe) as a ZIP resource; src/bundle.h unpacks it on first start.
     single = args.single_exe.resolve()

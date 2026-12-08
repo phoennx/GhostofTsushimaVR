@@ -56,7 +56,7 @@
       if(legacy.length)v=legacy.some(x=>Number.parseInt(x,10)>0)?'1':'0';
     }
     if(v===undefined&&def.file==='gotvr'&&!fileOk('gotvr'))v=owner[def.key];
-    if(v===undefined&&def.id==='dlss_latest_override'&&!fileOk('gotvr'))v=def.fallback;
+    if(v===undefined&&(def.id==='dlss_latest_override'||def.id==='vr_ambient_occlusion')&&!fileOk('gotvr'))v=def.fallback;
     if(v===undefined&&fileOk(def.file)){inherited.add(def.id);v=def.fallback;}
     if(def.aliases&&Object.hasOwn(def.aliases,lc(v)))v=def.aliases[lc(v)];
     // INI enum values are case-insensitive to the mod. Match the UI's option
@@ -80,7 +80,7 @@
     // the result of this mod's VR Apply. Keep the explicit headset preset if
     // a desktop profile also changed the upscaler on exit.
     if(s.xr!=='4'||s.play_mode==='flat'||!fileOk('gotvr')||!(+s.g_FrameGen>0)||
-       !(+s.g_AmbientOcclusionQuality>0||+s.g_ScreenSpaceReflections>0))return false;
+       !((+s.g_AmbientOcclusionQuality>0&&+s.g_AmbientOcclusionQuality!==+s.vr_ambient_occlusion)||+s.g_ScreenSpaceReflections>0))return false;
     const native=gameUpscaling(s),up=val('gotvr','gotvr','vr_aa');
     if(!up||!native.vr_aa)return false;
     const key=lc(up)==='fsr'?'fsr_quality':'dlss_quality';
@@ -317,7 +317,7 @@
     updateHeadset(announce);
     // VDXR can identify a wireless HMD before the first game session. Only its
     // selected manifest is eligible for an automatic check; other runtimes may start a compositor.
-    if(installed()&&!probePending&&selectedRuntime()?.vdxr&&headsetChoice()==='auto'&&
+    if(installed()&&!preparingLaunch&&!probePending&&selectedRuntime()?.vdxr&&headsetChoice()==='auto'&&
        detRaw?.services?.includes('virtualdesktop')&&!detRaw.services.includes('steamvr')&&!inst?.gameRunning&&!document.hidden&&
        Date.now()>=Math.max(probeAgainAt,launchingUntil)){
       void probeHeadset(true);
@@ -578,12 +578,32 @@
     <li><b>Pimax Play</b>: <b>Smart Smoothing off</b>.</li></ul>
     <p>The launcher cannot change these for you.</p>`;
   function sswWarning(then){modal('Turn off SSW / ASW / Motion Smoothing',SSW_BODY,then?'They are off · launch':'',()=>{sswAcked=true;then?.();});}
+  let preparingLaunch=false;
   async function launch(){
+    if(preparingLaunch||busy)return;
+    preparingLaunch=true;
+    try{await launchOnce();}finally{preparingLaunch=false;}
+  }
+  async function launchOnce(){
     if(afwOn()&&!sswAcked){sswWarning(launch);return;}
     // An early Play click can coincide with wireless discovery. Let the bounded
     // query release its runtime instance before GoTVRHost takes ownership.
     launchingUntil=Date.now()+30000;
     if(probePending)await probePending;
+    // A failed wireless probe is cached for 30s. A headset can wake between
+    // that probe and Play, even with an unchanged VD connection timestamp.
+    // Only probe the selected wireless runtime. The host can still wait
+    // for a headset that wakes after the game starts.
+    if(installed() && !inst.gameRunning && draft.play_mode!=='flat' &&
+       headsetChoice()==='auto' && selectedRuntime()?.vdxr) {
+      await withBusy('Checking Virtual Desktop for your headset...',async()=>{
+        await detectNow(false);
+        if(!probeRes?.headset && detRaw?.services?.includes('virtualdesktop') &&
+           !detRaw.services.includes('steamvr') && !inst.gameRunning && selectedRuntime()?.vdxr)
+          await probeHeadset(true);
+      });
+    }
+    launchingUntil=Date.now()+30000;
     syncHandSet();   // the hand values of the headset in use (a detected headset can differ from last time)
     if(patchList(true).length&&!(await save(true)))return;
     try{const sv=(draft.vr_runtime||'')==='steamvr';const r=await withBusy(sv?'Starting SteamVR if it is not running, then asking Steam…':'Checking DLSS and launching…',()=>N.call('launch'));
@@ -753,7 +773,7 @@
     if(category===RAW)return iniEditor();
     const q=query.toLowerCase();
     const rows=schema.filter(s=>s.hidden?false:q?`${s.label} ${s.key||''} ${s.help} ${s.category} ${s.group||''}`.toLowerCase().includes(q):s.category===category);
-    const gx=iniData.game,gNote=`<p class="note">GoTVR saves the DLSS controls below in gotvr.ini. Other graphics settings come from the game (${esc(gx?.path||'the registry')}). Save backs up and updates only the values you change.${inst?.gameRunning?' <b>Close the game before saving to prevent it from overwriting your changes.</b>':''}${gx&&!gx.exists?' <b>Start the game once and open its Graphics menu to load its settings.</b>':''}</p>`;
+    const gx=iniData.game,gNote=`<p class="note">GoTVR saves the DLSS and VR ambient occlusion controls in gotvr.ini. Other graphics settings come from the game (${esc(gx?.path||'the registry')}). Save backs up and updates only the values you change.${inst?.gameRunning?' <b>Close the game before saving to prevent it from overwriting your changes.</b>':''}${gx&&!gx.exists?' <b>Start the game once and open its Graphics menu to load its settings.</b>':''}</p>`;
     const panel=!q&&category==='System'?headsetPanel()+runtimePanel():'';
     if(!q&&category==='Graphics')return gNote+rowsHtml(rows);
     if(!rows.length)return panel+'<p class="empty">No matching settings. Try “DLSS”, “hands”, or “runtime”.</p>';

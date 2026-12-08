@@ -272,11 +272,18 @@ int wmain() {
     CHECK(graphics()==incompatible);
     {gamegfx::LaunchGraphics launch;CHECK(launch.prepare(ini,backups,e));auto pending=graphics();
         CHECK(pending.at("Fullscreen")==0&&pending.at("ExclusiveFullscreen")==0);
-        for(const auto& field:vr_graphics_policy::off)CHECK(pending.at(field.name)==0);
+        for(const auto& field:vr_graphics_policy::off)CHECK(pending.at(field.name)==vr_graphics_policy::wanted(field,4));   // 7 Dec: no vr_ambient_occlusion key = XeGTAO
         CHECK(pending.at("DLSSG")==0&&pending.at("DOFQuality")==3);
-        CHECK(pending.at("AmbientOcclusionQuality")==0&&pending.at("ScreenSpaceReflections")==0&&pending.at("ScreenSpaceShadows")==1);}
+        CHECK(pending.at("AmbientOcclusionQuality")==4&&pending.at("ScreenSpaceReflections")==0&&pending.at("ScreenSpaceShadows")==1);}   // 7 Dec: a missing vr_ambient_occlusion is XeGTAO
     CHECK(graphics()==incompatible);
-    profile("xr=4\nplay_mode=flat\nvr_aa=taa\nrender_size=4096\n");
+    for(const auto* value:{"0","1","2","3","4","5","4x","-1"}) {
+        profile((std::string("xr=4\nvr_aa=taa\nvr_ambient_occlusion=")+value+"\n").c_str());
+        {gamegfx::LaunchGraphics launch;CHECK(launch.prepare(ini,backups,e));const auto pending=graphics();
+         CHECK(pending.at("AmbientOcclusionQuality")==(!strcmp(value,"4")?4u:0u));
+         CHECK(pending.at("ScreenSpaceReflections")==0 && pending.at("ScreenSpaceShadows")==1);}
+        CHECK(graphics()==incompatible);
+    }
+    profile("xr=4\nplay_mode=flat\nvr_aa=taa\nrender_size=4096\nvr_ambient_occlusion=4\n");
     {gamegfx::LaunchGraphics launch;CHECK(launch.prepare(ini,backups,e));launch.commit();}
     CHECK(graphics()==incompatible);
     profile("xr=4\nvr_aa=taa\nrender_size=0\n");
@@ -297,7 +304,17 @@ int wmain() {
         CHECK(RegSetValueExA(h,field.name,0,REG_DWORD,(const BYTE*)&field.registryMax,4)==ERROR_SUCCESS);
     CHECK(RegSetValueExA(h,"DLSSG",0,REG_DWORD,(const BYTE*)&one,4)==ERROR_SUCCESS);
     {gamegfx::LaunchGraphics launch;CHECK(launch.prepare(ini,backups,e));launch.commit();}
-    for(const auto& field:vr_graphics_policy::off)CHECK(graphics().at(field.name)==0);
+    for(const auto& field:vr_graphics_policy::off)
+        CHECK(graphics().at(field.name)==(!strcmp(field.name,"AmbientOcclusionQuality")?4u:0u));
+    // An explicit Off must remain off across consecutive launches, even after XeGTAO.
+    profile("xr=4\nvr_aa=taa\nrender_size=4096\nvr_ambient_occlusion=0\n");
+    for(int i=0;i<2;++i){
+        gamegfx::LaunchGraphics launch;CHECK(launch.prepare(ini,backups,e));launch.commit();
+        for(const auto& field:vr_graphics_policy::off)CHECK(graphics().at(field.name)==0);
+    }
+    profile("xr=4\nvr_aa=taa\nrender_size=4096\n");
+    {gamegfx::LaunchGraphics launch;CHECK(launch.prepare(ini,backups,e));launch.commit();}
+    CHECK(graphics()==compatible);
     CHECK(graphics().at("DLSSG")==0&&graphics().at("DOFQuality")==3);
     e.clear();code.clear();
     const auto dofRevision=J(gamegfx::read()).str("revision");

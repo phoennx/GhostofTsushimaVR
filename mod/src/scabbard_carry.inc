@@ -19,6 +19,29 @@ static u64 lastTurn=0;
 static bool looseTargetOk=false,caughtThisFrame=false,returnedThisFrame=false;
 static bool notedWait=false,notedTravel=false;
 static bool freeCarry=false;
+// The left controller is the pivot, never an integration target. Only the
+// angle of a detached case has inertia. Use the same LOCAL sample clock,
+// turn transport, reset rules and soft spring limits as the free katana.
+// The raw rail remains authoritative for gestures and two-grip draw travel.
+static draw_visual::Follow caseWeight;
+static Pose weightedPose(const Pose& raw,V pivot,const draw_visual::Sample* clock,
+                         bool loaded,bool guided,const atk::Cfg& settings){
+    if(!clock||!clock->valid()||!(settings.weight>0)||!scabbard_slide::finite(pivot)){
+        caseWeight.clear();return raw;
+    }
+    auto cfg=settings;
+    // The empty wooden casing is lighter. The right grip only lends support
+    // while it is actually holding the hilt on this same rail.
+    if(!loaded)cfg.weight*=.5f;
+    const auto tip=caseWeight.step(*clock,{-raw.out.x,-raw.out.y,-raw.out.z},guided?1.f:0.f,cfg);
+    const float axis[]={-tip.x,-tip.y,-tip.z};
+    const auto r=fbik::arc(&raw.out.x,axis);
+    const auto rotate=[&](V v){V out{};fbik::rotv(r,&v.x,&out.x);return out;};
+    Pose pose{scabbard_slide::add(pivot,rotate(scabbard_slide::sub(raw.guard,pivot))),
+              rotate(raw.out),rotate(raw.side)};
+    if(!scabbard_slide::validPose(pose)){caseWeight.clear();return raw;}
+    return pose;
+}
 static bool pullBound=false,grabbedDuringGap=false;
 static bool visualReady=false,returningGrip=false;
 static scabbard_tracking::CarryInput<GvPose> tracking;
@@ -41,6 +64,8 @@ static float bladeM=0,hiltM=0;
 // visual hand filter or calibration mutates its copy. A whole-body translation
 // cancels against the head; the physical grip rotation bounds wrist-pivot travel.
 static scabbard_slide::Flick motion;
+static bool passiveSample=false,passiveFlick=false;
+static scabbard_haptics::State slideHap;   // 7 Dec: the left hand's feel of the flick and of the blade sliding in the held sheath
 static u64 flickUntil=0,landedUntil=0;
 static int64_t motionStamp=0;
 // Track packet cadence even before the pickup interlock arms. Otherwise
@@ -114,6 +139,8 @@ static void sampleMotion(const render_tracking::Sample& frame){
 }
 
 static void reset() {
+    slideHap.clear();passiveSample=passiveFlick=false;
+    caseWeight.clear();
     pullBound=grabbedDuringGap=false;
     const bool abandoned=slide.loose || (held && !sys.onHilt && sys.state==sword::S_DRAWING);
     if(abandoned)sys.resetForScene();
@@ -126,10 +153,12 @@ static void reset() {
     returnSocket=false;vrin::sheathTriggerReserved=false;
 }
 static void pause() {
+    caseWeight.clear();
     pullBound=grabbedDuringGap=false;
     pickup={};pickupRest={};motion={};flickUntil=0;slide.pauseRail();slide.pauseCatch();suspended=true;vrin::sheathTriggerReserved=false;
 }
 static void release() {
+    caseWeight.clear();
     pullBound=grabbedDuringGap=false;
     held=false;manual=false;scabbard_contact_game::resetHeld();
     if(!slide.loose)slide={};
@@ -266,7 +295,9 @@ static void insertionVector(float delta[3]){
         delta[r]=shown.R[3*r]*local[0]+shown.R[3*r+1]*local[1]+shown.R[3*r+2]*local[2];
 }
 static bool rightPressed=false;
-static void begin(fing::Aff& sf,float dt,bool railValid,const float *rootNative=nullptr) {
+static void begin(fing::Aff& sf,float dt,bool railValid,const float *rootNative=nullptr,
+                  float turnDegrees=0,const float* anchorNative=nullptr,
+                  const draw_visual::Sample* weightClock=nullptr) {
     caughtThisFrame=false;returnedThisFrame=false;rightPressed=false;freeCarry=false;
     rootValid=rootNative&&g_cfg.unitsPerM>0;bodyMount=false;
     if(rootValid)tickRoot=vec(rootNative,1.f/g_cfg.unitsPerM);
@@ -313,6 +344,7 @@ static void begin(fing::Aff& sf,float dt,bool railValid,const float *rootNative=
             for(int c=0;c<3;++c)socketAxis[c]=sf.R[c]*railAxis[0]+sf.R[c+3]*railAxis[1]+sf.R[c+6]*railAxis[2];
             if(++serial==0)++serial;
             held=true;suppressTap=true;manual=sys.onHilt;
+            caseWeight.clear();
             inferredPoses=lostPoses=returningPoses=0;
             trackingClear=trackingBody=trackingOther=trackingMissing=0;maxGripError=0;trackingSince=GetTickCount64();lastMeasuredAt=0;worstTrackingAge=0;worstTrackingState="free";
             slide.seed(sys.s*.01f);pickupRest={};resolved=native;vrin::pulseGrab(0,.52f,35);
@@ -326,6 +358,7 @@ static void begin(fing::Aff& sf,float dt,bool railValid,const float *rootNative=
     rightHeld=gripOk[1] && (rightHeld ? squeeze[1]>=cfg.gripOff : squeeze[1]>=cfg.gripOn);
     rightGap=!gripOk[1];suspended=false;lastTurn=vrin::turnSeq.load();
     if(held && !placementReady()){
+        caseWeight.clear();
         pickupRest={};
         slide.pauseRail();sf=railTarget;memcpy(railMouth,sf.t,12);
         for(int c=0;c<3;++c)railAxis[c]=resolved.out[c];
@@ -336,18 +369,24 @@ static void begin(fing::Aff& sf,float dt,bool railValid,const float *rootNative=
         const bool railBlade=!slide.loose && sys.state!=sword::S_DRAWN;
         float exposed=sys.s*.01f;
         contact_feedback::ImpactSound impact{};
-        const bool measured=scabbard_contact_game::resolveHeld(owner,sys.onHilt,railBlade,native,requested,bladeM,hiltM,exposed,resolved,&exposed,serial,&impact,contact_control::nowNs(),rootValid?&tickRoot:nullptr);
+        const V anchor=rootValid&&anchorNative?vec(anchorNative,1.f/units):V{};
+        const auto target=weightedPose(requested,vec(left.t,1.f/units),weightClock,
+                                       railBlade,railBlade&&sys.onHilt,cbt::acfg);
+        const bool measured=scabbard_contact_game::resolveHeld(owner,sys.onHilt,railBlade,native,target,bladeM,hiltM,exposed,resolved,&exposed,serial,&impact,contact_control::nowNs(),rootValid?&tickRoot:nullptr,false,turnDegrees,anchorNative?&anchor:nullptr);
         const auto coincides=[](V a,V b){const V d=scabbard_slide::sub(a,b);return scabbard_slide::dot(d,d)<1.e-6f;};
-        freeCarry=measured&&coincides(requested.guard,resolved.guard)&&coincides(requested.out,resolved.out)&&coincides(requested.side,resolved.side);
-        bodyMount=freeCarry||(measured&&scabbard_contact_game::held.playerBlocked);
-        if(!measured)++trackingMissing;else if(freeCarry)++trackingClear;else if(bodyMount)++trackingBody;else ++trackingOther;
+        const auto follows=[&](const Pose& p){return measured&&coincides(p.guard,resolved.guard)&&coincides(p.out,resolved.out)&&coincides(p.side,resolved.side);};
+        freeCarry=follows(requested);
+        const bool clear=follows(target);
+        bodyMount=clear||(measured&&(scabbard_contact_game::held.playerBlocked||
+                                        scabbard_contact_game::held.releasing));
+        if(!measured)++trackingMissing;else if(clear)++trackingClear;else if(bodyMount)++trackingBody;else ++trackingOther;
         const auto stamp=GetTickCount64();
-        const float error=scabbard_slide::length(scabbard_slide::sub(resolved.guard,requested.guard));
+        const float error=scabbard_slide::length(scabbard_slide::sub(resolved.guard,target.guard));
         if(error>maxGripError){
             maxGripError=error;
             worstTrackingAge=stamp-(lastMeasuredAt?lastMeasuredAt:trackingSince);
             if(!measured)worstTrackingState="awaiting collision sweep";
-            else if(freeCarry)worstTrackingState="free";
+            else if(clear)worstTrackingState="free";
             else if(scabbard_contact_game::held.worldBlocked)worstTrackingState="world contact";
             else if(bodyMount)worstTrackingState="body contact";
             else worstTrackingState="swept recovery";
@@ -389,7 +428,18 @@ static void followLeftHand(float wrist[3],float finger[3],float thumb[3],float p
     const auto shown=fing::mul(scabbard_mount::frame(resolved,g_cfg.unitsPerM),gripInGuard);
     scabbard_mount::followGrip(fing::fromPose(gripM[0]),shown,wrist,finger,thumb,palm);
 }
+// Only the extension left after the contact sweep was actually rendered.
+static void finishSlideHaptics(float dt){
+    if(!passiveSample||!held||sys.onHilt||caughtThisFrame||returnedThisFrame){
+        slideHap.clear();passiveSample=false;return;
+    }
+    passiveSample=false;
+    const auto cue=slideHap.step(GetTickCount64(),sys.s*.01f,dt,passiveFlick,cfg.rumbleFullCmS,cfg.rumbleMax);
+    if(cue.click.ms)vrin::pulseHeld(0,cue.click.amp,cue.click.ms);
+    else if(cue.rasp.ms)vrin::pulse(0,cue.rasp.amp,cue.rasp.ms);
+}
 static void physics(const sword::In &in,const fing::Aff &nativeSf,float dt) {
+    passiveSample=passiveFlick=false;
     if(!held&&!slide.loose)return;
     const float units=g_cfg.unitsPerM;
     if(slide.loose) {
@@ -447,6 +497,7 @@ static void physics(const sword::In &in,const fing::Aff &nativeSf,float dt) {
                          motion.stroke>0?"up":"down",100.f*std::fabs(motion.stroke),100.f*std::fabs(motion.recoil));
     }
     sys.s=slide.extension*100.f;sys.state=sys.s>.5f?sword::S_DRAWING:sword::S_SHEATHED;sys.homing=false;
+    passiveSample=true;passiveFlick=slide.acceptedFlick;
     if(ejected){
         if(!independent){
             // Keep the pending physical pull at the mouth while the existing
@@ -461,7 +512,7 @@ static void physics(const sword::In &in,const fing::Aff &nativeSf,float dt) {
 static void limitExposure(int before,float beforeCm,sword::Out &o) {
     if(!held || returnedThisFrame || before==sword::S_DRAWN || std::fabs(sys.s-beforeCm)<.01f)return;
     float allowedM=std::min(sys.s*.01f,bladeM);
-    const bool measured=scabbard_contact_game::resolveExposure(owner,sys.onHilt,native,resolved,bladeM,hiltM,allowedM,rootValid?&tickRoot:nullptr);
+    const bool measured=scabbard_contact_game::resolveExposure(owner,sys.onHilt,native,resolved,bladeM,hiltM,allowedM,rootValid?&tickRoot:nullptr,serial);
     if(std::fabs(allowedM-std::min(sys.s*.01f,bladeM))<=.0001f)return;
     if(slide.loose){slide.limitTo(allowedM);looseTargetOk=false;}
     sys.s=allowedM*100;

@@ -36,6 +36,11 @@ assignment = next(n for n in tree.body if isinstance(n, ast.Assign) and any(isin
 runtime = assignment.value.func.value.value.split('int main(){', 1)[0]
 memory = (root/'tools/prologue_targeting_test.cpp').read_text().split('int main(){', 1)[0]
 runtime = runtime.replace('@MEMORY@', memory)
+start = source.index('static bool handoffToTargeting()')
+tick = source.index('static void tick(int state, int prevState, bool onHilt', start)
+entry = source.index('const int jm = cbt::gtr::jinMode.load()', tick)
+arm = source.index('if (soOn && soState == 0 && nativeEntry)', entry)
+runtime = runtime.replace('@HANDOFF@', source[start:tick]).replace('@ENTRY@', source[entry:arm])
 
 cpp = runtime+r'''
 #include "melee.h"
@@ -56,7 +61,6 @@ static bool shieldCapsule(int,const float*,const melee::Target&,melee::Target&){
 static bool dodgeTouchDrop(u8*,u64){return false;}   // 23 Nov: the dodged attacker's no-touch time is exercised by flank_rule_test
 static bool dodgeFlankOpen(u8*,u64){return false;}   // 22 Nov: the dodge-then-flank rule is exercised by flank_rule_test
 static void unhitTake(melee::Core&,u64){}   // 22 Nov: swallowed contacts given back to the blade test are exercised by melee_unhit_test
-static void crawlFinisherStep(){}   // 22 Nov: the crawler finisher's hold is exercised by crawl_finisher_test
 static float parryHiltCm=30,parryTipCm=12,bladeCutCm=72,hitTipExtCm=35,ppReachCm=30,secPeak=0;
 static std::atomic<u8*>ppAtt{nullptr};static std::atomic<u64>ppAt{0};static int ppOpenMs=1500;
 static u64 bladeHistAt=0;static u64 qpcMs(){return now;}

@@ -78,7 +78,7 @@ static u32 evaluate(void *cmd,void *handle,void *params,void *callback) {
        matchesOutput(params,scope->output)) {
         scope->output=nullptr; // Exactly one native evaluation for this tagged output.
         render_addons::AfwEvaluationScope native(cmd,handle,params,scope->eye,0,0,scope->width,scope->height,false,scope->eye,
-            cheeky_motion::eligible(render_addons::cfg.foveated,render_addons::cfg.autoCenterMotion,g_dlssPreset,dlssMajor));
+            render_addons::cfg.foveated && render_addons::cfg.autoCenterMotion && slCenterK.load());
         return original(cmd,handle,params,callback);
     }
     return original(cmd,handle,params,callback);

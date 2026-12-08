@@ -95,9 +95,24 @@ static void bindingChecks(){
 }
 
 static unsigned queried[2][2],located[2][2];
-static XrResult XRAPI_CALL sync(XrSession,const XrActionsSyncInfo*){return XR_SUCCESS;}
+static XrResult syncResult=XR_SUCCESS;
+static XrResult XRAPI_CALL sync(XrSession,const XrActionsSyncInfo*){return syncResult;}
+static XrPath profileByHand[2]{};
+static unsigned queries[2]{};
+static XrResult XRAPI_CALL currentProfile(XrSession,XrPath user,XrInteractionProfileState *out){
+ const int h=user==xin::handPath[1];++queries[h];out->interactionProfile=profileByHand[h];return XR_SUCCESS;
+}
+static XrResult XRAPI_CALL stringify(XrInstance,XrPath p,u32 cap,u32 *count,char *out){
+ const auto &s=names.at(p);*count=u32(s.size()+1);CHECK(cap>=*count);std::strcpy(out,s.c_str());return XR_SUCCESS;
+}
 static xin::Act pressed=xin::A_PRIMARY;
-static XrResult XRAPI_CALL boolState(XrSession,const XrActionStateGetInfo *i,XrActionStateBoolean *s){s->isActive=XR_TRUE;s->currentState=i->action==xin::act[pressed];return XR_SUCCESS;}
+static bool disconnected[2]{};
+static unsigned frameReads[2]{};
+static XrResult XRAPI_CALL boolState(XrSession,const XrActionStateGetInfo *i,XrActionStateBoolean *s){
+ const unsigned h=i->subactionPath==xin::handPath[1];
+ if(i->action==xin::act[xin::A_PAD_SHOULDER])++frameReads[h];
+ s->isActive=disconnected[h]?XR_FALSE:XR_TRUE;s->currentState=pressed!=xin::A_N&&i->action==xin::act[pressed];return XR_SUCCESS;
+}
 static XrResult XRAPI_CALL real(XrSession,const XrActionStateGetInfo*,XrActionStateFloat *s){s->isActive=XR_FALSE;return XR_SUCCESS;}
 static XrResult XRAPI_CALL vector2(XrSession,const XrActionStateGetInfo*,XrActionStateVector2f *s){s->isActive=XR_FALSE;return XR_SUCCESS;}
 static XrResult XRAPI_CALL pose(XrSession,const XrActionStateGetInfo *i,XrActionStatePose *s){
@@ -122,6 +137,7 @@ int main(){
   }
   memset(queried,0,sizeof queried);memset(located,0,sizeof located);shared={};
   xin::sSync=sync;xin::sBool=boolState;xin::sFloat=real;xin::sVec2=vector2;xin::sPose=pose;
+  xin::sCurProf=nullptr; // these cases provide no runtime profile functions
   xin::sHapOn=nullptr;xin::sHapOff=nullptr;xin::profDirty=false;xrLocateSpace_=locate;
   xin::frame(1000000000+cases*11111111,true,[](auto commit){commit();});
   CHECK(S->inActive);for(unsigned h=0;h<2;++h){
@@ -141,5 +157,55 @@ int main(){
  for(const auto &c:split){pressed=c.a;xin::frame(2000000000+cases++*11111111,true,[](auto commit){commit();});
     const auto b=S->hand[c.side].buttons;CHECK((b>>16)==c.pad);CHECK((b&0xffffu)==(c.canonical|GV_BTN_FRAME_PAD));}
  std::puts("PASS: split Frame gamepad buttons and first-person aliases, both shoulder path spellings and fallback");
+ // Profile discovery can lag sync, independently for either hand. Simulate
+ // the first reports without assuming a second profile-change event arrives.
+ shared={};xin::sCurProf=currentProfile;xin::sPathToStr=stringify;xin::promptSources=nullptr;xin::promptLocalized=nullptr;
+ XrPath frameId{},indexId{};stringPath(inst,"/interaction_profiles/valve/frame_controller_valve",&frameId);
+ stringPath(inst,"/interaction_profiles/valve/index_controller",&indexId);
+ auto tick=[&](bool focus=true){
+    const auto before=S->inSeq;
+    xin::frame(3000000000LL+cases++*11111111,focus,[&](auto write){CHECK(before==S->inSeq);write();});
+ };
+ pressed=xin::A_PRIMARY;tick();CHECK(S->inActive && !S->inProfile[0][0] && S->hand[1].buttons==GV_BTN_PRIMARY);
+ profileByHand[0]=profileByHand[1]=frameId;pressed=xin::A_PAD_UP;tick();
+ CHECK(S->hand[0].buttons==(GV_BTN_FRAME_PAD|GV_BTN_SECONDARY|(1u<<16)));
+ CHECK(std::strcmp(S->inProfile[0],names.at(frameId).c_str())==0);
+ tick(false);CHECK(!S->inActive&&!S->hand[0].buttons);
+ profileByHand[0]=indexId;profileByHand[1]=XR_NULL_PATH;pressed=xin::A_PRIMARY;tick();
+ CHECK(S->inActive&&S->hand[0].buttons==GV_BTN_PRIMARY&&!S->inProfile[1][0]);
+ const auto leftQueries=queries[0],rightQueries=queries[1];
+ for(int i=0;i<80;++i)tick();
+ CHECK(queries[0]==leftQueries && queries[1]-rightQueries<=8);
+ profileByHand[1]=indexId;CHECK(!xin::profDirty);
+ for(int i=0;i<64;i++){tick();CHECK(S->hand[1].buttons==GV_BTN_PRIMARY);}
+ CHECK(!strcmp(S->inProfile[1],names.at(indexId).c_str()));
+ syncResult=XR_SESSION_NOT_FOCUSED;tick();CHECK(!S->inActive&&!S->hand[1].buttons);
+ syncResult=XR_SUCCESS;tick();CHECK(S->inActive && S->hand[1].buttons==GV_BTN_PRIMARY);
+ std::puts("PASS: profile startup gap, delayed right Index, atomic profile/buttons, focus and sync recovery");
+ xin::enabledExt.push_back("XR_VALVE_frame_controller_interaction");
+ for(int n=0;n<1200;++n)tick(false);
+ CHECK(!S->inActive&&!S->hand[0].buttons&&!S->hand[1].buttons);
+ profileByHand[1]=XR_NULL_PATH;disconnected[1]=true;
+ const auto qr=queries[1],fr=frameReads[1];
+ for(int n=0;n<900;++n){tick();CHECK(!S->hand[1].buttons&&S->hand[0].buttons==GV_BTN_PRIMARY);}
+ CHECK(queries[1]-qr<=22 && frameReads[1]==fr);
+ disconnected[1]=false;pressed=xin::A_N;tick();
+ CHECK(!S->hand[1].buttons&&!S->inProfile[1][0]);
+ profileByHand[1]=frameId;pressed=xin::A_PAD_X;
+ CHECK(!xin::profDirty&&xin::profileRetryAt>xin::nSync+1);tick();
+ CHECK(!strcmp(S->inProfile[1],names.at(frameId).c_str())&&S->hand[1].buttons==(GV_BTN_FRAME_PAD|GV_BTN_SECONDARY|(0x4000u<<16)));
+ CHECK(!S->hand[0].buttons);
+ // Some runtimes activate the ordinary controls before naming the hand.
+ profileByHand[1]=XR_NULL_PATH;xin::profDirty=true;pressed=xin::A_PRIMARY;
+ for(int n=0;n<900;++n){tick();CHECK(S->hand[1].buttons==GV_BTN_PRIMARY);}
+ CHECK(xin::profileRetryAt>xin::nSync+1);pressed=xin::A_PAD_Y;profileByHand[1]=frameId;tick();
+ CHECK(S->hand[1].buttons==(GV_BTN_FRAME_PAD|GV_BTN_SECONDARY|(0x8000u<<16)));
+ profileByHand[1]=XR_NULL_PATH;xin::profDirty=true;
+ const auto held=queries[1];
+ for(int n=0;n<900;++n){tick();CHECK(!S->hand[1].buttons);}
+ CHECK(queries[1]-held<=22);
+ profileByHand[1]=indexId;pressed=xin::A_PAD_X;tick();
+ CHECK(!S->hand[1].buttons&&!strcmp(S->inProfile[1],names.at(indexId).c_str()));
+ std::puts("PASS: delayed wake, first Frame press, no unknown/Index aliases, disconnected and held-input query limits");
  std::printf("xrinput actual init/frame space failures: %u cases PASS (each grip/aim, stale/untrusted output, exact logs, buttons/opposite poses preserved)\n",cases);
 }

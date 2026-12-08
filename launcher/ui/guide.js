@@ -12,7 +12,7 @@ window.GOTVR_GUIDE = (() => {
     ['Dynamic resolution', 'Off', 'A changing resolution breaks DLSS in VR.'],
     ['VSync', 'Off', 'The headset sets the timing.'],
     ['Motion blur', 'Off', 'Smears the picture when you move your head.'],
-    ['Ambient occlusion', 'Off', 'Makes your arms and hands see-through.'],
+    ['Ambient occlusion', 'XeGTAO', 'SSAO can show scenery through your arms. XeGTAO is experimental.'],
     ['Screen-space reflections', 'Off', 'Reflects your hands onto surfaces.'],
     ['Screen-space shadows', 'On', 'Off brings the see-through arms back.'],
     ['Upscaling', 'DLSS/TAA/FSR', 'Pick it in the launcher. DLSS needs an NVIDIA RTX card; FSR runs on every card.'],

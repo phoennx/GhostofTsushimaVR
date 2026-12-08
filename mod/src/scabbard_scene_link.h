@@ -16,6 +16,7 @@ struct Snapshot {
     bool freeHand=false;
     V playerRoot{};bool havePlayerRoot=false;
     uint64_t posedAt=0; // immutable skin time, independent of the earlier physics capture
+    float turnDegrees=0;
     bool currentBody(uint64_t now)const{
         return scene && posedAt && now>=posedAt && now-posedAt<=100000000ull;
     }
@@ -110,11 +111,11 @@ public:
     void publish(const avatar_rig::Owner& rig,const contact_service::Request& request,
                  const contact_service::Service::Snapshot& world,const std::shared_ptr<const contact_scene::Scene>& scene,
                  const std::shared_ptr<const contact_scene::Scene>& withSteel={},uint64_t serial=0,bool freeHand=false,
-                 const V* playerRoot=nullptr){
+                 const V* playerRoot=nullptr,float turnDegrees=0){
         if(!needed(request.time)||!world.scene||!scene||!scene->complete||scene->playerOnly)return;
         std::unique_lock<std::mutex> guard(lock,std::try_to_lock);
         if(guard.owns_lock()&&owner.matches(rig)&&needed(request.time))
-            latest={world,request,scene,withSteel,serial,freeHand,playerRoot?*playerRoot:V{},playerRoot!=nullptr,request.time};
+            latest={world,request,scene,withSteel,serial,freeHand,playerRoot?*playerRoot:V{},playerRoot!=nullptr,request.time,turnDegrees};
     }
 };
 inline Link link;

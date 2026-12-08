@@ -67,6 +67,7 @@ namespace ui{static std::atomic<int> downTp{0},hwTp{0};static int fpBlockReason(
 static std::atomic<u64>nForced{0};namespace fp{static std::atomic<int>rigKind{655};}
 namespace cbt{namespace trainingNative{static std::atomic<u64>trainingPadSerial{0};static u32 filterTap(u32 f,u64){return f;}}}
 static void logf(const char*,...){}
+static bool g_playFlat=false;
 namespace vrin{
 static void promptPhysicalPad(const XINPUT_GAMEPAD&){}template<class...T>static void cutsceneSkipPad(T&&...){}
 @CONSTANTS@

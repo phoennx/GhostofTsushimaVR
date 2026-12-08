@@ -1,9 +1,8 @@
-# GoTVR launcher runtime
+# GoTVR launcher runtimes
 
-The launcher packages this NVIDIA DLSS Super Resolution component for local VR use. The **Latest DLSS override** switch selects the version bundled with GoTVR. This build pins **310.9.1**. It does not follow the newest upstream SDK automatically.
+Choose **DLSS runtime override** in Graphics. VR launch installs the selected Super Resolution runtime. The launcher checks the file hash, saves the original and leaves unknown custom files alone. Off, flat launch and uninstall restore the saved DLL. The choice does not change upscaling quality or frame generation.
 
-The launcher verifies the bundled bytes before installing them. It backs up the existing game runtime before replacement. Switch the override off and launch again to restore the backup. Flat launch and total uninstall also restore it. A file that already matched the bundle before first use is left alone. The override does not enable upscaling, change the game’s graphics settings or replace frame generation.
+- **Latest** uses [NVIDIA 310.9.1](https://github.com/NVIDIA/DLSS/tree/v310.9.1) by default. [License](NVIDIA-LICENSE.txt)
+- **Legacy** uses [NVIDIA 3.7.0](https://github.com/NVIDIA/DLSS/tree/v3.7.0). This SDK production build has the game's original version number. Select Off for the exact file the player started with. [License](legacy/NVIDIA-LICENSE.txt)
 
-This component is distributed as part of GoTVR under the [NVIDIA license](NVIDIA-LICENSE.txt). It is excluded from any open-source license covering the mod. NVIDIA DLSS and the associated marks belong to NVIDIA Corporation.
-
-[Upstream release](https://github.com/NVIDIA/DLSS/releases/tag/v310.9.1) · Windows x64 production runtime · SHA-256 `3975567b8943c53acce397f2b72380092f84f162d00b0d2c7d08a1025c563983`
+The launcher includes both components for use with GoTVR under the respective NVIDIA licenses. They are excluded from any open-source license covering the mod. NVIDIA DLSS and associated marks belong to NVIDIA Corporation.

@@ -2,12 +2,15 @@
 #include <cstdio>
 #include <cstring>
 #include "../mod/src/scabbard_pickup.h"
+#include "../mod/src/scabbard_haptics.h"
 #include "../mod/src/scabbard_mount.h"
 #include "../mod/src/scabbard_tracking.h"
 #include "../mod/src/katana_gadget.h"
 #include "../mod/src/scabbard_contact_game.h"
 #include "../mod/src/avatar_rig.h"
 #include "../mod/src/sword.h"
+#include "../mod/src/draw_visual.h"
+namespace cbt {static atk::Cfg acfg;}
 
 // Real carry state, physical slide, input classifier and game draw machine;
 // the fixture supplies only the hardware clock, scene and native socket.
@@ -26,7 +29,10 @@ static std::atomic<u64> g_simTicks{1};
 static bool activityBody(){return scripted;}
 namespace vrin {static std::atomic<bool> sheathTriggerReserved;static std::atomic<int> bowHeld,thrHeld[2];
 static std::atomic<u64> turnSeq;static bool manualThird(){return false;}static bool trainingCinematic(){return false;}
-static void pulseGrab(int,float,int){}}
+static void pulseGrab(int,float,int){}
+static int clicks=0,rasps=0;
+static void pulseHeld(int,float,unsigned){++clicks;}
+static void pulse(int,float,unsigned){++rasps;}}
 namespace fp {static bool visiblePop=true;static float shownPopCm=11.5f;static float placedPopCm(uint32_t,u64){return visiblePop?shownPopCm:-1.f;}
 static unsigned retired=0;
 static void retireCarriedSword(){++retired;}
@@ -51,13 +57,14 @@ static auto &held=scabbard_contact_game::held;
 static void resetHeld(){if(replay)scabbard_contact_game::resetHeld();}
 static bool resolveHeld(const avatar_rig::Owner& owner,bool drawing,bool rail,const Pose& native,const Pose& want,
                         float blade,float hilt,float s,Pose& actual,float* limit,u64 serial=0,contact_feedback::ImpactSound* sound=nullptr,
-                        u64 now=contact_control::nowNs(),const scabbard_slide::V* root=nullptr){
-    if(replay)return scabbard_contact_game::resolveHeld(owner,drawing,rail,native,want,blade,hilt,s,actual,limit,serial,sound,now,root);
+                        u64 now=contact_control::nowNs(),const scabbard_slide::V* root=nullptr,bool secondary=false,
+                        float degrees=0,const scabbard_slide::V* anchor=nullptr){
+    if(replay)return scabbard_contact_game::resolveHeld(owner,drawing,rail,native,want,blade,hilt,s,actual,limit,serial,sound,now,root,secondary,degrees,anchor);
     actual=want;*limit=std::min(wall,s);return measured;
 }
 static bool resolveExposure(const avatar_rig::Owner& owner,bool drawing,const Pose& native,const Pose& rail,
-                            float blade,float hilt,float& exposed,const scabbard_slide::V* root){
-    if(replay)return scabbard_contact_game::resolveExposure(owner,drawing,native,rail,blade,hilt,exposed,root);
+                            float blade,float hilt,float& exposed,const scabbard_slide::V* root,u64 serial){
+    if(replay)return scabbard_contact_game::resolveExposure(owner,drawing,native,rail,blade,hilt,exposed,root,serial);
     exposed=std::min(wall,exposed);return measured;
 }
 static bool sweepLoose(const avatar_rig::Owner& owner,const Pose& a,const Pose& b,float blade,float hilt,scabbard_slide::Contact& hit){
@@ -474,7 +481,92 @@ static void bothGripsAgainstStop(int hz){
     expect(fp::retired==retired+1,"a scripted handoff retires a carry publication once");
     carry::reset();sys.reset();cfg=save;
 }
+static void detachedWeight(){
+    using namespace scabbard_slide;
+    for(int hz:{36,45,60,72,80,90,120,144}){
+        const int64_t step=1000000000ll/hz;
+        atk::Cfg config;config.weight=1.f;
+        draw_visual::Sample clock{1000000000ll,1,2,3,4,5,{.1f,.2f,.3f},0};
+        carry::caseWeight.clear();
+        auto drive=[&](V pivot,float azimuth,bool loaded=true,bool support=false) {
+            const V axis{std::cos(azimuth),std::sin(azimuth),0};
+            const Pose raw{add(pivot,mul(axis,.14f)),axis,{0,0,1}};
+            const auto target=carry::weightedPose(raw,pivot,&clock,loaded,support,config);
+            expect(length(sub(sub(target.guard,mul(target.out,.14f)),pivot))<.00001f,
+                   "rotation always uses the live calibrated grip as pivot");
+            expect(validPose(target),"weight preserves the orthogonal authored axes");
+            return target;
+        };
+        const auto start=drive({},0);
+        expect(start.out.z>.05f && start.out.z<.054f,"gravity lowers the far end of a level, occupied case");
+        for(int i=1;i<=hz;++i){
+            clock.ns+=step;
+            clock.yaw=i>hz/2?1.7f:.9f*i/hz;
+            const auto p=drive({4.3f*i/hz,1,-1},clock.yaw);
+            expect(std::fabs(p.out.z-start.out.z)<.00001f&&
+                   std::fabs(p.out.y*std::cos(clock.yaw)-p.out.x*std::sin(clock.yaw))<.00001f,
+                   "smooth and snap turns move the spring, walking cannot trail the case");
+        }
+        clock.ns+=step;
+        const auto swing=drive({},clock.yaw+.6f);
+        const float lag=carry::caseWeight.spring.lastLagDeg;
+        expect(lag>5.f&&lag<=config.lagMaxDeg,"fresh rotation has weight and obeys the sword's soft limit");
+        const auto copy=drive({1,0,0},clock.yaw+.6f);
+        expect(length(sub(copy.out,swing.out))<.000001f,"duplicate eye cannot integrate a second spring step");
+        clock.center++;clock.ns+=step;
+        const auto afterCenter=drive({},0);
+        expect(length(sub(afterCenter.out,start.out))<.00001f,"recenter discards old angular memory");
+        clock.ns+=step;drive({},.6f);
+        clock.origin++;clock.ns+=step;
+        const auto empty=drive({},0,false);
+        expect(empty.out.z>.02f&&empty.out.z<.03f,"empty casing is lighter after changing reference space");
+        clock.ns+=step*hz;
+        const auto tandem=drive({},0,true,true);
+        expect(tandem.out.z>0&&tandem.out.z<.013f,"a second grip on the rail adds stability");
+        config.weight=0;
+        expect(drive({},0).out.z==0&&!carry::caseWeight.spring.have,"weight zero is rigid and clears motion history");
+        config.weight=1;drive({},0);
+        carry::pause();expect(!carry::caseWeight.spring.have,"pause clears weight");
+        drive({},0);carry::reset();expect(!carry::caseWeight.spring.have,"scene change clears weight");
+    }
+    // Exercise the same input tick as gameplay. Collision gets the weighted
+    // target while gesture/draw math keeps the calibrated controller rail.
+    const auto prior=cbt::acfg;
+    cbt::acfg.weight=1;carry::reset();sys.reset();sys.onSheath=true;
+    squeeze[0]=1;gripOk[0]=1;scripted=false;physicalBank.kind=655;
+    capOk[0]=false;lockOn[0]=false;sceneFixture::replay=false;sceneFixture::measured=true;
+    draw_visual::Sample clock{1000000000ll,1,2,3,4,5,{.1f,.2f,.3f},0};
+    const auto home=identity();fing::toPose(home,gripM[0]);
+    auto tick=[&](int tap){
+        trigger[0]=float(tap);clockMs+=15;clock.ns+=15000000;
+        auto sf=home;railAxis[0]=railAxis[1]=0;railAxis[2]=1;
+        pubMLok=railOk=true;
+        carry::begin(sf,.015f,true,nullptr,0,nullptr,&clock);
+    };
+    tick(0);tick(1);tick(0);tick(1);
+    auto tilted=home;tilted.R[0]=0;tilted.R[2]=1;tilted.R[6]=-1;tilted.R[8]=0;
+    fing::toPose(tilted,gripM[0]);tick(0);
+    expect(carry::held&&carry::requested.out.x>.999f&&carry::resolved.out.z>.10f&&
+           carry::bodyMount&&!carry::freeCarry,"real detached carry weighs before contact while keeping a raw draw rail");
+    const auto grip=fing::mul(scabbard_mount::frame(carry::resolved,100),carry::gripInGuard);
+    expect(fbik::len3f(grip.t)<.001f,"the game-side grip remains on the controller");
+    carry::visualReady=true;gripOk[0]=0;squeeze[0]=0;tick(0);
+    expect(carry::held&&carry::resolved.out.z>.10f&&!gripOk[0],
+           "retained wrist during tracking blink still has angular weight without a fake grip");
+    carry::visualReady=false;gripOk[0]=1;
+    squeeze[0]=0;tick(0);
+    expect(!carry::held&&!carry::caseWeight.spring.have,"release forgets detached angular motion");
+    cbt::acfg=prior;carry::reset();sys.reset();squeeze[0]=1;
+}
 int main(){
+    sys.reset();carry::reset();carry::held=true;sys.onHilt=false;
+    auto finish=[](float cm,bool flick){clockMs+=11;sys.s=cm;carry::passiveSample=true;carry::passiveFlick=flick;carry::finishSlideHaptics(.011f);};
+    finish(2,false);finish(2,false);expect(!vrin::rasps&&!vrin::clicks,"blocked extension has no rasp");
+    finish(3,true);expect(vrin::clicks==1&&!vrin::rasps,"flick has priority");
+    sys.onHilt=true;finish(0,false);sys.onHilt=false;finish(0,false);
+    expect(vrin::clicks==1&&!vrin::rasps,"manual takeover disarms seat");
+    carry::reset();sys.reset();
+    detachedWeight();
     replayLostLeftGrip();
     replayCopiedWrist();
     const auto home=identity();for(auto& hand:gripM)fing::toPose(home,hand);

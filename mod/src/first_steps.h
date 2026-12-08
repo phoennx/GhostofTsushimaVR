@@ -23,20 +23,21 @@ struct State {
     bool challengeVisible=false;std::uint64_t challengeAt=0;Point foeAnchor{};
     int wheelCount=3,wheelOwner=0,wheelSelected=-1,wheelChoice=-1;
     bool wheelOpen=false;
-    std::uint64_t held=0,phaseAt=0,completeAt=0,last=0,armedAt=0;
+    std::uint64_t held=0,phaseAt=0,completeAt=0,last=0,exitHeldAt=0;
     Point start{},previous{};
     Sample prev{};
     bool fresh=false;
     void page(Lesson l){
+        held=exitHeldAt=0;
         const bool carryBow=(lesson==Lesson::Bow&&l==Lesson::Arrow)||(lesson==Lesson::Arrow&&l==Lesson::Ammo);
         if(!carryBow){gear.reset();}
         if(l==Lesson::Swing||l==Lesson::Heavy||l==Lesson::Thrust||l==Lesson::Defense||l==Lesson::BloodWipe||l==Lesson::Flame)gear.blade.state=sword::S_DRAWN;
         wheelOpen=false;wheelSelected=wheelChoice=-1;challengeVisible=false;challengeAt=0;lesson=l;phase=0;phaseAt=completeAt=0;success=false;fresh=false;++generation;
     }
-    void close(){active=false;draining=true;armed=false;held=0;armedAt=0;page(Lesson::Controllers);}
+    void close(){active=false;draining=true;armed=false;page(Lesson::Controllers);}
     void lost(){
         if(active)close();
-        visible=false;held=0;armed=false;armedAt=0;last=0;fresh=false;
+        visible=false;held=0;armed=false;exitHeldAt=0;last=0;fresh=false;
     }
     void successAt(std::uint64_t now){
         success=true;completeAt=now;++successes;++generation;
@@ -170,6 +171,17 @@ struct State {
             }
             prev=s;return active?Intercept::All:(key?Intercept::EntryButton:Intercept::Pass);
         }
+        // Leave must work even if another held button or stick drift keeps
+        // the exercise waiting for neutral. Require a new press, so holding
+        // through entry, recenter or a long tracking gap cannot dismiss it.
+        if(!key)exitHeldAt=0;
+        else if(!prev.h[0].upper)exitHeldAt=now;
+        // A remapped wheel must have time to open before the leave hold.
+        const auto wheelDelay=fresh&&lessonEnabled&&lesson==Lesson::Wheel&&s.leftNavExercise?wheelMs:0u;
+        const bool finish=lesson==Lesson::Finish&&s.h[1].upper&&!prev.h[1].upper;
+        if(finish||(exitHeldAt&&now-exitHeldAt>=1000u+wheelDelay)){
+            close();prev=s;return Intercept::All;
+        }
         if(!fresh){
             // No button from a completed action may answer the next instruction.
             // Gripping the katana across successive sword lessons is intentional.
@@ -181,7 +193,6 @@ struct State {
         if(key){
             if(!held)held=now;
             if(lessonEnabled&&s.leftNavExercise&&!success)practice(s,now);
-            else if(now-held>=1000)close();
         }else if(held){
             held=0;
             if(lessonEnabled&&s.leftNavExercise&&!success)practice(s,now);
@@ -189,7 +200,7 @@ struct State {
         }else if(!s.rightNavExercise&&s.h[1].upper&&!prev.h[1].upper){
             if(lesson==Lesson::Defense&&lessonEnabled&&phase&&!success){
                 if(phase==1){++phase;++generation;}else successAt(now);
-            }else if(lesson==Lesson::Finish)close();else page(Lesson(unsigned(lesson)+1));
+            }else page(Lesson(unsigned(lesson)+1));
         }else if(success){
             if(now-completeAt>=850)page(Lesson(unsigned(lesson)+1));
         }else if(lessonEnabled)practice(s,now);

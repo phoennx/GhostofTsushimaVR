@@ -114,10 +114,22 @@ int main(int argc,char** argv){
         for(int i=0;i<68;i++){sync(activation,0);sync(activation,0,0,0);}
         demand(room.active,"all supported profiles enter");sync(0,0);
         demand(sync(0,GV_BTN_PRIMARY,1.f).second==0,"practice trigger cannot leak to native menu");
-        for(int i=0;i<68;i++)sync(activation,0);
+        for(int i=0;i<68&&room.active;i++)sync(activation,GV_BTN_PRIMARY,1.f);
         demand(!room.active&&room.draining,"all supported profiles exit");
-        demand(sync(0,GV_BTN_PRIMARY,1.f).second==0,"held exit/trigger stays consumed");
+        auto freshPress=sync(GV_BTN_PRIMARY,GV_BTN_PRIMARY,1.f);
+        demand(freshPress.second==0,"held exit/trigger stays consumed");
+        demand((freshPress.first&GV_BTN_PRIMARY)!=0,
+               "other hand can immediately navigate without both controllers returning to neutral");
         sync(0,0);sync(0,0);demand(sync(0,GV_BTN_PRIMARY,1.f).second==1.f,"native menu input resumes");
+        room.close();
+        GvHand squeeze[2]{};squeeze[1].squeeze=1;squeeze[1].buttons=GV_BTN_GRIP|GV_BTN_SECONDARY;
+        squeeze[0].stick[0]=.45f;S->gameBeat=clock+=16;sample(squeeze,clock);
+        demand(!squeeze[1].buttons && !squeeze[1].squeeze && !squeeze[0].stick[0],"entry quarantine");
+        squeeze[1].buttons=GV_BTN_GRIP|GV_BTN_PRIMARY;squeeze[1].squeeze=1;
+        squeeze[1].stick[1]=.8f;squeeze[0].stick[0]=.5f;S->gameBeat=clock+=16;sample(squeeze,clock);
+        demand(squeeze[1].buttons==GV_BTN_PRIMARY && !squeeze[1].squeeze && !squeeze[0].stick[0] &&
+               squeeze[1].stick[1]==.8f,"fresh confirm and stick survive a held grip and a drifting other stick");
+        sync(0,0);
     }
     puts("Production input filter PASS for 10 controller families, short taps, isolated practice, and held-input exit");
     rb->Unmap(0,nullptr);verifyPracticeProps(rb,fp);verifyTexturedControllers(rb,fp);verifyRemappedPracticeNavigation();practice_haptic_driver::check();

@@ -18,7 +18,10 @@ for(const d of schema){
 }
 const model=schema.find(d=>d.id===preset);
 const runtime=schema.find(d=>d.id===latest);
-assert.equal(runtime.label,'Latest DLSS override');
+assert.equal(runtime.label,'DLSS runtime override');
+assert.equal(runtime.type,'select');
+assert.deepEqual(Array.from(runtime.options,x=>x[0]),['1','2','0']);
+assert.ok(model.locked({vr_aa:'DLSS',dlss_latest_override:'2'}));
 assert.ok(runtime.help.includes('bundled NVIDIA DLSS 310.9.1'));
 assert.ok(runtime.help.includes('without a download'));
 assert.ok(runtime.help.includes('DLSS/NVIDIA-LICENSE.txt'));
@@ -59,6 +62,12 @@ for(const [stored,display] of [['j','10'],['K','11'],['l','12'],['M','13'],['2',
   assert.deepEqual(patches(),[{file:'gotvr',section:'gotvr',key:latest,value:'1',id:latest}]);
   assert.equal(c.readSetting(model),display);
 }
+load({[preset]:'K',[latest]:'2',vr_aa:'DLSS'});
+assert.equal(c.saved[latest],'2');
+assert.equal(c.saved[preset],'11');
+assert.deepEqual(patches(),[]);
+c.draft[latest]='0';
+assert.deepEqual(patches(),[{file:'gotvr',section:'gotvr',key:latest,value:'0',id:latest}]);
 for(const value of ['0','10','11','12','13']){
   load({[preset]:'7'});
   c.draft[preset]=value;

@@ -235,22 +235,38 @@ static bool init(XrVersion version=api10) {
 }
 static afw_stillness::History<GvPose> stillness;
 static void neutral() { suspendHaptics(); gvWriteBegin(&S->inSeq); S->inActive = 0; S->handStill=0;stillness.reset(); for (auto &h : S->hand) h = GvHand{}; gvWriteEnd(&S->inSeq); }
-static void logProfiles() {
+// A successful sync can precede profile discovery for just one hand. Keep
+// reading its ordinary actions and only retry the unresolved profile query.
+// Never translate a Quest headset name into a forced Touch profile: VDXR
+// can legitimately expose a different interaction profile to this session.
+static u64 profileRetryAt=0;
+static unsigned profileRetryDelay=1;
+static bool readProfiles(char (&profiles)[2][XR_MAX_PATH_LENGTH],bool refresh) {
     static bool reported[2]{};
-    char profiles[2][XR_MAX_PATH_LENGTH]{};
+    bool pending=false,changed=false;
     for (int h = 0; h < 2; h++) {
         XrInteractionProfileState ps{XR_TYPE_INTERACTION_PROFILE_STATE}; auto &nm=profiles[h];
-        if (XR_SUCCEEDED(sCurProf(sess, handPath[h], &ps)) && ps.interactionProfile != XR_NULL_PATH && sPathToStr) { u32 n = 0; sPathToStr(inst, ps.interactionProfile, sizeof nm, &n, nm); }
-        if (!reported[h] || strcmp(S->inProfile[h], nm)) { reported[h]=true; logf("controllers: %s hand -> %s", h ? "right" : "left", nm[0] ? nm : "(none)"); }
+        memset(nm,0,sizeof nm);
+        if(!refresh && S->inProfile[h][0]){
+            snprintf(nm,sizeof nm,"%s",S->inProfile[h]);
+        }else if (XR_SUCCEEDED(sCurProf(sess, handPath[h], &ps)) && ps.interactionProfile != XR_NULL_PATH && sPathToStr) {
+            u32 n=0;
+            if (XR_FAILED(sPathToStr(inst,ps.interactionProfile,sizeof nm,&n,nm)) ||
+                n<2 || n>sizeof nm || nm[n-1]!=0 || n>sizeof S->inProfile[h]) nm[0]=0;
+        }
+        pending|=!nm[0];
+        if (!reported[h] || strcmp(S->inProfile[h], nm)) { changed=true; reported[h]=true; logf("controllers: %s hand -> %s", h ? "right" : "left", nm[0] ? nm : "(none)"); }
     }
+    if(refresh || changed)profileRetryDelay=1;
+    profileRetryAt=pending?nSync+profileRetryDelay:0;
+    if(pending && profileRetryDelay<64)profileRetryDelay*=2;
+    if(!changed && !refresh)return false;
     refreshPrompts(profiles);
-    gvWriteBegin(&S->inSeq);
-    for(int h=0;h<2;++h)snprintf(S->inProfile[h],sizeof S->inProfile[h],"%s",profiles[h]);
-    gvWriteEnd(&S->inSeq);
     gvWriteBegin(&S->promptSeq);
     S->controllerPrompts=vrprompt::current.map;
     S->controllerPromptNames=vrprompt::current.localized;
     gvWriteEnd(&S->promptSeq);
+    return true;
 }
 // once per host frame, after xrWaitFrame; t = the display time the head pose was predicted for
 template<class Commit> static void frame(XrTime t, bool focused, Commit commit) {
@@ -259,13 +275,24 @@ template<class Commit> static void frame(XrTime t, bool focused, Commit commit) 
     XrActiveActionSet as{set, XR_NULL_PATH}; XrActionsSyncInfo sy{XR_TYPE_ACTIONS_SYNC_INFO}; sy.countActiveActionSets = 1; sy.activeActionSets = &as;
     const XrResult r = sSync(sess, &sy); if (XR_FAILED(r) || r == XR_SESSION_NOT_FOCUSED) { nSyncFail++; suspendHaptics(); commit([] { if (S->inActive) neutral(); }); return; }
     nSync++;
-    const bool reportInputs=profDirty || nSync==1 || nSync%120==0;
-    if (sCurProf && (profDirty || !S->inActive)) { profDirty = false; logProfiles(); }
+    const bool refresh=profDirty || !S->inActive;
+    char profiles[2][XR_MAX_PATH_LENGTH];
+    bool publishProfiles=false;
+    const bool queriedProfiles=sCurProf && (refresh || (profileRetryAt && nSync>=profileRetryAt));
+    if (queriedProfiles) {
+        profDirty=false;publishProfiles=readProfiles(profiles,refresh);
+    }
+    const bool reportInputs=refresh || publishProfiles || nSync==1 || nSync%120==0;
+    static u32 wakeState[2]{};
+    static u64 nextWake[2][2]{};
+    bool wake=false;
+    u32 frameButtons[2]{};
     GvHand hd[2] = {};
     for (int h = 0; h < 2; h++) {
         GvHand &o = hd[h]; u32 activeInputs=0; XrActionStateGetInfo gi{XR_TYPE_ACTION_STATE_GET_INFO}; gi.subactionPath = handPath[h];
         auto bl = [&](int a, u32 bit) { XrActionStateBoolean s{XR_TYPE_ACTION_STATE_BOOLEAN}; gi.action = act[a]; if (XR_SUCCEEDED(sBool(sess, &gi, &s)) && s.isActive) {
-            if(a==A_PRIMARY)activeInputs|=8; if(a==A_SECONDARY)activeInputs|=16;
+            if(a==A_PRIMARY)activeInputs|=8;
+            if(a==A_SECONDARY || a==A_PAD_UP || a==A_PAD_LEFT || a==A_PAD_RIGHT || a==A_PAD_X || a==A_PAD_Y)activeInputs|=16;
             if(s.currentState)o.buttons |= bit;
         } };
         auto fl = [&](int a) { XrActionStateFloat s{XR_TYPE_ACTION_STATE_FLOAT}; gi.action = act[a]; const bool active = XR_SUCCEEDED(sFloat(sess, &gi, &s)) && s.isActive; if (active && a==A_TRIGGER) activeInputs|=2; if (a == A_SQUEEZE && active) {o.poseValid |= 16u;activeInputs|=4;} return active ? s.currentState : 0.0f; };
@@ -275,23 +302,36 @@ template<class Commit> static void frame(XrTime t, bool focused, Commit commit) 
             if (XR_SUCCEEDED(sFloat(sess, &gi, &s)) && s.isActive) { const float v = s.currentState / gripForceFull; o.squeeze = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; o.poseValid |= 16u;
                 static bool said[2] = {false, false}; if (!said[h]) { said[h] = true; logf("controllers: %s grip reads its force sensor (a force of %.2f = fully squeezed; index_grip_force_full, 0 = the capacitive value)", h ? "right" : "left", gripForceFull); } } }
         bl(A_STICKCLICK, GV_BTN_STICK); bl(A_PRIMARY, GV_BTN_PRIMARY); bl(A_SECONDARY, GV_BTN_SECONDARY); bl(A_MENU, GV_BTN_MENU); bl(A_THUMBREST, GV_BTN_THUMBREST); bl(A_THUMBTOUCH, GV_BTN_THUMBTOUCH); bl(A_TRIGTOUCH, GV_BTN_TRIGTOUCH);
-        if(strstr(S->inProfile[h],"/frame_controller_valve")){
-            // Upper sixteen bits preserve the split gamepad. Lower bits retain the original VR bindings.
-            o.buttons|=GV_BTN_FRAME_PAD;
+        const char *profile=publishProfiles?profiles[h]:S->inProfile[h];
+        // Only probe extra Frame inputs on an unnamed hand if the extension is
+        // enabled and the runtime has activated its ordinary controller actions.
+        // Keep those buttons private until the profile confirms their meaning.
+        if(strstr(profile,"/frame_controller_valve") ||
+           (!profile[0] && activeInputs && extOn("XR_VALVE_frame_controller_interaction"))){
+            const u32 ordinary=o.buttons;
             if(h==0){
                 bl(A_PAD_UP,1u<<16);bl(A_PAD_LEFT,4u<<16);bl(A_PAD_RIGHT,8u<<16);
-                if(o.buttons&(13u<<16))o.buttons|=GV_BTN_SECONDARY;
-                if(o.buttons&GV_BTN_PRIMARY)o.buttons|=2u<<16;
-                if(o.buttons&GV_BTN_MENU)o.buttons|=32u<<16;
             }else{
-                if(o.buttons&GV_BTN_PRIMARY)o.buttons|=0x1000u<<16;
-                if(o.buttons&GV_BTN_SECONDARY)o.buttons|=0x2000u<<16;
                 bl(A_PAD_X,0x4000u<<16);bl(A_PAD_Y,0x8000u<<16);bl(A_PAD_MENU,16u<<16);
-                if(o.buttons&(0xc000u<<16))o.buttons|=GV_BTN_SECONDARY;
             }
             bl(A_PAD_SHOULDER,(h?0x200u:0x100u)<<16);
+            frameButtons[h]=o.buttons&0xffff0000u;
+            o.buttons=ordinary;
         }
         if (o.trigger > 0.6f) o.buttons |= GV_BTN_TRIGGER; if (o.squeeze > 0.6f) o.buttons |= GV_BTN_GRIP;
+        // Catch a delayed wake even if the runtime omits a profile-change event.
+        // No extra calls while disconnected or continuously held. Throttle
+        // activation and actual presses separately so a wake on the frame
+        // before the first button does not consume the button's retry.
+        const u32 state=(activeInputs?1u:0u) | ((o.buttons&(GV_BTN_PRIMARY|GV_BTN_SECONDARY|GV_BTN_MENU|GV_BTN_STICK|GV_BTN_TRIGGER|GV_BTN_GRIP))<<1) | frameButtons[h];
+        const u32 rising=state&~wakeState[h];
+        const int lane=(rising&~1u)!=0;
+        if(refresh)nextWake[h][0]=nextWake[h][1]=0;
+        if(!profile[0] && !queriedProfiles && rising && nSync>=nextWake[h][lane]){
+            wake=true;
+            nextWake[h][lane]=nSync+8;
+        }
+        wakeState[h]=state;
         auto pose = [&](int a, XrSpace sp, GvPose &d, u32 bit) {
             // Action-space validity does not imply an active input binding (Meta PC
             // can keep inactive spaces tracked). Query this hand/action after sync;
@@ -315,12 +355,36 @@ template<class Commit> static void frame(XrTime t, bool focused, Commit commit) 
             }
         }
     }
+    if(wake && sCurProf)publishProfiles=readProfiles(profiles,false);
+    for(int h=0;h<2;++h){
+        if(!strstr(publishProfiles?profiles[h]:S->inProfile[h],"/frame_controller_valve"))continue;
+        auto &buttons=hd[h].buttons;
+        buttons|=GV_BTN_FRAME_PAD|frameButtons[h];
+        if(h==0){
+            if(buttons&(13u<<16))buttons|=GV_BTN_SECONDARY;
+            if(buttons&GV_BTN_PRIMARY)buttons|=2u<<16;
+            if(buttons&GV_BTN_MENU)buttons|=32u<<16;
+        }else{
+            if(buttons&GV_BTN_PRIMARY)buttons|=0x1000u<<16;
+            if(buttons&GV_BTN_SECONDARY)buttons|=0x2000u<<16;
+            if(buttons&(0xc000u<<16))buttons|=GV_BTN_SECONDARY;
+        }
+    }
 #ifdef GOTVR_FIRST_STEPS_HOST
     first_steps_host::sample(hd);
 #endif
     const GvPose grips[2]={hd[0].grip,hd[1].grip};const unsigned gripValid=((hd[0].poseValid&1)?1u:0u)|((hd[1].poseValid&1)?2u:0u);
     const bool bothStill=stillness.update(t,grips,gripValid,(u32)S->renderEpoch);
-    commit([&] { gvWriteBegin(&S->inSeq); S->handStill=bothStill?1u:0u; S->inActive = 1; S->inTime = t; S->hand[0] = hd[0]; S->hand[1] = hd[1]; S->inSamples++; gvWriteEnd(&S->inSeq); });
+    commit([&] {
+        gvWriteBegin(&S->inSeq);
+        // Readers must not consume the new profile with the previous packet's buttons.
+        if(publishProfiles)for(int h=0;h<2;++h){
+            memcpy(S->inProfile[h],profiles[h],sizeof S->inProfile[h]);
+            S->inProfile[h][sizeof S->inProfile[h]-1]=0;
+        }
+        S->handStill=bothStill?1u:0u; S->inActive = 1; S->inTime = t; S->hand[0] = hd[0]; S->hand[1] = hd[1]; S->inSamples++;
+        gvWriteEnd(&S->inSeq);
+    });
     // A replacement XR vibration interrupts the prior one, so keep the pulse's
     // remaining lifetime rather than shortening it to the continuous 40 ms lease.
     if (sHapOn && sHapOff) {

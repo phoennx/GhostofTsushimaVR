@@ -75,7 +75,7 @@ window.GOTVR_SCHEMES = {
   frame: {name: 'Steam Frame controllers', labels: {LX: 'D-pad down', LY: 'D-pad up (or left / right)', LM: 'View', RA: 'A', RB: 'B (or X / Y)', LT: 'Left trigger', RT: 'Right trigger', LG: 'Left grip', RG: 'Right grip', LS: 'Left stick', RS: 'Right stick', LSC: 'Left stick click', RSC: 'Right stick click', RECENTER: 'Recenter in SteamVR, or F11'},
     note: 'Laid out the way SteamVR itself maps Touch games onto the Frame controller: the D-pad\'s bottom button is X and its other three are Y; View is the menu; A is A and the other three right buttons are B. The bumpers are free.', needsNewHost: true},
   pimax: {name: 'Pimax controllers', labels: {LX: 'X (lower left button)', LY: 'Y (upper left button)', LM: 'Menu: hold the left trigger + Y', RA: 'A (lower right button)', RB: 'B (upper right button)', LT: 'Left trigger', RT: 'Right trigger', LG: 'Left grip', RG: 'Right grip', LS: 'Left stick', RS: 'Right stick', LSC: 'Left stick click', RSC: 'Right stick click', RECENTER: 'Recenter in Pimax Play / SteamVR, or F11'},
-    note: 'SteamVR presents Pimax\'s controllers to games as Index controllers, so the lower and upper buttons work as on Index. They have no trackpad, so the pause menu is a button hold: with nothing in your hands, hold the left trigger and Y (the upper left button) for two seconds (on by itself with SteamVR; otherwise turn on Pause menu by button hold under Settings › Controls). You can also give "Menu button" a button in SteamVR → Manage controller bindings → Ghost of Tsushima VR. If the grips do not answer, set Index / Steam Frame grip force to 0 there.'},
+    note: 'SteamVR presents Pimax\'s controllers to games as Index controllers, so the lower and upper buttons work as on Index. They have no trackpad, so the pause menu is a button hold: with nothing in your hands, hold the left trigger and Y (the upper left button) for two seconds (on by itself with SteamVR; otherwise turn on Pause menu by button hold under Settings › Controls). You can also give "Menu button" a button in SteamVR → Manage controller bindings → Ghost of Tsushima VR. If the grips do not answer, set Valve Index grip force to 0 there.'},
 };
 // What each canonical control does (summary for the diagram).
 window.GOTVR_BUTTON_JOBS = {
@@ -248,22 +248,23 @@ window.GOTVR_SETTINGS = [
     help: 'Off by default. On: with nothing in your hands, hold the left trigger and the left upper button (Quest Y; Index left B; Steam Frame D-pad up; Pimax Y) together for two seconds to open the pause menu. The menu button keeps working either way.'}),
   G('menu_gesture_steamvr', {id: 'menu_gesture_steamvr', section: 'controls', group: 'Pause menu', label: 'Pause menu by button hold on SteamVR', category: 'Controls', type: 'toggle', fallback: '1',
     help: 'On by default. SteamVR keeps the left menu button of Quest-type (Touch) controllers for its own dashboard, so the game never gets it. Pimax controllers have no pause button of their own either. With SteamVR as the runtime, the button hold above opens the pause menu even when it is switched off. Other runtimes are not affected.'}),
-  G('index_grip_force_full', {id: 'index_grip_force_full', label: 'Index / Steam Frame grip force', category: 'Controls', type: 'number', min: 0, max: 1, step: 0.05, fallback: '0.45',
-    help: 'Valve Index and Steam Frame controllers only. How hard a squeeze counts as a full grip (0.45 by default: a normal squeeze). Lower = lighter. 0 = use the touch-sensitive grip value instead, which already reads as gripping when you merely hold the controller.'}),
+  G('index_grip_force_full', {id: 'index_grip_force_full', label: 'Valve Index grip force', category: 'Controls', type: 'number', min: 0, max: 1, step: 0.05, fallback: '0.45',
+    help: 'Valve Index only. Lower values need less pressure for a full grip. The default is 0.45. Set to 0 to use capacitive grip sensing. Steam Frame reports grip directly and ignores this slider.'}),
   // System
   G('vr_runtime', {id: 'vr_runtime', label: 'OpenXR runtime', category: 'System', type: 'select', options: [['auto', 'System default'], ['steamvr', 'SteamVR'], ['virtualdesktop', 'Virtual Desktop / VDXR'], ['oculus', 'Meta / Oculus'], ['custom', 'Custom manifest…']], help: 'For GoTVRHost only. Does not change Windows\' default runtime. With SteamVR chosen, Play starts SteamVR first when it is not running.'}),
   G('xr_runtime_json', {id: 'xr_runtime_json', label: 'Custom runtime manifest', category: 'System', type: 'text', help: 'Path to a runtime\'s manifest .json, used only with Custom.', locked: s => s.vr_runtime !== 'custom' ? 'Choose Custom manifest first.' : ''}),
   G('xr_display_hz', {id: 'xr_display_hz', label: 'Headset refresh rate', category: 'System', type: 'select', dynamicOptions: 'refresh', help: 'The rates your headset offers. The runtime confirms it at start.'}),
   // Graphics · launcher-managed DLSS runtime and GoTVR's per-eye NGX hint.
   // Both live in [gotvr]. Neither owns the game's AA or quality selection.
-  G('dlss_latest_override', {id: 'dlss_latest_override', group: 'NVIDIA DLSS for VR', label: 'Latest DLSS override', category: 'Graphics', type: 'toggle', fallback: '1', restart: true,
-    help: 'At VR launch, GoTVR uses the bundled NVIDIA DLSS 310.9.1 without a download. Turn this off to restore the previous DLL the next time you start the game from this launcher. See DLSS/NVIDIA-LICENSE.txt for license terms.',
+  G('dlss_latest_override', {id: 'dlss_latest_override', group: 'NVIDIA DLSS for VR', label: 'DLSS runtime override', category: 'Graphics', type: 'select', fallback: '1', restart: true,
+    options: [['1', 'Latest · 310.9.1'], ['2', 'Legacy · 3.7.0'], ['0', 'Off · Restore original']],
+    help: 'Choose the bundled NVIDIA DLSS 310.9.1 or 3.7.0 for VR without a download. Choose Off to restore the previous DLL on launch. Flat play restores it automatically. See DLSS/NVIDIA-LICENSE.txt and DLSS/legacy/NVIDIA-LICENSE.txt.',
     warn: s => s.vr_aa !== 'DLSS' ? 'This changes the DLSS runtime only. Select NVIDIA DLSS under Picture to use it.' : ''}),
   G('dlss_preset', {id: 'dlss_preset', group: 'NVIDIA DLSS for VR', label: 'DLSS transformer preset', category: 'Graphics', type: 'select', fallback: '0', restart: true,
     options: [['0', 'Runtime default'], ['10', 'J'], ['11', 'K'], ['12', 'L · Ultra Performance'], ['13', 'M · Performance']],
     aliases: {j:'10', k:'11', l:'12', m:'13'},
     help: 'Requests a model on compatible NVIDIA RTX cards. Older DLSS versions may ignore it. K suits Quality and Balanced. L and M require DLSS 4.5 or newer.',
-    locked: s => s.vr_aa !== 'DLSS' ? 'Select NVIDIA DLSS under Picture to change this preset.' : ''}),
+    locked: s => s.vr_aa !== 'DLSS' ? 'Select NVIDIA DLSS under Picture to change this preset.' : s.dlss_latest_override === '2' ? 'DLSS 3.7.0 uses its own model. Your transformer preset is saved for the newer runtime.' : ''}),
   // Graphics · the game's own graphics settings (its registry values under HKCU\...\Ghost of Tsushima DIRECTOR'S CUT\Graphics).
   // Names, values and option lists are the game's own (v1053.9 exe: settings table, menu option lists, presets). The launcher shows
   // current values and explicit edits; mandatory compatibility values are prepared at VR launch.
@@ -294,7 +295,11 @@ window.GOTVR_SETTINGS = [
       g('ReflexMode', 'NVIDIA Reflex', 'Performance', L('Off', 'Off with latency markers', 'On', 'On + Boost'), 'Lower input latency on NVIDIA GPUs.'),
       t('AsyncCompute', 'Async compute', 'Performance', 'Runs some GPU work in parallel.'),
       // locked: needs Off for VR, or set by GoTVR
-      g('AmbientOcclusionQuality', 'Ambient occlusion', 'Off for VR · locked', L('Off', 'SSAO Performance', 'SSAO Quality', 'HBAO+', 'XeGTAO'), 'Soft shadowing in corners and creases. In first person it makes Jin\'s arms see-through.', {locked: launchOff('AmbientOcclusionQuality')}),
+      G('vr_ambient_occlusion', {id: 'vr_ambient_occlusion', label: 'Ambient occlusion in VR', group: 'Lighting', category: 'Graphics', type: 'select', fallback: '4', restart: true,
+        options: [['0','Off'],['4','XeGTAO (experimental)']],
+        help: 'Adds soft shading where surfaces meet. XeGTAO uses a separate projection for each eye. If shadows show through your arms or shimmer in one eye, switch back to Off. Restart the game after changing this setting.'}),
+      // Retain the saved game value for external-profile detection, separate from the VR choice.
+      g('AmbientOcclusionQuality', 'Saved ambient occlusion', 'Lighting', L('Off','SSAO Performance','SSAO Quality','HBAO+','XeGTAO'), '', {hidden: true, locked: ()=>'Managed by the VR ambient occlusion setting.'}),
       g('ScreenSpaceReflections', 'Screen-space reflections', 'Off for VR · locked', L('Off', 'Low', 'High', 'Very High'), 'Reflections on water and wet surfaces. They trace the screen image, so in first person your hands get reflected and trail over glossy surfaces.', {locked: launchOff('ScreenSpaceReflections')}),
       g('DOFQuality', 'Depth of field', 'Effects', L('Off', 'Very Low', 'Low', 'Medium', 'High', 'Very High'), 'Blurs what the game camera is not focused on. Choose the quality you prefer; GoTVR keeps your choice.'),
       g('MotionBlurScale', 'Motion blur', 'Off for VR · locked', [], 'Smears the image when the camera moves.', {type: 'display', display: 'percent',

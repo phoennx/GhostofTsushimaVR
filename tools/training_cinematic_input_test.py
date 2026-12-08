@@ -105,7 +105,9 @@ struct Shared {char inProfile[2][32]{};int ovSeq=0,ovActivity=0;long long padPol
 static void gvWriteBegin(int*){}static void gvWriteEnd(int*){}
 static bool everActive=true;static int nStale=0;static u32 act=1;static u64 lastSmpT=1000;
 struct {bool on=false;} snap;
-static bool catching=false,atHeadWas=false,headingReset=false,trigWas[2]{},turnArmed=false;
+static bool catching=false,atHeadWas[2]{},headingReset=false,trigWas[2]{},turnArmed=false,trigFist[2]{};
+static u64 trigFrom[2]{},lessonKunaiUntil=0;
+static menu_gesture::Cinematic cinematicMenu;static menu_gesture::Hold mg;
 static u32 prevBtn[2]{};static float stickMag=0;static u64 rsDriveUntil=0,lungeUntil=0,lastPoll=0;
 static input_context::HorseCharge horseCharge;
 static input_context::StandoffTrigger standoffTrigger;
@@ -114,7 +116,8 @@ ACTUAL_FORCED
 static std::atomic<bool> sceneFacingPending{false};
 static int turns=0,cancellations=0,overlays=0;
 static bool gameplayFacingReady(){return true;}static void alignViewToGame(){++turns;}
-static void ovPublish(bool,bool){++overlays;}static void cancelContextActions(){++cancellations;}
+static void ovPublish(bool*,bool){++overlays;}static void cancelContextActions(){++cancellations;}
+@INACTIVE@
 static u64 clockNow=1000;static u64 GetTickCount64(){return clockNow;}
 struct {float dead=.1f;bool enabled=true;bool menuGest=false,menuGestSteam=true,steamRuntime=false;int menuGestMs=2000;} cfg;
 struct {int xr=4;} g_cfg;
@@ -291,6 +294,7 @@ for key,val in [('MENU_DECL',menu_decl),('MENU_CONTEXT',menu_context),('CHILD',c
 out=root/'build/tests/training-cinematic-input';out.mkdir(parents=True,exist_ok=True)
 cpp=out/'test.cpp';exe=out/'test.exe'
 fixture=fixture.replace('ACTUAL_FORCED',function(v,'static u32 forcedButtons(u64 now,u64 guardEnd)'))
+fixture=fixture.replace('@INACTIVE@',function(v,'static void inactiveController('))
 cpp.write_text(pre+'\n'+wrapper+'\n'+input_wrapper+'\n'+context+'\n'+fixture)
 compiler=a.compiler/'clang++.exe' if a.compiler.is_dir() else a.compiler
 subprocess.run([str(compiler),'-std=c++17','-O2','-static','-I',str(root/'mod/src'),str(cpp),'-o',str(exe)],check=True)

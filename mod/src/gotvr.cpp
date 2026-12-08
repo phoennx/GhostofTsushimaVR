@@ -39,6 +39,7 @@
 #include "light_tile_planes.h"
 #include "combat_policy.h"
 #include "combat_contact_identity.h"
+#include "enemy_log.h"
 #include "blade_clash_policy.h"
 #include "blow_times.h"   // 30 Nov 14:56 the saved attack lengths (first ask -> blow)
 #include "blow_times_seed.h"   // ... and the ones found in the owner's and the testers' logs, built in
@@ -63,6 +64,7 @@
 #include "native_prompt_draw.h"
 #include "render_policy.h"
 #include "aer_jitter.h"
+#include "dlss_model.h"
 #include "aer_camera_cut.h"
 #include "body_policy.h"
 #include "body_eye_anchor.h"
@@ -218,7 +220,20 @@ static u64 padGet(int which, FARPROC f, u64 a, u64 b, u64 c, u64 d) {
     if (r == 0 && i == 0 && st) { static bool yWas = false; const bool y = (*(const WORD *)(st + 4) & 0x8000) != 0; if (y && !yWas) g_heavyBtnAt = GetTickCount64(); yWas = y; }   // 0.19.60 the real pad's Y (Triangle) = the game's heavy attack (the record library's heavy, flat play)
     if (g_padHook && i == 0 && st && g_padHook(i, st, r == 0)) r = 0;
     if (g_padScript && i == 0 && st && g_padScript(st)) r = 0;   // 0.22.62 research: GoTVR\\padscript.txt (STANCE SCRIPT)
-    if (r == 0 && i < 4 && st) { memcpy(g_padLast[which][i], st, 16); g_padHave[which][i] = true; }
+    if (i < 4 && st) {
+        if(r==0)memcpy(g_padLast[which][i],st,16);
+        g_padHave[which][i]=r==0;
+        // A wrapper can switch between GetState and ordinal 100 across the
+        // two eyes. Freeze the same merged VR sample, not the last call to
+        // that entry point from an older frame. Guide is ordinal-only.
+        if(i==0 && g_padHook && !g_playFlat){
+            if(r==0){
+                memcpy(g_padLast[1-which][0],st,16);
+                if(which==1)g_padLast[0][0][5]&=~0x04u;
+            }
+            g_padHave[1-which][0]=r==0;
+        }
+    }
     return r;
 }
 extern "C" u64 WINAPI XInputGetState(u64 a, u64 b, u64 c, u64 d) { return padGet(0, xreal("XInputGetState"), a, b, c, d); }
@@ -644,6 +659,8 @@ static float g_poseLeadMs = -1.0f; static int g_gameGpuPrio = 1, g_renderSync = 
 static int g_levelRoll = 0; static float g_levelMarginDeg = 20.0f;   /* 0.22.192 vr_level_roll_margin_deg */   /* 0.22.171 vr_level_roll; 0.22.173 default 0 (owner: the shadows glitch when turning the head with it) */ static float g_fastTurnDeg = 2.0f, g_fastTurnDegLeft = 2.0f; static int g_fastTurnMode = 1; static float g_fovMarginDeg = 3.0f;
 struct UiCfg { int bowNoPanel = 1; /* 0.22.34 ui_bow_hide_panel */ int hud = 1; float hudDeg = 55.0f, hudDist = 1.6f, hudDown = 3.0f; int theater = 1; float thDist = 3.0f, thWidth = 3.2f, thHeight = 0.0f; int thBackdrop = 0; int thCrop = 0; int flatRender = 1; u32 pauseMask = 0x80; int layer = 1; int premul = 1; int titleReason = 27; int follow = 1; float followDeg = 35.0f, followSpeed = 90.0f; int loadTheater = 1, menuTheater = 1, crop = 0; };
 static bool g_allowNativeDynamicResolution=false;
+static bool g_sunRange=true;
+static unsigned g_vrAO=0;  // selected once at startup, never reconfigure the running swapchain
 static UiCfg g_ui; static int g_hostStart = 1, g_renderSize = 2304, g_renderW = 0, g_renderH = 0 /* 29 Nov render_width / render_height: a custom width x height per eye (both 512 - 8192); 0 = the square render_size */; static float g_uiAspect = 16.0f / 9.0f;
 // 0.17.0 first person (playbook ch01/ch02/ch12; references: bldbrne-vr, BetterVR, FRIK - anchor on the body root, not the head bone)
 struct FpCfg { int postureLevel = 1; float postureRate = 2.0f, postureBand = 12.0f;   /* 0.22.228 view_height_follows_posture(_cm_s / _band_cm) */ int exitTweenMs = 250;   /* 0.22.228 fp_exit_tween_ms */ int bodyAlignOnLoad = 1;   /* 0.22.227 fp_body_align_on_load */ int spineFollow = 1; float spineMaxDeg = 60.0f;   /* 0.22.227 fp_spine_follow / fp_spine_max_deg: the torso bends at the hips with a bow / a lean */ int parryHold = 1, parryHoldMs = 1200;   /* 0.22.226 fp_parry_height_hold(_ms): the eye level kept through the game's block / parry reaction */ float bodyLeadS = 0.0f; float armsAboveHeadCm = 0.0f; int armsHoldMs = 1200; int armsRaised = 0, armsRiding = 1; int on = 1; float nearCm = 0.0f, stanceMaxCm = 25.0f; int standTall = 0; float runDropScale = .5f; int rollComfort = 1; int rollBody = 1; int rollAlign = 1; float rollDropScale = 1.f/3.f; float eyeUpCm = 0.0f, eyeFwdCm = 3.0f, eyeLeftCm = -3.0f, vertTau = 0.35f, horizTau = 1.0f, lean = 1.0f, maxCamDistM = 25.0f, hideRadiusCm = 22.0f; int hide = 1;
@@ -790,7 +807,7 @@ static void loadConfig() {
             "; fp_forearm_twist (1): how much of the wrist's roll the forearm takes, shared along its twist joints like a real forearm (0 = off, the roll stays in the wrist)\r\n"
             "; fp_roomscale (0 = off, default since 0.18.26; 1 = on): when you step away from Jin (more than fp_roomscale_start_cm 12) and the left stick rests, Jin walks under your head (his real collider moves: dodge for real) until within fp_roomscale_stop_cm 5; 0 = off\r\n"
             "; fp_hand_stab (1): steadies the hands when held still (One Euro filter: fp_hand_stab_min_hz 1.2 = smoothing at rest, lower = steadier; fp_hand_stab_beta 10 = how fast it lets go when the hand moves; fp_hand_stab_rot_min_hz 0.9 / fp_hand_stab_rot_beta 3 for turning; fp_hand_stab_dead_mm 1.5 / fp_hand_stab_dead_deg 0.25 = a soft deadband: tremor smaller than that is held still)\r\n"
-            "; fp_ao_off (xr=4): 1 = in first person the mod sets ambient occlusion OFF and screen-space shadows ON through the game's own settings apply (the see-through arms fix; default; Shift+F6 toggles), 0 = left as set in the menu\r\n"
+            "; vr_ambient_occlusion (VR launch only): 0 = Off, 4 = XeGTAO (default). Experimental. SSAO disabled for see-through arms. fp_ao_off controls monitoring only.\r\n"
             "; fp_near_cm (xr=4): the camera's near clip plane in first person (0 = the game's own 10 cm, default since 0.18.20; 2 = arms closer than 10 cm not cut open, but grass then draws over them; Shift+F7 toggles)\r\n"
             "; fp_stand_tall: 1 = when the game crouches him a little (the sword stance, up to fp_stand_tall_max_cm 25) he is drawn standing tall, feet planted (0 = off, default)\r\n"
             "; fp_arms: 1 = Jin's arms follow your controllers (full-body IK stage 1, default; Shift+F10 toggles), 0 = the game's animation\r\n"
@@ -921,6 +938,9 @@ static void loadConfig() {
     { const int mode = GetPrivateProfileIntW(L"gotvr", L"particle_upright_basis", 2, ini); psysbasis::on = mode >= 0 && mode <= 2 ? mode : 2; }   /* 0.22.241 default 2: the owner's setting, in every build */ // 0 native, 1 roll-free, 2 axial candidate; read only
     g_cfg.mirrorLeft = GetPrivateProfileIntW(L"gotvr", L"monitor_left_eye", 1, ini);
     g_hostStart = GetPrivateProfileIntW(L"gotvr", L"host_start", 1, ini) ? 1 : 0;
+    { wchar_t ao[32]={}; GetPrivateProfileStringW(L"gotvr",L"vr_ambient_occlusion",L"4",ao,32,ini);   /* 7 Dec (owner: "set AO on by default ... with the experimental setting XeGTAO"): a missing key is XeGTAO; a key that is there is never changed */
+      g_vrAO=vr_graphics_policy::parseAO(ao); }
+    g_sunRange=GetPrivateProfileIntW(L"gotvr",L"vr_sun_shadow_range_fix",1,ini)!=0;
     g_allowNativeDynamicResolution=GetPrivateProfileIntW(L"gotvr",L"vr_dynamic_resolution",0,ini)!=0;
     g_renderSize = GetPrivateProfileIntW(L"gotvr", L"render_size", 2304, ini); if (g_renderSize != 0 && (g_renderSize < 512 || g_renderSize > 4096)) g_renderSize = 2304;
     // 29 Nov (owner: "make a custom resolution setting, not just square but any width and height"): render_width and render_height (read only), both
@@ -1234,6 +1254,7 @@ namespace fp { namespace frozen_render_pose { static void tickStart(); } }
 #include "contact_items.h"
 #include "wipe_steel.h"
 #include "grip_trace.h"
+#include "pose_discontinuity.h"
 #include "scenery_probe.h"
 #include "scenery_recipient.h"
 #include "scenery_component.h"
@@ -1253,6 +1274,7 @@ static defense_recoil::EnemyMotion g_recoilEnemy;
 #include "scabbard_mount.h"
 #include "scabbard_tracking.h"
 #include "scabbard_pickup.h"
+#include "scabbard_haptics.h"
 #include "native_hand_item.h"
 #include "training_sword.h"
 #include "training_attachment.h"
@@ -1505,6 +1527,7 @@ static bool isLight(float x, float y, float z, float half, u32 now) { const int 
     return false; }
 }
 namespace occ { namespace pe { static void reset(); } static void fastCheck(u8 *cam); static bool chainRestore(u8 *cam); static void noteDrawn(int e, const u8 *cam); static void noteUse(int e); }
+namespace ui { static bool menuRaster(); }
 namespace dlss { static bool velWanted(); static bool active(); static bool ownMotion(); }
 namespace regov { static void report(); static void undo(); static bool selftest(); static bool selftestChoose(); static void **iatSlot(u8 *mod, const char *dll, const char *fn); static bool put(void **slot, void *v); }   // 0.18.86 dlss_quality (defined before DllMain); 0.22.252 the import-table helpers for fsr::install
 // 0.22.54 (owner: "we need to fix dlss jitter - why was it gone when we used the games motion vectors"; the jitter was gone whenever the mod's jitter pairing was
@@ -2305,7 +2328,9 @@ static void hVelDo(u8 *aa, u8 *ctx, u8 *cam) {
             EnterCriticalSection(&bcs);
             if(velo.src==nat && velo.t[0]){
                 engTrans(ctx, aa + 0xEA90, D3D12_RESOURCE_STATE_COPY_SOURCE);
-                gl->CopyResource(velo.t[0], nat);
+                // A submission may contain both the producer and several consumers.
+                // Simultaneous access does not imply decay between those lists.
+                shadow_history::save(gl, velo.t[0], nat);
                 velo.ok[0]=true; velFix++; velSplit++;
                 if(producedFrame==*(const u32 *)(g_base+RVA_FRAMECTR))
                     privateVelocity.record((uintptr_t)nat,producedFrame,r.eye,r.r2c0,r.r400);
@@ -2369,14 +2394,14 @@ static int hP26Do(u8 *aa, u8 *ctx, u8 *cam) {
         engTrans(ctx, rdB, D3D12_RESOURCE_STATE_COPY_DEST); gl->CopyResource(nRB, p26B.t[e]); restored = true; p26Restores++;
         u8 *vrec = aa + 0xEA90; vnat = nativeOf(vrec);
         if (vnat && velo.src == vnat && velo.ok[0] && velo.t[1] && privateMotionCurrent(vnat,r) && sameShape(vnat->GetDesc(), velo.desc)) {   // this eye's motion vectors for the pass; the shared ones parked
-            engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_SOURCE); gl->CopyResource(velo.t[1], vnat);
-            engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST); gl->CopyResource(vnat, velo.t[0]); swapped = true; p26VelSwaps++; } }
+            engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_SOURCE); shadow_history::save(gl, velo.t[1], vnat);
+            engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST); shadow_history::restore(gl, vnat, velo.t[0]); swapped = true; p26VelSwaps++; } }
     LeaveCriticalSection(&bcs);
     const int ret = oP26(aa, ctx, restored ? fakeCam(cam, r) : cam);
     EnterCriticalSection(&bcs);
     if (okSets) { engTrans(ctx, wrA, D3D12_RESOURCE_STATE_COPY_SOURCE); gl->CopyResource(p26A.t[e], nWA); engTrans(ctx, wrB, D3D12_RESOURCE_STATE_COPY_SOURCE); gl->CopyResource(p26B.t[e], nWB);
         p26A.ok[e] = p26B.ok[e] = true; p26Saves++; }
-    if (swapped) { u8 *vrec = aa + 0xEA90; engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST); barrier(gl, velo.t[1], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE); gl->CopyResource(vnat, velo.t[1]); }
+    if (swapped) { u8 *vrec = aa + 0xEA90; engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST); shadow_history::restore(gl, vnat, velo.t[1]); }
     LeaveCriticalSection(&bcs);
     return ret; }
 // 0.19.55 (owner, v62: "the shadows are still broken in DLSS"; v62 log: NO "SSFX/s" line in the whole session - pass 26 above never ran, the
@@ -2600,8 +2625,8 @@ static void hP25Do(u8 *obj, u8 *ctx, u8 *ctx2, u8 *cam) {
         const bool wantVel = p25OwnVel();
         if (!wantVel) { if (restored) p25EngVel++; }
         else if (g_p25Exp != 1 && vnat && velo.src == vnat && velo.ok[0] && velo.t[1] && privateMotionCurrent(vnat,r) && sameShape(vnat->GetDesc(), velo.desc)) {   // this eye's motion vectors for the pass; the shared ones parked
-            engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_SOURCE); gl->CopyResource(velo.t[1], vnat);
-            engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST); gl->CopyResource(vnat, velo.t[0]); swapped = true; p25VelSwaps++; }
+            engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_SOURCE); shadow_history::save(gl, velo.t[1], vnat);
+            engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST); shadow_history::restore(gl, vnat, velo.t[0]); swapped = true; p25VelSwaps++; }
         else if (restored && g_p25Exp != 1 && wantVel) {
             if (nativeVelocity.matches((uintptr_t)vnat,*(const u32 *)(g_base+RVA_FRAMECTR),e,r.r2c0,r.r400)) p25NativeMotion++;
             else restored = false;
@@ -2620,7 +2645,7 @@ static void hP25Do(u8 *obj, u8 *ctx, u8 *ctx2, u8 *cam) {
         if (blk && ga && readable(blk + 0x1A4, 0x30) && readable(ga + 0x400, 0x30)) { p25CbCaught++;
             if (!memcmp(blk + 0x1A4, ga + 0x400, 0x30)) { if (!memcmp(blk + 0x1A4, r.r400, 0x30)) p25CbSameEye++; else { memcpy(blk + 0x1A4, r.r400, 0x30); p25CbPatched++; } }
             else p25CbMismatch++; } }
-    if (swapped) { EnterCriticalSection(&bcs); engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST); barrier(gl, velo.t[1], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE); gl->CopyResource(vnat, velo.t[1]); barrier(gl, velo.t[1], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST); LeaveCriticalSection(&bcs); }
+    if (swapped) { EnterCriticalSection(&bcs); engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST); shadow_history::restore(gl, vnat, velo.t[1]); LeaveCriticalSection(&bcs); }
     p25Last = e; }
 typedef void (*FnRes)(u8 *, u8 *); static FnRes oRes;
 // 0.22.60 (docs/AFW_U0257_DIAGNOSIS.md 2: "the TAA / DLSS history is RESET on every AFW tick"): static RE - the reset byte AA+0x1D40E is OR-ed in by
@@ -2661,8 +2686,8 @@ static void hResIn(u8 *aa, u8 *ctx) {
     // cross-eye chain runs unchanged (0.9.6 ghosts = same-eye motion on cross-eye history)
     const bool useVel = okVel && restored;
     if (useVel) {   // TAA reads this eye's velocity; the shared one is parked in velo.t[1] and put back after
-        engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_SOURCE); gl->CopyResource(velo.t[1], vnat);
-        engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST); gl->CopyResource(vnat, velo.t[0]);
+        engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_SOURCE); shadow_history::save(gl, velo.t[1], vnat);
+        engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST); shadow_history::restore(gl, vnat, velo.t[0]);
     }
     LeaveCriticalSection(&bcs);
     tl_sameEye = restored;
@@ -2681,8 +2706,7 @@ static void hResIn(u8 *aa, u8 *ctx) {
     }
     if (useVel) {
         engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST);
-        barrier(gl, velo.t[1], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        gl->CopyResource(vnat, velo.t[1]); velSwaps++;
+        shadow_history::restore(gl, vnat, velo.t[1]); velSwaps++;
     }
     LeaveCriticalSection(&bcs);
 }
@@ -3109,10 +3133,12 @@ static std::atomic<u64> nTag{0}, nConst{0}, nEval{0}, nOpt{0}, nRemap{0}, nConst
 // a failed options update must not resurrect the previous configuration.
 static std::atomic<u32> slViewport{~0u}, slEpoch{1};
 static std::atomic<u64> slEvalStamp[2]{}, nSlEyeOk[2]{}, nSlEyeFail{0};
+static std::atomic<int> slPreset{-1};
+static std::atomic<bool> slModern{false}, slCenterK{false};
 static std::atomic<u64> slOptionsKey{0}; // mode:32, output width:16, output height:0
 static bool readSlOptionsKey(const void *opts,u64 &key) {
     // Stable DLSSOptions v1 prefix, also present in later struct versions.
-    // Observe only; the original object is passed unchanged to both viewports.
+    // Prefix inspection is sufficient for history. Preset overrides require an exact v3 layout.
     static const u8 type[16]={0xe4,0x26,0xc8,0x6a,0x61,0x4c,0x01,0x41,0xa9,0x2d,0x63,0x8d,0x42,0x10,0x57,0xb8};
     if(!opts || !readable(opts,44) || memcmp((const u8*)opts+8,type,16) || *(const size_t*)((const u8*)opts+24)<1)return false;
     const auto *fields=(const u32*)((const u8*)opts+32);
@@ -3156,6 +3182,8 @@ static bool rightEye() { return g_camEye.load() == 1; }
 // feature handle IS the DLSS history, so the right eye gets its own handle. The
 // current executable also has a Streamline evaluation route at 0x468F20; never
 // infer that route is unused from the older run. Its plugin owns its NGX handles.
+static std::atomic<bool> ngxCenterK{false}, ngxTemporalK{false};
+static std::atomic<u64> stereoJitterSamples[2]{}, stereoJitterMismatch[2]{};
 static std::atomic<void *> ngxH0{nullptr}, ngxH1{nullptr}; static std::atomic<bool> ngxFailed{false};
 static std::atomic<void *> fsrH1{nullptr};   // 0.22.252 the right eye's own FSR context (fsr:: below) - the same role as ngxH1
 static bool hist1() { return ngxH1.load() != nullptr || fsrH1.load() != nullptr || streamlineHistory(); }   // an NGX/FSR handle or confirmed Streamline eye viewports
@@ -3190,22 +3218,57 @@ static aer_jitter::NativePairs aerNative;
 static std::atomic<bool> aerPairsApplied{false};
 static aer_jitter::NativePairs::Rows &nativeRows() { return *reinterpret_cast<aer_jitter::NativePairs::Rows *>(row(0)); }
 static void leaveAerNative() { if (aerNative.started()) { aerNative.leave(nativeRows());aerPairsApplied.store(false,std::memory_order_relaxed); } }
-static void beginAerNative(int eye) {
-    if (g_dlssJitPairs || !g_aerTold || g_afw.load() || !ngxH1.load() || !ngxH0.load() ||
-        !active() || streamlineHistory() || !hostFresh() || !S->imagesOk || S->gameRefuse) { leaveAerNative(); return; }
+// The title scene and pause menu are rendered once per tick on a theatre
+// screen. Their CAM-A projection is never overridden by the stereo path.
+// Measure this camera separately and restore its table before either eye runs.
+static aer_jitter::NativePairs menuNative;
+static void menuTick(bool flat) {
+    if (flat) leaveAerNative();
+    if (!flat || !ngxTemporalK.load(std::memory_order_relaxed) || !ui::menuRaster() ||
+        g_playFlat || g_afw.load() || g_dlssJitPairs || gameUpMethod.load()!=1 ||
+        !ngxH0.load() || !active() || streamlineHistory() || !S || !hostFresh() ||
+        !S->imagesOk || S->gameRefuse) {
+        if (menuNative.started()) menuNative.leave(nativeRows());
+        return;
+    }
+    const bool wasActive=menuNative.active();
+    menuNative.begin(nativeRows(),static_cast<u32>(counter()),0,g_renderEpoch.load(),true);
+    if (!wasActive && menuNative.active()) {
+        static unsigned announcements=0;
+        if (announcements++<4) logf("DLSS menu: calibrated mono background jitter, one native offset per frame (radius 0.85)");
+    }
+}
+static void beginAerNative(int eye, bool sameFrame=false) {
+    static bool priorSameFrame=false;
+    if(sameFrame!=priorSameFrame){leaveAerNative();priorSameFrame=sameFrame;}
+    // The same frozen AER tick can select a different table row through
+    // Streamline. Admit upgraded SR only after BOTH viewports evaluated.
+    const bool sl=streamlineHistory();
+    const bool havePair=sl ? slModern.load() : (ngxH1.load() && ngxH0.load());
+    const u32 slMode=u32(slOptionsKey.load()>>32);
+    const bool compact=sl ? (slCenterK.load() && (slMode==2 || slMode==3)) :
+                            ngxTemporalK.load(std::memory_order_relaxed);
+    if (g_dlssJitPairs || (!sameFrame && !g_aerTold) || (sameFrame && !compact) ||
+        gameUpMethod.load(std::memory_order_relaxed)==2 || !S ||
+        g_afw.load() || !havePair ||
+        !active() || !hostFresh() || !S->imagesOk || S->gameRefuse) { leaveAerNative(); return; }
     const bool wasActive=aerNative.active();
-    aerNative.begin(nativeRows(),static_cast<u32>(counter()),static_cast<unsigned>(eye),g_renderEpoch.load());
+    // The native right view is re-entered in the same tick. It consumes the
+    // left view's table directly. AER instead repeats that phase next tick.
+    // K tests at both 1288 and 1472 -> 2208: reduce excursion before raster,
+    // never change just the upscaler offset or scale a projection twice.
+    aerNative.begin(nativeRows(),static_cast<u32>(counter()),static_cast<unsigned>(eye),g_renderEpoch.load(),compact);
     aerPairsApplied.store(aerNative.active(),std::memory_order_relaxed);
     if (!wasActive && aerNative.active()) {
         static unsigned announcements=0;
-        if(announcements++<3) logf("DLSS AER: calibrated native jitter; both eyes sample the same eight game offsets, one per pair");
+        if(announcements++<6) logf("DLSS %s: calibrated native jitter; both eyes sample the same eight game offsets, one per pair (radius %.2f)",sameFrame?"native stereo":"AER",compact?.85:1.0);
     }
 }
-static void observeAerNative(float jx,float jy) {
-    if (!aerNative.measuring()) return;
+static void observeAerNative(float jx,float jy,aer_jitter::NativePairs& sequence=aerNative) {
+    if (!sequence.measuring()) return;
     const int *size=rsOv?rsOv:reinterpret_cast<const int *>(g_base+RVA_RSIZE);
     if(size[0]>=64 && size[1]>=64 && size[0]<=16384 && size[1]<=16384)
-        aerNative.observe(nativeRows(),static_cast<u32>(counter()),jx*(.5f*size[0]),jy*(.5f*size[1]));
+        sequence.observe(nativeRows(),static_cast<u32>(counter()),jx*(.5f*size[0]),jy*(.5f*size[1]));
 }
 static float orig[8][4]; static bool origOk = false, wrote = false;   // 0.19.59 the game's own table, kept before the first write and put back when the pairing is switched off live (Ctrl+Alt+F8)
 static void putBack(const char *why) { if (origOk && wrote && !tabOv) { for (int r = 0; r < 8; r++) memcpy(row(r), orig[r], 16); wrote = false; logf("dlss: %s - the game's own jitter table put back", why); } }
@@ -3308,10 +3371,14 @@ static bool ngxOk(u32 r) { return (r & 0xFFF00000u) != 0xBAD00000u; }
 // every quality mode on the parameters the feature is created from (both eyes' features use them). NVSDK_NGX_Parameter is an MSVC interface: its
 // overloads sit in the vtable in reverse order (Set: void* 0 .. unsigned long long 7; Get: void** 8 .. unsigned long long 15), so Set(unsigned) is
 // slot 4 and Get(unsigned) slot 12 - checked first by reading "Width" back through slot 12 (a plausible render width, or nothing is written)
-static std::atomic<int> presetSet{0}; static int dlssMajor = 0;   /* 0.19.78 the DLL's major version (0 = not read) */
+static std::atomic<int> presetSet{0}; static int dlssMajor = 0, dlssMinor = 0;   /* 0.19.78 the DLL's major version (0 = not read) */
 static bool ngxPresetHint(void *params) {
     if (!params || g_dlssPreset <= 0 || !readable(params, 8)) return false;
-    if (g_dlssPreset >= 10 && dlssMajor > 0 && dlssMajor < 310) { static int told = 0; if (!told++) logf("dlss: render preset hint %c NOT set - nvngx_dlss.dll %d.x has no preset J / K (they need 310 or newer); the DLL's own preset is used", 'A' + g_dlssPreset - 1, dlssMajor); return false; }   /* 0.19.78 fail closed */
+    if (!dlss_model::supported(g_dlssPreset,dlssMajor,dlssMinor)) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) logf("dlss: preset %d unavailable on %d.%d, keeping native selection",g_dlssPreset,dlssMajor,dlssMinor);
+        return false;
+    }
     void **vt = *(void ***)params; if (!vt || !readable(vt, 17 * 8)) return false;
     typedef int (*FnGetU)(void *, const char *, unsigned *); typedef void (*FnSetU)(void *, const char *, unsigned);
     unsigned w = 0xFFFFFFFFu; const int gr = ((FnGetU)vt[12])(params, "Width", &w);
@@ -3321,14 +3388,22 @@ static bool ngxPresetHint(void *params) {
     unsigned back = 0; const int br = ((FnGetU)vt[12])(params, "DLSS.Hint.Render.Preset.Quality", &back); presetSet++;
     logf("dlss: render preset hint %c (%d) set for every quality mode (dlss_preset; render width %u; read back %u, result 0x%x)", 'A' + g_dlssPreset - 1, g_dlssPreset, w, back, (unsigned)br); return true; }
 static void readDlssVersion() {   // 0.19.72 the presets J / K need DLSS 310 or newer
-    wchar_t p[MAX_PATH]; GetModuleFileNameW(nullptr, p, MAX_PATH); if (wchar_t *e = wcsrchr(p, L'\\')) wcscpy(e + 1, L"nvngx_dlss.dll"); else return;
+    wchar_t p[MAX_PATH]={};
+    HMODULE loaded=GetModuleHandleW(L"nvngx_dlss.dll");
+    const DWORD length=GetModuleFileNameW(loaded,p,MAX_PATH);
+    if(!length || length>=MAX_PATH)return;
+    if(!loaded) {
+        wchar_t *e=wcsrchr(p,L'\\');
+        if(!e || (e-p)+1+sizeof(L"nvngx_dlss.dll")/sizeof(wchar_t)>MAX_PATH)return;
+        wcscpy(e+1,L"nvngx_dlss.dll");
+    }
     HMODULE v = LoadLibraryW(L"version.dll"); if (!v) return;
     typedef DWORD (WINAPI *FnSz)(LPCWSTR, LPDWORD); typedef BOOL (WINAPI *FnInfo)(LPCWSTR, DWORD, DWORD, LPVOID); typedef BOOL (WINAPI *FnQ)(LPCVOID, LPCWSTR, LPVOID *, PUINT);
     FnSz sz = (FnSz)GetProcAddress(v, "GetFileVersionInfoSizeW"); FnInfo inf = (FnInfo)GetProcAddress(v, "GetFileVersionInfoW"); FnQ q = (FnQ)GetProcAddress(v, "VerQueryValueW");
     DWORD h = 0, n = sz ? sz(p, &h) : 0; if (!n || n > 65536 || !inf || !q) return; static u8 buf[65536]; VS_FIXEDFILEINFO *fi = nullptr; UINT fl = 0;
-    if (inf(p, 0, n, buf) && q(buf, L"\\", (LPVOID *)&fi, &fl) && fi) { dlssMajor = (int)HIWORD(fi->dwFileVersionMS);
+    if (inf(p, 0, n, buf) && q(buf, L"\\", (LPVOID *)&fi, &fl) && fi) { dlssMajor = (int)HIWORD(fi->dwFileVersionMS); dlssMinor=(int)LOWORD(fi->dwFileVersionMS);
         externalSharpenSupported.store(dlssMajor > 3 || (dlssMajor == 3 && LOWORD(fi->dwFileVersionMS) >= 1), std::memory_order_relaxed);
-        logf("dlss: the game's nvngx_dlss.dll is version %u.%u.%u.%u (render presets J / K need 310 or newer; dlss_preset %d)", HIWORD(fi->dwFileVersionMS), LOWORD(fi->dwFileVersionMS), HIWORD(fi->dwFileVersionLS), LOWORD(fi->dwFileVersionLS), g_dlssPreset); } }
+        logf("dlss: nvngx_dlss.dll version %u.%u.%u.%u (dlss_preset %d; driver override may differ)", HIWORD(fi->dwFileVersionMS), LOWORD(fi->dwFileVersionMS), HIWORD(fi->dwFileVersionLS), LOWORD(fi->dwFileVersionLS), g_dlssPreset); } }
 static void logDlssVersion() {
     static const bool readOnce = (readDlssVersion(), true);
     (void)readOnce;
@@ -3383,6 +3458,12 @@ static u32 hNgxCreate(void *cmd, u32 feature, void *params, void **out) {
     const u64 createStart = afwt::us();
     u32 r = oNgxCreate(cmd, feature, params, out);
     if (feature == 1 && ngxOk(r) && out && *out) {
+        const int quality=ck[4].ok?ck[4].i:-1;
+        const int hintKey=dlss_model::ngxHintIndex(quality);
+        const unsigned hint=hintKey>=0 && ck[hintKey].ok?ck[hintKey].u:0u;
+        ngxCenterK=ckOk && ck[6].ok && dlss_model::ngxCenterK(quality,unsigned(ck[6].i),hint,dlssMajor,dlssMinor);
+        ngxTemporalK=(quality==1 || quality==2) && ngxCenterK.load() && ck[0].ok && ck[2].ok && ck[0].u<ck[2].u;
+        logf("dlss: direct NGX quality=%d hint=%u center K motion eligible=%d auto=%d",quality,hint,int(ngxCenterK.load()),int(render_addons::cfg.autoCenterMotion));
         void *old = ngxH0.exchange(*out); nNgxCreate++;
         if (old && old != *out) { void *h1 = ngxH1.exchange(nullptr); if (h1) oNgxRelease(h1); ngxFailed = false; }
         logf("dlss: game created DLSS feature %p (result 0x%08x, %.3fms)", *out, r, (afwt::us() - createStart) / 1000.);
@@ -3431,7 +3512,9 @@ static u32 evalOne(void *cmd, void *h, void *params, void *cb, int e) {
     const bool afwContext=GetCurrentThreadId()==t_tick.load() && g_cfg.xr==4 && g_afw.load() && g_cur.valid && g_cur.afwRender && !g_cur.flat;
     const bool nativeContext=!afwContext && g_cheekyNative && g_cfg.xr==4 && !g_afw.load() && !g_flatRender.load() && !g_playFlat && (e==0 || e==1);   /* 0.22.234 native stereo and alternate-eye: the mod renders both eyes itself */
     render_addons::AfwEvaluationScope afwScope(cmd,h,params,e,afwContext?g_cur.frame:0,afwContext?g_cur.epoch:0,
-        ck[2].ok?ck[2].u:0,ck[3].ok?ck[3].u:0,afwContext,nativeContext?e:-1);
+        ck[2].ok?ck[2].u:0,ck[3].ok?ck[3].u:0,afwContext,nativeContext?e:-1,
+        nativeContext && render_addons::cfg.foveated && render_addons::cfg.autoCenterMotion &&
+        ngxCenterK.load() && h && h==(e?ngxH1.load():ngxH0.load()));
     if (!mvWanted()) { const hbm::Tok hb = hbm::before(cmd, params, e, false); const u32 r0 = oNgxEval(cmd, h, params, cb); hbm::after(params, hb); return r0; }   // 0.22.184 R3-3 / trap 21: the hero mask as the bias-current-colour mask (dlss_hero_bias), this evaluate only
     ID3D12Resource *o = mvfix::before(cmd, params, e, mvApplyOk(), mvAerOk(), dep::scratch, dep::sw, dep::sh);   // mvfix first: the mask's trail follows the vectors DLSS is actually given (o != null: they are mvfix's own)
     const hbm::Tok hb = hbm::before(cmd, params, e, o != nullptr); const u32 r = oNgxEval(cmd, h, params, cb); hbm::after(params, hb); mvfix::after(params, o); return r; }
@@ -3518,6 +3601,11 @@ static u32 evalEye(void *cmd, void *h, void *params, void *cb, int e) {
                 typedef void (*FnSetF)(void *, const char *, float); ((FnSetF)vt[6])(params, "Jitter.Offset.X", px); ((FnSetF)vt[6])(params, "Jitter.Offset.Y", -py);
                 toldFixed = true; toldWasX = jx; toldWasY = jy; nToldFix++; ok = true; }
             if (ok) jtOk[e]++; else jtBad[e]++;
+            if(ngxTemporalK.load(std::memory_order_relaxed) && !g_flatRender.load() && !g_afw.load() &&
+                jit::lastJc[e]==jit::counter() && jit::lastJFrame[e]==frameCtr() && jit::lastJCut[e]==c_engineCuts.load()){
+                stereoJitterSamples[e].fetch_add(1,std::memory_order_relaxed);
+                if(!ok)stereoJitterMismatch[e].fetch_add(1,std::memory_order_relaxed);
+            }
             if (g_cfg.xr==4 && !g_flatRender.load() && g_zPhase.load()<0 && !g_afw.load() && jit::lastJc[e]==jit::counter()) {
                 const unsigned paired=jit::aerPairsApplied.load(std::memory_order_relaxed)?1u:0u;
                 static std::atomic<unsigned> logged{0};const unsigned bit=1u<<(paired*2+unsigned(e));
@@ -3588,7 +3676,7 @@ static u32 hNgxEval(void *cmd, void *h, void *params, void *cb) {
     return result;
 }
 static u32 hNgxRelease(void *h) {
-    if (h && h == ngxH0.load()) { ngxH0 = nullptr; void *h1 = ngxH1.exchange(nullptr); if (h1) oNgxRelease(h1); ngxFailed = false; logf("dlss: game released its DLSS feature -> right-eye feature released too"); }
+    if (h && h == ngxH0.load()) { ngxTemporalK=false; ngxCenterK=false; ngxH0 = nullptr; void *h1 = ngxH1.exchange(nullptr); if (h1) oNgxRelease(h1); ngxFailed = false; logf("dlss: game released its DLSS feature -> right-eye feature released too"); }
     return oNgxRelease(h);
 }
 // ---------------- 0.22.252 FSR per eye (owner, 16 Nov: "implement FSR into VR and the launcher") ----------------
@@ -3746,12 +3834,59 @@ static int hSetTag(const void *vp, const void *tags, u32 n, void *cmd) {
 typedef int (*FnSetConst)(const void *consts, const void *frame, const void *vp); static FnSetConst oSetConst;
 static void forceStockFgOff(const void *vp);
 static void resolveOptionsAfterDevice();
+// SL 2.4 sl_consts.h, Constants v2. The game can reuse the previous
+// raster on the frozen AER tick while advancing its sample counter. Only
+// adjust a measured mismatch. Never edit the game's block, its chain,
+// camera transforms, motion scales, reset flag or an unknown version.
+struct SlFrameV2 {
+    const void *next; u8 id[16]; u64 version;
+    float matrices[5][16], jitter[2], motionScale[2], other[19];
+    u8 depthInverted, cameraMotion, motion3D, reset, ortho, dilated, jittered;
+    float minDepth;
+};
+static_assert(sizeof(SlFrameV2)==456 && offsetof(SlFrameV2,jitter)==352 && offsetof(SlFrameV2,reset)==447);
+static int submitSlConstants(const void *raw,const void *frame,const void *vp,const void *target) {
+    static constexpr u8 type[16]={0xd7,0x5a,0xd3,0xdc,0x4a,0x4e,0xad,0x4b,0xa9,0x0c,0xe0,0xc4,0x9e,0xb2,0x3a,0xfe};
+    if(!raw || !frame || !g_aerTold || g_zPhase.load()>=0 || g_afw.load() || !slModern.load() ||
+       !jit::aerPairsApplied.load() || !streamlineHistory() || !validVp(vp) ||
+       ((const VP*)vp)->value!=slViewport.load() || !readable(raw,sizeof(SlFrameV2)) ||
+       memcmp((const u8*)raw+8,type,16))return oSetConst(raw,frame,target);
+    SlFrameV2 v; memcpy(&v,raw,sizeof v);
+    const int e=g_camEye.load();
+    if(v.version!=2 || v.reset || v.ortho || v.jittered || (e!=0 && e!=1) ||
+       (e==1 && target==vp) || jit::lastJc[e]!=jit::counter() ||
+       jit::lastJFrame[e]!=frameCtr() || jit::lastJCut[e]!=c_engineCuts.load())
+        return oSetConst(raw,frame,target);
+    const int *sz=jit::rsOv?jit::rsOv:(const int*)(g_base+jit::RVA_RSIZE);
+    if(sz[0]<64 || sz[0]>16384 || sz[1]<64 || sz[1]>16384)return oSetConst(raw,frame,target);
+    const float x=jit::lastJx[e]*(.5f*sz[0]),y=-jit::lastJy[e]*(.5f*sz[1]);
+    if(!(fabsf(x)<=.501f && fabsf(y)<=.501f && fabsf(x)+fabsf(y)>.01f &&
+         fabsf(v.jitter[0])<=.501f && fabsf(v.jitter[1])<=.501f))
+        return oSetConst(raw,frame,target);
+    const bool match=fabsf(x-v.jitter[0])+fabsf(y-v.jitter[1])<.01f;
+    // Verify even the sign convention against this pair's live left eye.
+    static thread_local struct Left { u32 epoch,tick; u64 cut; int w,h; float x,y; bool ok; } left{};
+    if(e==0) {
+        const int r=oSetConst(raw,frame,target);
+        left={slEpoch.load(),u32(jit::lastJc[0]),jit::lastJCut[0],sz[0],sz[1],x,y,
+              match && r==0 && fabsf(y)>.01f};
+        return r;
+    }
+    if(match || !left.ok || left.epoch!=slEpoch.load() || left.cut!=jit::lastJCut[1] ||
+       left.tick+1u!=u32(jit::lastJc[1]) || left.w!=sz[0] || left.h!=sz[1] ||
+       fabsf(x-left.x)+fabsf(y-left.y)>=.01f)
+        return oSetConst(raw,frame,target);
+    static std::atomic<unsigned> fixed{0};
+    if(fixed.fetch_add(1)<3)logf("DLSS AER: Streamline right jitter %.4f %.4f -> measured %.4f %.4f",v.jitter[0],v.jitter[1],x,y);
+    v.jitter[0]=x;v.jitter[1]=y;
+    return oSetConst(&v,frame,target);
+}
 static int hSetConst(const void *consts, const void *frame, const void *vp) {
     nConst++;
     VP c;
     const void *target = vp;
     if (vp && remapNow()) { copyVp(c, vp); nRemap++; target = &c; }
-    const int result = oSetConst(consts, frame, target);
+    const int result = submitSlConstants(consts,frame,vp,target);
     if (result == 0) {
         resolveOptionsAfterDevice();
         forceStockFgOff(vp);
@@ -3794,15 +3929,36 @@ static int hEval(u32 feature, const void *frame, const void **inputs, u32 n, voi
 }
 typedef int (*FnSetOpt)(const void *vp, const void *opts); static FnSetOpt oSetOpt;
 static int hSetOpt(const void *vp, const void *opts) {
-    nOpt++; int r = oSetOpt(vp, opts);
-    if (validVp(vp) && g_cfg.xr == 4 && mode.load()!=0) {   // the same options for the right eye's viewport (the game may set them once)
-        VP c; copyVp(c, vp); int r2 = oSetOpt(&c, opts);
+    nOpt++;
+    if (!validVp(vp) || g_cfg.xr!=4 || mode.load()==0) return oSetOpt(vp,opts);
+    u64 key=0;
+    const bool known=readSlOptionsKey(opts,key), enabled=!known || key!=0;
+    dlss_model::OptionsV3 local{};
+    const void *pass=opts;
+    int hint=-1;
+    if(known && key) {
+        logDlssVersion(); // Streamline owns NGX creation, even with sharpening disabled.
+        if(*(const size_t*)((const u8*)opts+24)==3 && readable(opts,sizeof local)) {
+            memcpy(&local,opts,sizeof local);
+            if(dlss_model::prepare(local,opts,g_dlssPreset,dlssMajor,dlssMinor))pass=&local;
+            hint=dlss_model::activePreset(local);
+        }
+    }
+    const int r=oSetOpt(vp,pass);
+    {
+        VP c; copyVp(c, vp); int r2 = oSetOpt(&c,pass);
         const u32 viewport=((const VP*)vp)->value;
-        u64 key=0;const bool known=readSlOptionsKey(opts,key),enabled=!known || key!=0;
-        if(r!=0 || r2!=0 || slViewport.load()!=viewport || (known && key!=slOptionsKey.load()) || !enabled) {
+        const bool changed=slViewport.load()!=viewport || (known && key!=slOptionsKey.load()) || hint!=slPreset.load();
+        if(r!=0 || r2!=0 || changed || !enabled) {
             optsSecond=false;slEpoch.fetch_add(1);slViewport=viewport;
         }
-        slOptionsKey=(r==0 && r2==0 && known)?key:0;
+        const bool valid=r==0 && r2==0 && known && key;
+        slOptionsKey=valid?key:0;
+        slPreset=valid?hint:-1;
+        slModern=valid && dlss_model::supported(10,dlssMajor,dlssMinor);
+        slCenterK=valid && dlss_model::centerK(hint,u32(key>>32),dlssMajor,dlssMinor);
+        if(valid && changed)logf("dlss: Streamline mode %u %ux%u, preset requested %d submitted %d (%s), center K motion eligible %d",
+            u32(key>>32),u32(key>>16)&65535u,u32(key)&65535u,g_dlssPreset,hint,pass==opts?"game":"GoTVR",int(slCenterK.load()));
         if (r == 0 && r2 == 0 && enabled && !optsSecond.exchange(true)) logf("dlss: options applied to the right-eye viewport %u", c.value);
         if (r2 != 0) { static int told = 0; if (!told++) logf("dlss: slDLSSSetOptions(viewport %u) failed %d -> right eye keeps the shared viewport", c.value, r2); }
     }
@@ -3914,8 +4070,8 @@ static void prePass(u8 *ctx) {
     const bool ok = hasCopy && taa::privateMotionCurrent(vnat,r);
     if (hasCopy && !ok) stalePrivateMotion[r.eye & 1].fetch_add(1,std::memory_order_relaxed);
     if (ok) {
-        taa::engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_SOURCE); gl->CopyResource(taa::velo.t[1], vnat);
-        taa::engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST); gl->CopyResource(vnat, taa::velo.t[0]);
+        taa::engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_SOURCE); shadow_history::save(gl, taa::velo.t[1], vnat);
+        taa::engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST); shadow_history::restore(gl, vnat, taa::velo.t[0]);
         tl_velocitySurface=vnat;
         tl_parkedVelocity=taa::velo.t[1];
         tl_swapped = true; nVelSwap++;
@@ -3928,8 +4084,7 @@ static void postPass(u8 *ctx) {
     EnterCriticalSection(&taa::bcs);
     if (vnat==tl_velocitySurface && taa::velo.src==vnat && taa::velo.t[1]==tl_parkedVelocity) {
         taa::engTrans(ctx, vrec, D3D12_RESOURCE_STATE_COPY_DEST);
-        taa::barrier(gl, tl_parkedVelocity, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        gl->CopyResource(vnat, tl_parkedVelocity);
+        shadow_history::restore(gl, vnat, tl_parkedVelocity);
     }
     LeaveCriticalSection(&taa::bcs);
 }
@@ -4850,10 +5005,11 @@ static void hGameTickBody() {
         presetForMode(sfNow ? 1 : 0);   // 0.22.19
         zNote(cn, virtNow); }
     if (S) { const LONG v = !g_flatRender.load() && g_afw.load() && g_zPhase.load() < 0 && S->depthOn ? 1 : 0; if (S->afwOn != v) S->afwOn = v; }   // 0.22.73 rubric 3.1: ONE write per tick (0.22.54 wrote 0 here and 1 below - the host could read the 0 between: one unwarped frame); flat and same-frame ticks 0
-    if (g_flatRender.load() || (g_zSF && g_zPhase.load()>=0)) dlss::jit::leaveAerNative();
+    dlss::jit::menuTick(g_flatRender.load());
     if (g_flatRender.load()) { swd::pauseContext(); g_zPhase = -1; fp::snapRestore(); g_simTicks++; runNativeGameTick(); cbt::tick(); if (g_thrRes) thrr::tick(); g_pairPhase = 0; return; }   /* 0.22.93 research commands in menus too */   // 0.18.25: Jin's own pose back in frozen frames   // every tick simulated and shown; the next stereo pair starts with the left eye
     if (g_zSF && g_zPhase.load() >= 0) {   // 0.22.0 same-frame: one simulated tick = one eye pair (0.22.1: decided above, with the id switch)
         g_pairPhase = 0; g_zPhase = 0; g_simTicks++; g_zTicks++;
+        dlss::jit::beginAerNative(0,true);
         prepareEarlyPose(true);
         lowerGameThrowAim();
         runNativeGameTick();   // left eye; the right eye renders inside it (z0::hParity, after the game's own Parity)
@@ -6104,7 +6260,8 @@ static int swordSnapshot(SwordPub &out,ArmPub *arms=nullptr) {
     if(k>=0)out=spub[k];
     if(arms){
         arms->sourceTime=0;
-        if(k>=0 && drawnArms.sourceTime>0 && drawnArms.sourceTime==out.drawSample &&
+        if(k>=0 && drawnArms.sourceTime>0 && (drawnArms.sourceTime==out.drawSample ||
+           (out.carrySheath && out.carrySerial && out.carryMount.trackedValid)) &&
            drawnArmsEpoch==g_renderEpoch.load() && g_simTicks.load()-drawnArmsTick<=1)
             *arms=drawnArms;
     }
@@ -6116,9 +6273,13 @@ static void swordPublish(int k, const SwordPub &value,const ArmPub *arms=nullptr
     AcquireSRWLockExclusive(&spubLock);
     spub[k]=value;
     drawnArms.sourceTime=0;
-    if(arms && value.owner.joints==655 && value.state==sword::S_DRAWN && value.katOk &&
-       value.drawSample>0 && arms->sourceTime==value.drawSample &&
-       arms->sourceRecenter==value.sourceRecenter && arms->ok[1] && (arms->sourceGripMask&2)){
+    // A detached rail also owns a paired wrist publication, even before
+    // the right hand takes the hilt. Keep the draw-easing clock separate.
+    const bool rail=value.carrySheath && value.carrySerial && value.carryMount.trackedValid;
+    if(arms && value.owner.joints==655 && arms->sourceTime>0 && arms->sourceRecenter==value.sourceRecenter &&
+       ((value.state==sword::S_DRAWN && value.katOk && arms->sourceTime==value.drawSample &&
+         arms->ok[1] && (arms->sourceGripMask&2)) ||
+        (rail && value.state!=sword::S_DRAWN && arms->ok[0] && (arms->sourceGripMask&1)))){
         drawnArms=*arms;
         drawnArmsTick=g_simTicks.load();
         drawnArmsEpoch=g_renderEpoch.load();
@@ -7254,7 +7415,8 @@ static void replayCarriedSteel(u8* nd,float* pose,int cnt,const SwordPub& sp,boo
     params.stretch=fmaxf(armStretchNow(),g_fp.armStretchKatana);
     scabbard_mount::WristMount::retargetModel(pose,cnt,arm,1,target,params,g_cfg.unitsPerM);
 }
-static bool replayCarriedScabbard(u8* nd,float* pose,int cnt,bool restoreNative=false,bool updateWrist=true,u64 tweenCarry=0){
+static bool replayCarriedScabbard(u8* nd,float* pose,int cnt,bool restoreNative=false,bool updateWrist=true,u64 tweenCarry=0,
+                                  const SwordPub* jobPublication=nullptr){
     if(cnt!=655||!scabbardWasCarried.load(std::memory_order_relaxed)||parents[591]!=5||parents[592]!=591)return false;
     // A scene can retire the input publication before both eye buffers
     // have released the last carried pose. Recovery only needs the matching
@@ -7262,7 +7424,11 @@ static bool replayCarriedScabbard(u8* nd,float* pose,int cnt,bool restoreNative=
     SwordPub sp{};
     const auto actualOwner=rigOwner(nd,cnt);
     if(restoreNative)sp.owner=actualOwner;
-    else if(swordSnapshot(sp)<0||sp.joint!=591||!sp.owner.matches(actualOwner))return false;
+    else {
+        if(jobPublication)sp=*jobPublication;
+        else if(swordSnapshot(sp)<0)return false;
+        if(sp.joint!=591||!sp.owner.matches(actualOwner))return false;
+    }
     const auto current=fing::fromPose(pose+591*16);
     const bool followsHand=sp.carrySheath&&!restoreNative;
     if(tweenCarry&&(!followsHand||sp.carrySerial!=tweenCarry))return false;
@@ -7308,11 +7474,12 @@ static bool replayCarriedScabbard(u8* nd,float* pose,int cnt,bool restoreNative=
     if(n<2||n>=64)return false;
     for(int i=0;i<n;++i){float* m=pose+16*joints[i];fing::toPose(fing::mul(delta,fing::fromPose(m)),m);}
     if(followsHand){
-        replayCarriedSteel(nd,pose,cnt,sp,updateWrist);
-        // While both hands are holding the seated assembly, there may be no
-        // separate 637 gadget. A copied frame must still move the right wrist.
-        if(updateWrist && sp.onHilt && !sp.looseBlade && sp.state==sword::S_SHEATHED &&
-           sp.carryHilt.valid && armsReady.load() && armsWant.load() && g_fp.arms && gateW.load()<.001f){
+        // Until the separate 637 has attached, the animated palette can
+        // copy a partial draw or insertion too. Use the current exposed
+        // grip relative to this rail, never the previous blade's old wrist.
+        const bool railWrist=sp.onHilt && !sp.looseBlade && sp.state!=sword::S_DRAWN && sp.carryHilt.valid;
+        replayCarriedSteel(nd,pose,cnt,sp,updateWrist&&!railWrist);
+        if(updateWrist && railWrist && armsReady.load() && armsWant.load() && g_fp.arms && gateW.load()<.001f){
             fbik::Target right{};
             if(sp.carryHilt.wristAt(target,right)){
                 fbik::Params p;p.bodyYaw=g_armBodyA;p.twist=g_fp.forearmTwist;
@@ -7858,7 +8025,7 @@ static bool solveArms(u8 *nd, float *pose, int cnt, float bodyA, u32 poseFrame=~
         }
         T.orient=true;
         const float w = ap.w[side] * (1.0f - gateW.load()); if (w <= 0.001f) continue;
-        if(side==1 && carriedRail && sp.onHilt && sp.state==sword::S_SHEATHED && sp.carryHilt.valid){
+        if(side==1 && carriedRail && sp.onHilt && sp.carryHilt.valid){
             fing::Aff seat;
             if(carriedJoint(pose,cnt,N,sp,cs,armSolvedJob[0],seat))sp.carryHilt.wristAt(seat,T);
         }
@@ -7939,7 +8106,8 @@ static bool solveArms(u8 *nd, float *pose, int cnt, float bodyA, u32 poseFrame=~
         // 0.19.74 (owner: "when two-handing make the left arm extend in length to make sure the hand still visually holds the sword"): the left arm on
         // the drawn hilt may stretch up to fp_arm_stretch_two_hand (0.40 of the arm, ~20 cm) instead of fp_arm_stretch, so the hand reaches the hilt
         fbik::Params pr2 = prm; if (side == 0 && spk >= 0 && sp.katOk && sp.twoW > 0.0f && g_fp.armStretchTwo > pr2.stretch) { pr2.stretch = g_fp.armStretchTwo; nTwoStretch++; }
-        if(side==0 && spk>=0 && sp.carrySheath && sp.owner.matches(swordOwner))
+        if(spk>=0 && sp.carrySheath && sp.owner.matches(swordOwner) &&
+           (side==0 || (carriedRail && sp.onHilt && sp.carryHilt.valid)))
             pr2.stretch=fmaxf(pr2.stretch,g_fp.armStretchKatana);
         float animatedLengthError = 0.0f;
         const bool traceSlowHand = g_peCensus && speedMs.load() > 0.02f && speedMs.load() < 1.2f && w > .99f;
@@ -8589,6 +8757,7 @@ static void blendStancePose(float *pose, const float *ref, float w, int cnt, con
 static float exitRef[JOINT_CAP * 16]; static int exitCnt = 0; static u64 exitAt = 0, exitSeenAt = 0; static bool exitHave = false; static std::atomic<u64> nExitTween{0}, nExitTweens{0};
 #include "contact_game.inc"
 #include "grip_trace_game.inc"
+#include "pose_discontinuity_game.inc"
 #include "contact_stereo_game.inc"
 static void publishContactSpark(world_spark_event::Event event){
     gvPublishWorldSpark(S,event,g_consumedLocalOrigin.load(std::memory_order_acquire));
@@ -9202,10 +9371,16 @@ static void hideInPose(u8 *nd, float *pose) {
         if(exitHave && cnt==634 && trainingItemPlaced)
             moved |= youngHeldItem.apply(rigOwner(nd,cnt),poseFrame,pose,true);
         if(exitHave && tweenCarry)
-            moved |= replayCarriedScabbard(nd,pose,cnt,false,false,tweenCarry);
+            moved |= replayCarriedScabbard(nd,pose,cnt,false,false,tweenCarry,&jobSword.value);
+        const contacts::PosePublication posePublication(jobSword.value,jobSword.index);
         moved |= contacts::applyForView(nd,pose,cnt,poseEpoch,exitHave,reacting&&now>=travUntil.load(),false);
         const bool recoilApplied=defense_view::apply(nd,pose,cnt,poseEpoch,exitHave,now);
         moved |= recoilApplied;
+        if(repairPoseDiscontinuity(nd,pose,cnt,jobSword,poseEpoch,now,moved&&!exitHave)){
+            // Do not attribute the retained palette to the latest controller
+            // sample or use its stale visual contact as a fresh wipe gesture.
+            handTime=0;wipeSample=nullptr;
+        }
         if (moved) { worldFromPose(nd, pose, cnt, p, poseFrame, poseEpoch, handTime,wipeSample); g_rgWorldTick = g_simTicks.load(); }   // 0.22.77 rigidmv: which tick the arms' world matrices are from
         if(moved && cnt==655)observeGripPath(nd,pose,cnt,jobSword,wipeSample,handTime,poseEpoch,recoilApplied,now);
         if (moved) nock::place(nd, pose, cnt);   // 0.19.69 the nocked arrow entity follows its joint as drawn
@@ -9227,7 +9402,11 @@ static void hideInPose(u8 *nd, float *pose) {
                     nThis++; logf("SNAPTRACE: +%llu ms frame %u | the drawn hips face %.1f deg, your view %.1f (hips - view %+.1f) | hands from the head - view: left %+.1f right %+.1f | turn: now %.1f, this job %.1f, the body step saw %.1f, pending %.1f | node %.1f, body yaw %.1f deg%s",
                         (unsigned long long)(tn - at), frameCtr(), hy, vrin::headYawNow.load(), e, ha[0], ha[1], vrin::viewTurn.read().turn, jobTurnNow, bodyTurnAt.load(), pendingTurn(jobTurnNow) * 57.2957795f, nodeYawDeg.load(), bodyYawCur * 57.2957795f, moved ? "" : " (pose not moved)"); } } }
     } else {
-        const bool carriedMoved=replayCarriedScabbard(nd,pose,cnt,g_cineCur.load()||g_gameCamView.load(),!exitHave);
+        const bool carryCopy=cnt==655 && scabbardWasCarried.load(std::memory_order_relaxed);
+        SwordPub copySword{};
+        const int copyIndex=carryCopy?swordSnapshot(copySword):-1;
+        const contacts::PosePublication posePublication(copySword,copyIndex,carryCopy);
+        const bool carriedMoved=replayCarriedScabbard(nd,pose,cnt,g_cineCur.load()||g_gameCamView.load(),!exitHave,0,&copySword);
         if(!tickSimulated(g_pairPhase,g_afw.load(),g_zPhase.load())&&!contacts::frozenView()){
             if(carriedMoved){worldFromPose(nd,pose,cnt,p,poseFrame,poseEpoch,0);g_rgWorldTick=g_simTicks.load();}
             return;
@@ -10379,6 +10558,9 @@ static bool update(float *gm) {
             relUpC = relUpF; for (int c = 0; c < 3; c++) relHC[c] = relHF[c]; latC = latF;   // the end state of the previous tick
             frameAv = g_fp.vertTau > 0.0f ? 1.0f - expf(-dtc / g_fp.vertTau) : 1.0f; frameAvFast = 1.0f - expf(-dtc / 0.06f); frameAh = g_fp.horizTau > 0.0f ? 1.0f - expf(-dtc / g_fp.horizTau) : 1.0f;
         }
+        const float priorRoot[3]={lastRoot[0],lastRoot[1],lastRoot[2]};
+        const float priorEye[3]={anchor[0],anchor[1],anchor[2]};
+        const bool traceRoot=wasActive&&lastRootOk&&nJ==655&&s>0.f;
         bodyStep(root, U, F, wasActive);   // 0.18.5
         {   // 0.18.9 stand tall: the standing head height is tracked (rises at once, sinks over ~20 s); a SHALLOW drop below it while
             // nearly still (the sword stance: knees bent) is given back by raising the drawn body with the feet planted (legs IK in the job)
@@ -10391,6 +10573,18 @@ static bool update(float *gm) {
             static float cur = 0; cur += (want - cur) * body_policy::blend(dt2, 0.15f); standDz = cur;
         }
         float a[3];body_eye_anchor::WalkingOffsets walking; if (anchorFrom(a,walking)) {memcpy(anchor,a,sizeof a);rememberWalkingEye(a,walking);}
+        if(traceRoot && (speedMs.load()>20.f || fabsf(vertMs.load())>20.f)){
+            static u64 lastBreak=0;
+            const u64 t=GetTickCount64();
+            if(t>=lastBreak+500){
+                lastBreak=t;
+                logf("ROOT BREAK: mode %d action %016llx native delta %.1f %.1f %.1f cm anchor delta %.1f %.1f %.1f cm head-root %.1f %.1f %.1f cm",
+                     g_jinMode.load(),(unsigned long long)g_jinActId.load(),
+                     (root[12]-priorRoot[0])/s,(root[13]-priorRoot[1])/s,(root[14]-priorRoot[2])/s,
+                     (anchor[0]-priorEye[0])/s,(anchor[1]-priorEye[1])/s,(anchor[2]-priorEye[2])/s,
+                     (hp[0]-root[12])/s,(hp[1]-root[13])/s,(hp[2]-root[14])/s);
+            }
+        }
         { static u64 eaAt = 0; const u64 en = GetTickCount64(); if (ridingNow.load() && en - eaAt >= 1000 && s > 0.0f) { eaAt = en;   // 0.22.267 where the view really is in the saddle, in Jin's own frame
             const float Lx[3] = {U[1] * F[2] - U[2] * F[1], U[2] * F[0] - U[0] * F[2], U[0] * F[1] - U[1] * F[0]}, d[3] = {anchor[0] - root[12], anchor[1] - root[13], anchor[2] - root[14]}, e[3] = {hp[0] - root[12], hp[1] - root[13], hp[2] - root[14]};
             logf("   RIDE EYE/s: the view is %.0f cm forward / %.0f left / %.0f up of Jin's root | his head joint as the game posed it %.0f / %.0f / %.0f | Jin's up axis %.0f deg from the world's up", (d[0] * F[0] + d[1] * F[1] + d[2] * F[2]) / s, (d[0] * Lx[0] + d[1] * Lx[1] + d[2] * Lx[2]) / s, (d[0] * U[0] + d[1] * U[1] + d[2] * U[2]) / s, (e[0] * F[0] + e[1] * F[1] + e[2] * F[2]) / s, (e[0] * Lx[0] + e[1] * Lx[1] + e[2] * Lx[2]) / s, (e[0] * U[0] + e[1] * U[1] + e[2] * U[2]) / s, acosf(fmaxf(-1.0f, fminf(1.0f, U[2]))) * 57.2957795f); } }
@@ -10701,6 +10895,7 @@ typedef void (*FnSetHealth)(u8 *, float); static FnSetHealth oSetHealth = nullpt
 typedef u64 (*FnHandleHit)(u8 *, u8 *); static FnHandleHit oHandleHit = nullptr;
 static std::atomic<u64> nHealth{0}, nHits{0}, nHitsHero{0}, nHealthHero{0}; static std::atomic<int> secLogs{0}; static std::atomic<u64> secMs{0};
 static bool allow() { const u64 now = GetTickCount64(); if (now - secMs.load() >= 1000) { secMs = now; secLogs = 0; } return secLogs.fetch_add(1) < 40; }
+static const char *enemyLabel(const u8 *en);
 static float rdF(const u8 *p) { float v = 0; if (readable(p, 4)) memcpy(&v, p, 4); return v; }
 static void callers(const char *what);   // below (WRIST_HUD.md W0)
 static void hSetHealth(u8 *ch, float hp) {
@@ -10715,7 +10910,7 @@ static void hSetHealth(u8 *ch, float hp) {
     scripted_observer::push(event);
 #endif
     const bool hero = ch == fp::heroPtr(); if (hero) nHealthHero++;
-    if (allow()) logf("COMBAT health: %s %p (class %d) %.1f -> %.1f (%+.1f) of %.1f%s", hero ? "JIN" : "other", (void *)ch, fp::classId(ch), old, hp, hp - old, rdF(ch + 0x1970), obs::tag.load() ? obs::kTag[obs::tag.load()] : "");
+    if (allow()) logf("COMBAT health: %s %p (class %d) %.1f -> %.1f (%+.1f) of %.1f%s %s", hero ? "JIN" : "other", (void *)ch, fp::classId(ch), old, hp, hp - old, rdF(ch + 0x1970), obs::tag.load() ? obs::kTag[obs::tag.load()] : "",hero?"":enemyLabel(ch));
 }
 namespace rscan { static void event(const char *what); }
 static int resScan = 0;   // 0.18.54: the resolve finder found it (hero+0x43A4 / max hero+0x4644 + 3) - off unless cbt_resolve_scan=1 (its snapshots cost time)   // 0.18.49 below
@@ -11180,8 +11375,8 @@ static u64 hHandleHit(u8 *ch, u8 *d) {
       u8 *en = hero ? (d && readable(d + 0x48, 8) ? *(u8 **)(d + 0x48) : nullptr) : ch; if (fight && en && en != fp::heroPtr() && !((u64)en & 7)) obs::enemyPtr = en; }   // 0.18.45 the enemy to watch
     if (d && readable(d, 0xB0) && allow()) {
         const u32 fl = *(const u32 *)(d + 0x90);
-        logf("COMBAT hit on %s %p (class %d): id %u flags 0x%08x | +94 %.2f +98 %.2f +9C %.2f +A0 %.2f +A4 %.2f | health %.1f -> %.1f | returned %llu%s%s", hero ? "JIN" : "other", (void *)ch, fp::classId(ch),
-             *(const u32 *)(d + 0x2C), fl, rdF(d + 0x94), rdF(d + 0x98), rdF(d + 0x9C), rdF(d + 0xA0), rdF(d + 0xA4), before, after, (unsigned long long)(r & 0xFF), obs::tag.load() ? " | " : "", obs::tag.load() ? obs::kTag[obs::tag.load()] : "");
+        logf("COMBAT hit on %s %p (class %d): id %u flags 0x%08x | +94 %.2f +98 %.2f +9C %.2f +A0 %.2f +A4 %.2f | health %.1f -> %.1f | returned %llu%s%s %s", hero ? "JIN" : "other", (void *)ch, fp::classId(ch),
+             *(const u32 *)(d + 0x2C), fl, rdF(d + 0x94), rdF(d + 0x98), rdF(d + 0x9C), rdF(d + 0xA0), rdF(d + 0xA4), before, after, (unsigned long long)(r & 0xFF), obs::tag.load() ? " | " : "", obs::tag.load() ? obs::kTag[obs::tag.load()] : "",hero?"":enemyLabel(ch));
         char b[1200]; int o = 0; for (int q = 0; q < 0xB0 / 8 && o < 1150; q++) o += snprintf(b + o, sizeof b - (size_t)o, "%s%016llx", q % 4 ? " " : (q ? " | " : ""), (unsigned long long)*(const u64 *)(d + q * 8));
         logf("   hitInfo 0x00..0xAF: %s", b); }
     return r;
@@ -11244,7 +11439,13 @@ static int parryStrokeMs = 700;   /* 0.22.122 parry_stroke_ms */
 static inline bool defStrokeDrop(u64 now, u64 lastDef, u64 lastSwing, int strokeMs, int newMs);
 static inline bool newSwingAfter(u64 lastSwing, u64 defAtMs, int minMs) { return defAtMs && lastSwing > defAtMs + (u64)(minMs > 20 ? minMs : 20); }
 static inline bool defStrokeDrop(u64 now, u64 lastDef, u64 lastSwing, int strokeMs, int newMs) { return lastDef && now >= lastDef && now - lastDef < (u64)strokeMs && !newSwingAfter(lastSwing, lastDef, newMs); }
-static bool ppCutOk(u8 *en) { const u64 tn = GetTickCount64(), pf = ppFirst.load(), ls = g_lastSwingAt.load(); return en && en == ppAtt.load() && pf && tn - pf < (u64)ppOpenMs && tn - pf >= (u64)ppInvulnMs && g_lastSwingBeganAt.load() > pf && ls > pf + 20 && tn - ls < 500; }   /* 0.22.130 back to 0.22.116e (owner: "ALWAYS KEEP PERFECT PARRY RULES SEPERATE FROM PARRY RULES"): 0.22.121 had put the parry's 250 ms new-swing rule on the perfect-parry counter */   /* 0.19.38: +120 -> +20 ms (v56: riposte swings 32 ms after the perfect contact - with their RIPOSTE step - had their cut dropped) */
+static bool ppCutOk(u8 *en) {
+    const u64 tn=GetTickCount64(),pf=ppFirst.load(),ls=g_lastSwingAt.load();
+    // The detector uses a different epoch. Adult contacts and ppFirst use Windows ticks.
+    const u64 began=fp::rigKind.load()==655 ? g_lastSwingBeganTick.load() : g_lastSwingBeganAt.load();
+    return en && en==ppAtt.load() && pf && tn-pf<(u64)ppOpenMs && tn-pf>=(u64)ppInvulnMs &&
+        began>pf && ls>pf+20 && tn-ls<500;
+}   /* 0.22.130 back to 0.22.116e (owner: "ALWAYS KEEP PERFECT PARRY RULES SEPERATE FROM PARRY RULES"): 0.22.121 had put the parry's 250 ms new-swing rule on the perfect-parry counter */   /* 0.19.38: +120 -> +20 ms (v56: riposte swings 32 ms after the perfect contact - with their RIPOSTE step - had their cut dropped) */
 static std::atomic<u8 *> raAtt{nullptr}, ppCtrOn{nullptr}; static std::atomic<u64> raFrom{0}, raDue{0}, ppCtrAt{0}; static u64 nRipAssist = 0, nRipAssistFar = 0; static int ripMinMs = 250; static float ripMaxDistCm = 300.0f; static float ripAssistCm = 0.0f;   /* 0.19.52 off: (owner, v61) 7 of the 12 hits that did damage were this strike without the blade - the "accidental strikes" */   /* 0.19.48 the riposte's hit */
 static std::atomic<u8 *> ripAtt{nullptr}; static std::atomic<u64> ripAt{0}, swingLastSL{0}; static int ripOn = 1, ripWindowMs = 1500; static float ripStrikeCm = 80.0f, ripMaxCm = 220.0f, ripDeg = 45.0f; static u64 nRipostes = 0;
 static int parFaceFarMelee = 1; static float parFaceFarMeleeCm = 600.0f; static std::atomic<u64> nParFaceFar{0};   /* 0.22.234 parry_face_turn_far_melee (owner 15 Nov 08:14: "Long reach parry should be turned on") */
@@ -11321,6 +11522,13 @@ static void stepToward(int i, float yawDeg, float cm, float endCm, u32 ms = 0) {
     if (ms) stepStartMs(yawDeg, cm, ms); else stepStart(yawDeg, cm); if (!stepUntil || i < 0 || i >= NR || !reg[i]) return;
     stepTgt = reg[i]; stepTgtGen = regGen[i]; stepTgtI = i; stepEndCm = fmaxf(30.0f, endCm); }
 static int regIdx(const u8 *e) { if (!e) return -1; for (int i = 0; i < NR; i++) if (reg[i] == e) return i; return -1; }
+static enemy_log::Entry enemyLog[NR];
+static const char *enemyLabel(const u8 *en) {
+    static thread_local char text[168];
+    if (en) for(int i=0;i<NR;i++)
+        if(enemyLog[i].actor.load(std::memory_order_relaxed)==(uintptr_t)en && reg[i]==en && enemyLog[i].format((uintptr_t)en,(unsigned)i,text,sizeof text))return text;
+    return "unregistered";
+}
 static bool hostile(int i);
 static int nearestTo(const float *w, float maxCm) {   // the living hostile enemy nearest a world point, within maxCm (flat distance)
     const float s = g_cfg.unitsPerM * 0.01f; int best = -1; float bd = maxCm;
@@ -11348,6 +11556,9 @@ static void regNote(u8 *c, bool hostile, u64 now) {
     const int i = fr >= 0 ? fr : dead >= 0 ? dead : old; if (i < 0) return;
     if (fr < 0 && dead < 0) { const u64 n = ++nRegEvictLive; if (n <= 5 || n % 100 == 0) logf("STRIKE: more living characters than the mod keeps (%d) - the one not seen for longest is forgotten (%llu so far)", NR, (unsigned long long)n); }
     pSetH(&reg[i], c); regSeen[i] = now; regHostile[i] = hostile ? 1 : 0; regGen[i]++;   // the game's own weak handle: it nulls reg[i] when c goes
+    const u8* df=readable(c+0x28,8)?*(u8**)(c+0x28):nullptr;
+    const u64 definition=df && !((uintptr_t)df&7) && readable(df+0x18,8)?*(const u64*)(df+0x18):0;
+    enemyLog[i].reset((uintptr_t)c,regGen[i],k,definition);
 }
 // 0.18.48 (owner session 5: most strikes refused - an enemy counted only after a hit with Jin): the game's own attitude query decides
 // who is an enemy. 0x9552F0(table 0x17F7560, a, b) = a's attitude toward b (the faction index at character+0x600; 2 = hostile) - it is
@@ -12055,15 +12266,30 @@ struct NativeTurn {
 };
 static NativeTurn nativeTurns[32]; static unsigned nextNativeTurn=0;
 static std::atomic<bool> nativeTurnPending{false};
-static void nativeDefenseEvidence(u8 *actor,int taken,u64 now) {
+static void nativeDefenseEvidence(u8 *actor,int taken,u64 now,const char *source=nullptr) {
     if(vrin::manualThird() || !actor || taken<9 || taken>11)return;
     u8 *ai=readable(actor+0x9c8,8) ? *(u8 **)(actor+0x9c8) : nullptr;
     u8 *comp=ai && readable(ai+0x570,8) ? *(u8 **)(ai+0x570) : nullptr;
     const u32 instance=comp && readable(comp+0x650,4) ? *(u32 *)(comp+0x650) : 0;
+    // Log a matched result once per outcome and attack, outside the lock.
+    // Neither the candidate list nor recoil alone proves a native result.
+    struct Receipt {
+        u8 *actor; const char *source; u64 at; int outcome; u32 instance;
+        u64 attack=0,first=0;
+        ~Receipt() {
+            if (!source || !first) return;
+            logf("DEFENSE RECEIPT: enemy %p attack %016llx instance %u first query %llu committed %llu outcome %d via %s | %s",
+                 (void*)actor,(unsigned long long)attack,instance,(unsigned long long)first,
+                 (unsigned long long)at,outcome,source,enemyLabel(actor));
+        }
+    } receipt{actor,source,now,taken,instance};
     AttackBookGuard lock;
     u64 first=0;
     for(auto &r:observedAttacks.rows) if(r.actor==actor && r.activeAt(now)) {
         first=r.first;
+        if (!(taken==9?r.nativeBlock:taken==10?r.nativeParry:r.nativePerfect)) {
+            receipt.first=first;receipt.attack=r.attack;
+        }
         if(taken==9) { if(!r.nativeBlock)r.nativeBlock=now; }
         else if(taken==11 && !r.nativePerfect)r.nativePerfect=now;
         else if(taken==10 && !r.nativeParry)r.nativeParry=now;
@@ -12143,6 +12369,25 @@ static void ctNote(u8 *att, u64 t, u64 atk = 0, int got = 9, u64 occurrence = 0,
     ctTab[k].physicalClock=physicalClock;ctTab[k].physical=physicalClock?physical:training_defense::Clock{}; }
 static u64 ctFor(u8 *att) { if (!att) return 0; for (int i = 0; i < 8; i++) if (ctTab[i].att == att) return ctTab[i].at; return 0; }
 static const CtRec *ctRec(u8 *att) { if (!att) return nullptr; for (int i = 0; i < 8; i++) if (ctTab[i].att == att) return &ctTab[i]; return nullptr; }
+// Dec 7: a query predicted perfect 141 ms before the game took it. A
+// continuation hit at impact+47 ms was rewarded as a counter while the step
+// correctly treated it as follow-through. Test the actual touch, not delivery.
+static bool perfectFollowThrough(u8 *en,u64 touched) {
+    if (!en || en!=ppAtt.load() || fp::rigKind.load()!=655 || g_playFlat ||
+        vrin::manualThird() || g_ghOn.load() || g_mythStandoff.load() || g_mythNoHits.load()) return false;
+    const CtRec *d=ctRec(en);
+    if (!d || d->outcome!=11 || d->physicalClock || d->first!=ppFirst.load() ||
+        !combat_policy::recent(touched,d->first,(u64)ppOpenMs)) return false;
+    AttackBookGuard lock;
+    for (const auto &a:observedAttacks.rows) if (a.actor==en) {
+        const u64 edge=g_mode16At.load();
+        const bool owned=edge && edge<=touched && observedAttacks.unique(edge)==&a;
+        return combat_contact::perfectFollowThrough(a,en,d->atk,d->queryBegan,touched,
+            g_lastSwingBeganTick.load(),g_lastSwingAt.load(),(u64)ppInvulnMs,
+            (u64)ripMinMs,combat_policy::perfectStrokeFreeMs,d->first,d->at,owned?edge:0);
+    }
+    return false;
+}
 // Damage alone requires a matching native perfect receipt. The existing counter
 // branch still owns contact, guard, rumble, and its configured eligibility window.
 static float perfectDamageMultiplier(u8 *en, u64 now) {
@@ -12259,7 +12504,10 @@ static bool enemyBlade(u8 *en, melee::V3 &a, melee::V3 &b, bool knownOnly=false)
         const float *L = W + (size_t)(hl + 1) * 16 + 12; float u[3] = {H[0] - L[0], H[1] - L[1], H[2] - L[2]}; const float lu = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
         if (lu > 25.0f && lu < 120.0f) { const float rH = (H[0] - ep[0]) * (H[0] - ep[0]) + (H[1] - ep[1]) * (H[1] - ep[1]), rL = (L[0] - ep[0]) * (L[0] - ep[0]) + (L[1] - ep[1]) * (L[1] - ep[1]);
             const float *Rr = rH >= rL ? L : H, *F = rH >= rL ? H : L; for (auto &x : u) x /= lu; const float sg = rH >= rL ? 1.0f : -1.0f;   // from the rear hand out past the front hand
-            a = melee::v3(Rr[0], Rr[1], Rr[2]); b = melee::v3(F[0] + sg * u[0] * enemyBladeCm, F[1] + sg * u[1] * enemyBladeCm, F[2] + sg * u[2] * enemyBladeCm); ebWhy[0]++; ebSpear++; return observed(); } }
+            a = melee::v3(Rr[0], Rr[1], Rr[2]); b = melee::v3(F[0] + sg * u[0] * enemyBladeCm, F[1] + sg * u[1] * enemyBladeCm, F[2] + sg * u[2] * enemyBladeCm); ebWhy[0]++; ebSpear++;
+            const int slot=regIdx(en);
+            if(slot>=0)enemyLog[slot].note((uintptr_t)en,cnt,lu);
+            return observed(); } }
     float d[3] = {H[0] - E[0], H[1] - E[1], H[2] - E[2]}; const float l = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); if (!(l > 5.0f && l < 60.0f)) { ebWhy[4]++; return false; } for (auto &x : d) x /= l;
     melee::V3 st = melee::v3(H[0], H[1], H[2]);
     if (wj < cnt) { const float *G = W + (size_t)(wj + 1) * 16 + 12; const float gx = G[0] - H[0], gy = G[1] - H[1], gz = G[2] - H[2]; if (gx * gx + gy * gy + gz * gz < 25.0f * 25.0f) {
@@ -12271,7 +12519,10 @@ static bool enemyBlade(u8 *en, melee::V3 &a, melee::V3 &b, bool knownOnly=false)
             if (px * px + py * py < mx * mx + my * my) for (auto &x : ax) x = -x;
             { static int told = 0; if (told++ < 6) logf("STRIKE: enemy %p's weapon from its joint %d - the blade %.0f deg off the forearm's line", (void *)en, wj, acosf(fmaxf(-1.0f, fminf(1.0f, ax[0] * d[0] + ax[1] * d[1] + ax[2] * d[2]))) * 57.2957795f); }
             for (int c = 0; c < 3; c++) d[c] = ax[c]; } } }
-    a = st; b = melee::v3(st.x + d[0] * enemyBladeCm, st.y + d[1] * enemyBladeCm, st.z + d[2] * enemyBladeCm); ebWhy[0]++; return observed(); }
+    a = st; b = melee::v3(st.x + d[0] * enemyBladeCm, st.y + d[1] * enemyBladeCm, st.z + d[2] * enemyBladeCm); ebWhy[0]++;
+    const int slot=regIdx(en);
+    if(slot>=0)enemyLog[slot].note((uintptr_t)en,cnt,0.f);
+    return observed(); }
 // Optional rim feedback. The game supplies block and parry audio.
 namespace sfx {
 static float vol=0.0f;
@@ -12321,7 +12572,7 @@ static bool parryTry(u8 *rec) {   // game thread, inside HitProc, an enemy's blo
     u8 *hero = fp::heroPtr(); if (!hero || !readable(rec, 0x120)) return false;
     u8 *tg = *(u8 **)(rec + 0x48), *at = *(u8 **)(rec + 0x58); if (tg != hero || !at || at == hero || ((u64)at & 7) || !readable(at, 8)) return false;
     lastBlowAt = GetTickCount64(); gtr::blowLanded(at, lastBlowAt);   /* 29 Nov 22:40 (owner: "End combo protection when the blow lands or is blocked") */
-    { const int oc = *(const int *)(rec + 0x40); if (oc>=9 && oc<=11 && (*(const u32 *)(rec+0x30)&0x4000)) { nativeDefenseEvidence(at,oc,lastBlowAt); }
+    { const int oc = *(const int *)(rec + 0x40); if (oc>=9 && oc<=11 && (*(const u32 *)(rec+0x30)&0x4000)) { nativeDefenseEvidence(at,oc,lastBlowAt,"hit record"); }
       if (oc == 9 || oc == 10 || oc == 11) { defAtt = at; defAt = lastBlowAt; fp::heightDefended(oc); if (oc != 9) gtr::comboEndByParry(at); } else { hitAtt = at; hitAt = lastBlowAt; } }   // 0.18.98 the blow itself was blocked / parried (the outcome engine's code in the record)
     if (at == swAtt && GetTickCount64() < swUntil) { nSwallowed++; return true; }   // 0.18.64 the same swing again: already defended
     if (ppend.on) return false;
@@ -14408,10 +14659,10 @@ static void hContact(u8 *comp, u64 atk, u8 *h, u64 x, u8 *res) {
     char pb[64], ib[32]; int o = 0; pb[0] = ib[0] = 0; for (int k = 0; k < c.npre && o < 56; k++) o += snprintf(pb + o, sizeof pb - (size_t)o, "%s%d", k ? "," : "", c.pre[k]);
     o = 0; for (int k = 0; k < c.ninj && o < 24; k++) o += snprintf(ib + o, sizeof ib - (size_t)o, "%s%d", k ? "," : "", c.inj[k]);
     const int kd = kindOf(c.att); const u64 t = GetTickCount64();
-    logf("GTR CONTACT: enemy %p attack %016llx on Jin (%s)%s: the game's candidates [%s]%s%s -> outcome %d (%s) | block key %s | Jin's sword %s | contacts %u, ours %u: block %u / parry %u / not taken %u, nothing to offer %u",
+    logf("GTR CONTACT: enemy %p attack %016llx on Jin (%s)%s: the game's candidates [%s]%s%s -> outcome %d (%s) | block key %s | Jin's sword %s | contacts %u, ours %u: block %u / parry %u / not taken %u, nothing to offer %u | query only | %s",
          (void *)c.att, (unsigned long long)c.atk, kindStr(kd), glint::mark(c.att, t), pb, c.want ? (c.ninj ? " + OURS first [" : " (we wanted a ") : "", c.want ? (c.ninj ? ib : c.want == 1 ? "block - none it supports" : "parry - none it supports") : "",
          got, got == 9 ? "BLOCKED" : got == 10 ? "PARRIED" : got == 11 ? "PERFECT PARRY" : got == 0 || got == 3 || got == 4 || got == 1 || got == 2 ? "a hit" : got == 7 || got == 8 ? "no victim" : "?",
-         hscan::qWas ? "HELD" : "up", g_flatParkCm.load() < 0.0f ? "?" : g_flatParkCm.load() > 6.0f ? "DRAWN" : "SHEATHED", nCt.load(), nInj.load(), nInjBlock.load(), nInjParry.load(), nInjMiss.load(), nNoCode.load()); }
+         hscan::qWas ? "HELD" : "up", g_flatParkCm.load() < 0.0f ? "?" : g_flatParkCm.load() > 6.0f ? "DRAWN" : "SHEATHED", nCt.load(), nInj.load(), nInjBlock.load(), nInjParry.load(), nInjMiss.load(), nNoCode.load(),enemyLabel(c.att)); }
 // the game's own parry route, for comparison (flat): Jin's guard animation events -> the attackers' interactions
 // 0.19.85 ENEMY DEFENCE (owner: "make the enemy receive a 'block' ... so it plays the sound, animation" and "enemies have a chance of sidestepping
 // player's attacks like they do in the real game"; flat f62: 12 of Jin's blows, all hits - the blows the enemies blocked never reached the hit
@@ -14443,7 +14694,7 @@ static void markIncomingGuard(u8 *desc,u8 *result) {
     if(taken<9 || taken>11 || taken!=*(int *)(result+0x28))return;
     auto *hero=fp::heroPtr(), *actor=*(u8 **)(desc+0x28);
     if(hero && actor && actor!=hero && *(u8 **)(desc+0x18)==hero){
-        const u64 now=GetTickCount64();nativeDefenseEvidence(actor,taken,now);
+        const u64 now=GetTickCount64();nativeDefenseEvidence(actor,taken,now,"guard result");
     }
 }
 static void hParried(u8 *ai, int idx) {
@@ -14465,7 +14716,7 @@ static void hParried(u8 *ai, int idx) {
     if(registered && took!=outcome)
         logf("PARRY REACTION: native %s on incoming enemy %p entered its parried state; prior hit-result code %d",
              idx==5?"perfect parry":"plain parry",(void*)actor,took);
-    nativeDefenseEvidence(actor,outcome,GetTickCount64()); }
+    nativeDefenseEvidence(actor,outcome,GetTickCount64(),"attacker reaction"); }
 namespace r6 { static void capture(u8 *cb, int st, u8 *params); static void afterDefSet(u8 *cb, int st, u8 *params); }
 static void hDefSet(u8 *cb, int st, u8 *params) {
     r6::capture(cb, st, params);   // 0.19.90
@@ -15412,7 +15663,7 @@ static bool padScript(u8 *st) {   // the input thread (XInputGetState for user 0
 static std::atomic<u64> nGbAnim{0}, nGbAnimRefused{0}, nGbClang{0};
 static u32 clangNow() { if (!clangEv) return 0; u64 o = aud::objOfJoint(clangJ); if (o) clangObj = o; else o = clangObj; const u32 r = o ? ksnd::postRaw(clangEv, o) : 0; if (r) nGbClang++; return r; }
 static bool blockAnim(u8 *en) {   // game thread only: the enemy plays its own block reaction (false = nothing done)
-    pbWhy[0] = 0; if (!fnOk || !en) { snprintf(pbWhy, sizeof pbWhy, "the replay's game functions were not found"); return false; } u8 *orr = ownReaction(en, 9); const u64 oh = orr ? hashOf(dbOf(en), orr) : 0; if (!oh) { snprintf(pbWhy, sizeof pbWhy, "this enemy has no Blocked reaction of its own"); return false; }
+    pbWhy[0] = 0; if (!fnOk || !en) { snprintf(pbWhy, sizeof pbWhy, "the replay's game functions were not found"); return false; } u8 *orr = ownReaction(en, 9); const u64 oh = orr ? hashOf(dbOf(en), orr) : 0; if(oh){const int slot=regIdx(en); if(slot>=0)enemyLog[slot].noteReaction((uintptr_t)en,oh);} if (!oh) { snprintf(pbWhy, sizeof pbWhy, "this enemy has no Blocked reaction of its own"); return false; }
     SeqCap *c = seqFor(oh, false);
     // 0.22.44 (owner: "the dual swordsmen just t posed"): a block reaction BUILT for an enemy type no real block was ever recorded on (0.19.94) is not played
     // any more - the clang alone (enemy_guard_anim_built 0, default); only reactions learned from the game's own blocks (gotvr_block_reactions.txt) are
@@ -15451,7 +15702,7 @@ static void tick() {   // game thread
     if (!g_playFlat && fnOk && g_blockLearnVr) { static u64 scanAt = 0; static u32 seenGen[NR]; static u64 noted[64]; static int nNoted = 0; const u64 tn = GetTickCount64();
         if (tn - scanAt >= 2000) { scanAt = tn; int budget = 6;
             for (int i = 0; i < NR && budget > 0; i++) { u8 *en = reg[i]; if (!en || seenGen[i] == regGen[i] + 1u) continue; if (!alive(en) || fp::classId(en) != 14) continue; seenGen[i] = regGen[i] + 1u; budget--;
-                u8 *orr = ownReaction(en, 9); const u64 oh = orr ? hashOf(dbOf(en), orr) : 0; if (!oh) continue; SeqCap *c = seqFor(oh, false);
+                u8 *orr = ownReaction(en, 9); const u64 oh = orr ? hashOf(dbOf(en), orr) : 0; if(oh){const int slot=regIdx(en); if(slot>=0)enemyLog[slot].noteReaction((uintptr_t)en,oh);} if (!oh) continue; SeqCap *c = seqFor(oh, false);
                 if (c && c->ok && !c->synth) { builderCheck(orr, oh, c->seq, "recorded earlier"); continue; }
                 bool seen = false; for (int k = 0; k < nNoted; k++) if (noted[k] == oh) seen = true; if (seen || nNoted >= 64) continue; noted[nNoted++] = oh; nUnrecorded++;
                 alignas(16) static u8 sq4[0x478]; int S4 = -1; const bool built = synthSeq(orr, sq4, &S4); const int n4 = built ? *(const int *)(sq4 + 0x420) : 0;
@@ -15487,7 +15738,7 @@ static void tick() {   // game thread
       p8 = d8; }
     const bool dn = (GetAsyncKeyState(VK_NUMPAD7) & 0x8000) && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_MENU) & 0x8000);
     if (dn && !pk) { const int i = nearest(400.0f); u8 *en = i >= 0 ? reg[i] : nullptr; u8 *arch = en && readable(en + 0x28, 8) ? *(u8 **)(en + 0x28) : nullptr; u64 h = 0; int cls = -1;
-        bool fromOwn = false; if (en) { u8 *orr = ownReaction(en, 9); const u64 oh = orr ? hashOf(dbOf(en), orr) : 0; if (oh && seqFor(oh, false) && seqFor(oh, false)->ok) { h = oh; cls = 0x404; fromOwn = true; }
+        bool fromOwn = false; if (en) { u8 *orr = ownReaction(en, 9); const u64 oh = orr ? hashOf(dbOf(en), orr) : 0; if(oh){const int slot=regIdx(en); if(slot>=0)enemyLog[slot].noteReaction((uintptr_t)en,oh);} if (oh && seqFor(oh, false) && seqFor(oh, false)->ok) { h = oh; cls = 0x404; fromOwn = true; }
             else if (oh) { alignas(16) static u8 sq2[0x478]; int S = -1; if (synthSeq(orr, sq2, &S)) { SeqCap *c2 = seqFor(oh, true); memcpy(c2->seq, sq2, 0x478); c2->ok = true; c2->synth = true; h = oh; cls = 0x404; fromOwn = true;
                     logf("R6 REPLAY: this enemy's own block reaction 0x%016llx has no saved timing - BUILT one (impact state %d, %d segment(s)) - not saved until a real block confirms it", (unsigned long long)oh, S, *(int *)(sq2 + 0x420)); }
                 else logf("R6 REPLAY: this enemy's own block reaction is 0x%016llx - no timing for it and none could be built", (unsigned long long)oh); } }
@@ -16155,8 +16406,8 @@ static bool strikeImpl(int i, float mult, bool kill, int kind, const char *src, 
                     if (g_ctOn && nd <= 60) { g_hitDiagAt = tn; logf("HITFX #%llu: your blow on %p (class %d) - the enemy's AI state +0x3E84 = %d | Jin's sounds silenced now: %s (%lld ms left), Jin's sword sounds held off (put-away window): %s | health %.1f -> %.1f",
                         (unsigned long long)nd, (void *)en, clsOf(en), readable(en + 0x3E84, 4) ? *(int *)(en + 0x3E84) : -1, tn < g_muteJinUntil.load() ? "YES" : "no", (long long)(g_muteJinUntil.load() > tn ? g_muteJinUntil.load() - tn : 0),
                         tn < g_autoSheatheWin.load() ? "YES" : "no", h0, h1); } }
-                logf("STRIKE %s (game hit path, %s record 0x%llx%s, x%.2f) -> %p (class %d): health %.1f -> %.1f%s [blade pass %llu, actor generation %u]", src, kRecName[rk], (unsigned long long)*(u64 *)(rec + 0x80), (R.fl & 0x10000000u) ? " with the hit reaction" : " NO hit-reaction bit",
-                     kill ? 0.0f : rm, (void *)en, clsOf(en), h0, h1, h1 == h0 ? " (no damage - guarded, parried or refused by the game)" : "", (unsigned long long)deliveringStroke,regGen[i]);
+                logf("STRIKE %s (game hit path, %s record 0x%llx%s, x%.2f) -> %p (class %d): health %.1f -> %.1f%s [blade pass %llu, actor generation %u] | %s", src, kRecName[rk], (unsigned long long)*(u64 *)(rec + 0x80), (R.fl & 0x10000000u) ? " with the hit reaction" : " NO hit-reaction bit",
+                     kill ? 0.0f : rm, (void *)en, clsOf(en), h0, h1, h1 == h0 ? " (no damage - guarded, parried or refused by the game)" : "", (unsigned long long)deliveringStroke,regGen[i],enemyLabel(en));
                 return true; } }
         if (!poolOk) logf("STRIKE: the game's hit-message pool is empty - this blow takes the message path");
         else if (!R.ok) { static u64 lastN = 0; if (GetTickCount64() - lastN > 5000) { lastN = GetTickCount64(); logf("STRIKE: no hit record yet (no saved one either) - this blow takes the message path (damage only, no reaction); land one ordinary blow with the game's attack once"); } }
@@ -16207,7 +16458,7 @@ msgPath:
     const float h1 = rdF(en + 0x1974); const int rc = --*(int *)(m + 8); if (rc == 0) (*(void (**)(u8 *, u64))(*(u8 **)m + 0x10))(m, 1);   // the game's deleting destructor: back to its pool
     nStrikes++; if (lethal) nKills++;
     if ((h1 < h0 - 0.01f || lethal) && src && !strncmp(src, "katana", 6)) { vrin::pulseHeld(1, 1.0f, 280u); vrin::pulseHeld(0, 1.0f, 240u); g_ourHitAt = GetTickCount64(); ksnd::hitPlay(ctc); }   // 0.22.135 (owner: "randomly when I would kill an enemy, there would be no rumble or hit sound"): the message path (a record not usable) too
-    logf("STRIKE %s (%s) -> %p (class %d, %s): health %.1f -> %.1f (x%.2f%s), flags 0x%08x, id %u%s [blade pass %llu, actor generation %u]", src, kTplName[kind], (void *)en, clsOf(en), regHostile[i] ? "hostile (in a hit with Jin)" : "hostile (attitude)", h0, h1, mult, lethal ? ", killing blow" : "", fl, hid, viaGame ? " [game delivery]" : (rc ? " (the game kept the message)" : ""), (unsigned long long)deliveringStroke,regGen[i]);
+    logf("STRIKE %s (%s) -> %p (class %d, %s): health %.1f -> %.1f (x%.2f%s), flags 0x%08x, id %u%s [blade pass %llu, actor generation %u] | %s", src, kTplName[kind], (void *)en, clsOf(en), regHostile[i] ? "hostile (in a hit with Jin)" : "hostile (attitude)", h0, h1, mult, lethal ? ", killing blow" : "", fl, hid, viaGame ? " [game delivery]" : (rc ? " (the game kept the message)" : ""), (unsigned long long)deliveringStroke,regGen[i],enemyLabel(en));
     return true;
 }
 static int nearest(float maxCm) { u8 *hero = fp::heroPtr(); float hp3[3]; if (!hero || !rdF3(hero, hp3)) return -1; int best = -1; float bd = maxCm * maxCm;
@@ -16348,30 +16599,8 @@ static bool shieldCapsule(int i, const float *root, const melee::Target &body, m
     return true; }
 static void shieldNote(int id, int j) { if (j < 0 || j >= NR || id != shieldId(j)) return; const u64 n = ++nShieldTouch; if (n <= 60 || n % 20 == 0) logf("STRIKE: your blade met guarding enemy %p's shield arm (its shield shape, not its body) - judged as a touch on it (%llu so far)", (void *)reg[j], (unsigned long long)n); }
 static void unhitTake(melee::Core &core, u64 now) { static u32 unhitR = 0; const u32 w = g_unhitW.load(); if (w - unhitR > 8) unhitR = w - 8; while (unhitR != w) { const unsigned slot=unhitR++ & 7; const int id=g_unhitId[slot].load(); const u64 stroke=g_unhitStroke[slot].load(); if (stroke) core.rejectStroke(id,stroke,now); else core.unhit(id,now,150); } }   // the blade test's thread
-static bool bodyLow(u8 *en, const float *root, float *hipOut, float *headOut, float *centre = nullptr) {   // 0.19.18 the enemy's body as a capsule when it is low (crawling, kneeling, down)
-    if (centre) centre[0] = centre[1] = centre[2] = 0.0f;
-    // 0.19.40 (owner: "I couldn't kill crawling enemies"): 0.19.18 read the enemy's skeleton with JIN's joint numbers (his head 123 / hips) - another
-    // rig, other numbers, so the "head" was some other joint and a crawler kept the upright capsule its body lies outside of. Now from the enemy's
-    // own skeleton, no joint numbers: its highest joint is under 110 cm above its root = low; the capsule runs between its two joints farthest apart
-    // (head end / feet end) within 2.2 m of the root
-    u8 *n = fp::modelOf(en); if (!n) return false;
-    if (!n || !readable(n + 0x278, 0x10)) return false; const float *W = *(float *const *)(n + 0x278); const int cnt = *(const int *)(n + 0x280) - 1;
-    if (!W || cnt < 20 || cnt > fp::JOINT_CAP || !readable(W, (size_t)(cnt + 1) * 64)) return false;
-    const float s = g_cfg.unitsPerM * 0.01f; float top = -1e30f; int far1 = -1; float fd = -1.0f;
-    for (int j = 0; j < cnt; j++) { const float *P = W + (size_t)(j + 1) * 16 + 12; const float dx = P[0] - root[0], dy = P[1] - root[1], dz = P[2] - root[2];
-        if (!std::isfinite(dx + dy + dz) || dx * dx + dy * dy > 220.0f * 220.0f * s * s || dz < -60.0f * s || dz > 260.0f * s) continue;
-        if (centre && dz >= 20.0f * s && dz <= 180.0f * s && dx * dx + dy * dy <= 120.0f * 120.0f * s * s) { centre[0] += dx; centre[1] += dy; centre[2] += 1.0f; }
-        if (dz > top) top = dz; const float h = dx * dx + dy * dy; if (h > fd) { fd = h; far1 = j; } }
-    if (centre && centre[2] >= 12.0f) { centre[0] /= centre[2]; centre[1] /= centre[2]; } else if (centre) centre[2] = 0.0f;
-    if (far1 < 0 || !(top < 110.0f * s)) return false;
-    const float *F1 = W + (size_t)(far1 + 1) * 16 + 12; int far2 = -1; float fd2 = -1.0f;
-    for (int j = 0; j < cnt; j++) { const float *P = W + (size_t)(j + 1) * 16 + 12; const float dx = P[0] - root[0], dy = P[1] - root[1], dz = P[2] - root[2];
-        if (!std::isfinite(dx + dy + dz) || dx * dx + dy * dy > 220.0f * 220.0f * s * s || dz < -60.0f * s || dz > 260.0f * s) continue;
-        const float ex = P[0] - F1[0], ey = P[1] - F1[1], ez = P[2] - F1[2], d = ex * ex + ey * ey + ez * ez; if (d > fd2) { fd2 = d; far2 = j; } }
-    if (far2 < 0) return false; const float *F2 = W + (size_t)(far2 + 1) * 16 + 12;
-    for (int c = 0; c < 3; c++) { hipOut[c] = F2[c]; headOut[c] = F1[c]; }
-    { static u64 nLog = 0; if (nLog++ % 200 == 0) logf("katana: low enemy %p - its body as a capsule %.0f cm long, highest joint %.0f cm above its root (%d joints)", (void *)en, sqrtf(fd2) / s, top / s, cnt); }
-    return true; }
+#include "low_target.inc"
+#include "wounded_contact.inc"
 static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int strikeKind, float *hitPos, float *hitSpeed, int *guardOwner=nullptr, float guardLeadMs=0) {
     const bool heavy=strikeKind!=0;
     {   // 0.18.65 (owner, session 20: "make sure the hitbox extends the entire blade and below the hilt as well, with good margin for
@@ -16429,11 +16658,15 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
     if (lastTipMs && now > lastTipMs && now - lastTipMs < 100) { const float s = 1000.0f / (float)(now - lastTipMs); for (int c = 0; c < 3; c++) tipVel[c] = (tipW[c] - lastTipV[c]) * s; tipVelOk = true; }
     lastTipMs = now; memcpy(lastTipV, tipW, 12);
     melee::Target tg[16]; int idx[16]; int nt = 0;
+    const auto woundedPass=wounded_contact::begin(woodenLesson || targetingLesson!=0);
     for (int i = 0; i < NR && nt < 16; i++) {
-        // A moving body at zero health can be a settling corpse. The physical
-        // blade only considers living targets and never presses the attack button here.
+        // Wounded characters have zero health but are not corpses. Keep them
+        // out of living target selection, guard planning, parries and lunges.
         if(woodenDefenseOnly && (!reg[i] || !gtr::phase(reg[i])))continue;
-        if (!alive(reg[i]) || !hostile(i)) continue;
+        if (!alive(reg[i]) || !hostile(i)) {
+            if(woundedPass.stroke && reg[i])wounded_contact::sample(woundedPass,i,now,hp3,gd,tip,twoHands);
+            continue;
+        }
         float p[3]; if (!rdF3(reg[i], p)) continue;
         const float candidateCm = prologue_target_reach::candidateRange(targetingLesson, (float)reachCm);   // 22 Nov: in the frozen lesson the enemies the long blade can reach are candidates too
         const float dx = p[0] - hp3[0], dy = p[1] - hp3[1]; if (dx * dx + dy * dy > candidateCm * candidateCm) continue;
@@ -16534,7 +16767,15 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
     if (core.peakSpeed > secPeak) secPeak = core.peakSpeed; core.peakSpeed = 0;
     int res = core.tooSlow + core.tooShort != slow0 ? 2 : 0;
     for (int k = 0; k < nh; k++) { int j = -1; for (int t = 0; t < nt; t++) if (tg[t].id == h[k].target) j = idx[t]; if (j < 0 || qn >= 8) continue; shieldNote(h[k].target, j);
+        bool checkBrush=false;
         noteBladeContact(h[k].stroke,now,j);
+        if (!targetingLesson && perfectFollowThrough(reg[j],GetTickCount64())) {
+            core.rejectStroke(h[k].target,h[k].stroke,now);
+            ++nDeflectDrops;
+            logf("STRIKE: rejected follow-through after defense candidate 11 on %p, pass %llu; no counter or ordinary hit | %s",
+                 (void*)reg[j],(unsigned long long)h[k].stroke,enemyLabel(reg[j]));
+            continue;
+        }
         {   // 0.18.71 (owner, session 25: "if I swung my blade in to interrupt the enemy attack, it counted as a hit - if the enemy is attacking and I
             // swing my sword to block their blade, it shouldn't deal damage to them"): when the blade meets the enemy's WEAPON (its sword from its
             // skeleton: the right hand along the forearm, parry_enemy_blade_cm) before its body, that is a clash - no blow; and that enemy's next
@@ -16549,6 +16790,10 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
                a bow shot or a bomb throw never does, at any distance (0.19.52 used the distance at the wind-up's start - owner: "what if a bowman is
                shooting me from close by") */
             const bool meleeWu = gtr::isMeleeDef(wdef);
+            checkBrush = !heavy && !targetingLesson && fp::rigKind.load()==655 && !g_playFlat &&
+                !vrin::manualThird() && !g_mythStandoff.load() && !g_mythNoHits.load() &&
+                h[k].target==melee::bodyOwnerId(j,regGen[j]) && meleeWu && (aph==1 || aph==2) &&
+                clsOf(reg[j])==14 && !activityBody();
             // 0.18.91 (owner: "some of my attacks still did nothing, especially noticeable when an enemy was throwing a firecracker at me"; log: 15
             // touches on enemies late in a wind-up / striking taken as deflects): with parry_engine = outcome the game itself decides your block /
             // parry at ITS contact, so a cut on an enemy's body in the middle of its attack (a throw too) is a cut - parry_touch_deflect = 1 for the old way
@@ -16595,7 +16840,16 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
             // 0.22.151 (owner: "SO many of my hits got dropped"; u0.22.150: 8 blows dropped as clashes, the weapon estimated 49-100 cm from the blade): in hybrid /
             // enhanced_physical a touch on the body is a clash only when the blade is ON the weapon at that touch (parry_offense_clash_cm, 10) - a pass near the weapon
             // earlier in the stroke no longer stops it (the weapon estimate is not that precise)
-            const bool clashNow = (pcMode == 1 || pcMode == 3) ? (wOk && wD < pcOffClashCm) : ((wOk && wD < clashCm) || sameStrokeClash);
+            const bool clashAtTouch = (pcMode == 1 || pcMode == 3) ? (wOk && wD < pcOffClashCm) : ((wOk && wD < clashCm) || sameStrokeClash);
+            // 7 Dec (owner: "one of my genuine perfect parries against the boss enemy wouldn't go through in my first swing"; his 14:46 run: the game
+            // confirmed the perfect parry at 371665500, his counter met the enemy 640 ms later with the blade 9 cm from the staggering enemy's weapon -
+            // "the blade met enemy's WEAPON - a clash, no blow" - and only the next swing, 1.27 s after the parry, was the x2.5 counter). A stroke that
+            // IS the perfect-parry counter (ppCutOk: begun after the parry, 0.2 - 2 s after it) on an enemy whose perfect parry the GAME confirmed
+            // (perfectDamageMultiplier: the native receipt) is not a weapon clash. Everything after this stays: the hand-speed, share, stumble and
+            // follow-through rules, and the counter's own rule at delivery. A "perfect" the mod only offered opens nothing here. Adult Jin only.
+            const bool counterOpen = clashAtTouch && !heavy && fp::rigKind.load() == 655 && ppCutOk(reg[j]) && perfectDamageMultiplier(reg[j], GetTickCount64()) > 1.0f;
+            if (counterOpen) { static u64 nCounterOpen = 0; if (nCounterOpen++ < 40) logf("STRIKE: the blade is %.0f cm from enemy %p's weapon at the touch, but this stroke is your counter after a perfect parry the game confirmed - not a weapon clash, the cut goes on (%llu so far)", wD, (void *)reg[j], (unsigned long long)nCounterOpen); }
+            const bool clashNow = clashAtTouch && !counterOpen;
             if ((clashNow&&(fp::rigKind.load()!=634||aph)) || inAtk) {
                 if (reg[j] != clashAtt || GetTickCount64() - clashAt >= 300) { float cn = 0, cp = 0, cv = 0; xtMotion(qpcMs(), 80.0f, cn, cp, cv); clashAtt = reg[j]; clashAt = GetTickCount64(); clashSpd = cv; nClashes++; weaponCrossPulse(j,1,.6f,50); }
                 logf("STRIKE: the blade met enemy %p's WEAPON (%.1f m/s) - a clash, no blow; its next attack within %d ms is parried", (void *)reg[j], h[k].speed, clashMs); continue; } }
@@ -16636,6 +16890,30 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
               continue; }
         { const u64 tn = GetTickCount64(); const bool stum = ((reg[j] == defAtt && defAt && tn - defAt < (u64)stumbleMs) || (ctFor(reg[j]) && tn - ctFor(reg[j]) < (u64)stumbleMs)) && !ppCutOk(reg[j]);
           if (stum && hv9 >= 0.0f && hv9 < stumbleHandMin) { if (fp::rigKind.load()!=634) core.rejectStroke(h[k].target,h[k].stroke,now); nStumbleDrops++; logf("STRIKE: the blade met STUMBLING enemy %p (defended %llu ms ago) at %.1f m/s, %.0f cm from the guard - your hand moved %.1f m/s, under the %.1f a cut on a stumbling enemy needs", (void *)reg[j], (unsigned long long)(tn - (reg[j] == ctAtt ? ctAt : defAt)), h[k].speed, atCm, hv9, stumbleHandMin); continue; } }
+        // Only ordinary adult light contacts against this incoming attacker.
+        // Shield contacts, scripted moves and counters retain their own rules.
+        if (checkBrush && hv9>=0.f && hv9<swingLungeMinSpeed) {
+            const u64 at=GetTickCount64();
+            const CtRec *d=ctRec(reg[j]);
+            bool brush=false;
+            if (d && !ppCutOk(reg[j]) && !dodgeFlankOpen(reg[j],at)) {
+                AttackBookGuard lock;
+                for (const auto &a:observedAttacks.rows) if (a.actor==reg[j]) {
+                    brush=combat_contact::defensiveBrush(a,reg[j],d->atk,d->queryBegan,d->at,d->outcome,at,
+                        physicalPass,h[k].stroke,g_lastSwingAt.load(),hv9,swingLungeMinSpeed);
+                    break;
+                }
+            }
+            if (brush) {
+                // Do not let next frame's recognition replay the same contact
+                // through the other shape. A new stroke or another enemy is free.
+                core.rejectStroke(h[k].target,h[k].stroke,now);
+                static unsigned reported=0;
+                if (reported++<24) logf("STRIKE: defensive brush on %p, stroke %llu, tracked %.2f closing %.2f, defense %d; no light hit",
+                    (void*)reg[j],(unsigned long long)h[k].stroke,hv9,h[k].speed,d->outcome);
+                continue;
+            }
+        }
         const float u = fminf(1.0f, fmaxf(0.0f, (h[k].speed - mcfg.minSpeed) / fmaxf(0.1f, fullSpeed - mcfg.minSpeed)));
         // 0.18.72 (research: Bannerlord / B&S - the blade's sweet spot): a cut near the guard bites less than one with the outer blade
         const float bladeF = fminf(1.0f, fmaxf(0.0f, melee::len(melee::sub(h[k].at, gd)) / fmaxf(1.0f, melee::len(melee::sub(tip, gd)))));
@@ -16643,8 +16921,8 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
           R.ctc[0] = h[k].at.x; R.ctc[1] = h[k].at.y; R.ctc[2] = h[k].at.z; R.ctc[3] = tipVel[0]; R.ctc[4] = tipVel[1]; R.ctc[5] = tipVel[2]; R.hasC = tipVelOk; } secHits++;
         if (res != 1) { rdF3(reg[j], hitPos); *hitSpeed = h[k].speed; } res = 1;
         g_touchHand = hv9; g_touchHandAt = GetTickCount64();   // 0.22.148
-        logf("STRIKE: the blade met enemy %p at %.1f m/s closing (%.0f cm travel), %.0f cm from the guard, your hand %.1f m/s - %s blow queued | rig %d kind %d, stroke recognized %llu ms ago", (void *)reg[j], h[k].speed, h[k].travel, atCm, hv9, heavy ? "HEAVY" : "light",fp::rigKind.load(),strikeKind,
-            (unsigned long long)(g_lastSwingAt.load()&&GetTickCount64()>=g_lastSwingAt.load()?GetTickCount64()-g_lastSwingAt.load():0)); }
+        logf("STRIKE: the blade met enemy %p at %.1f m/s closing (%.0f cm travel), %.0f cm from the guard, your hand %.1f m/s - %s blow queued | rig %d kind %d, stroke recognized %llu ms ago | %s", (void *)reg[j], h[k].speed, h[k].travel, atCm, hv9, heavy ? "HEAVY" : "light",fp::rigKind.load(),strikeKind,
+            (unsigned long long)(g_lastSwingAt.load()&&GetTickCount64()>=g_lastSwingAt.load()?GetTickCount64()-g_lastSwingAt.load():0),enemyLabel(reg[j])); }
     // 0.19.48 (owner, v57: "I still missed an attack after a perfect parry - the lunge after perfect parry isn't working"; 4 of 19 RIPOSTE steps of
     // 115-154 cm had no blade contact at all - the swing was over before Jin arrived): the riposte swing toward the perfect-parried enemy LANDS - when
     // its blade has not met that enemy within 450 ms (350 without a step) and the step brought Jin within parry_riposte_assist_cm (170) of it, the
@@ -18029,6 +18307,11 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
     if (!trainingPhysical && g_ghOn.load() && src && !strcmp(src, "katana") && i >= 0 && i < NR && reg[i]) { u8 *en = reg[i]; const float h0 = rdF(en + 0x1974);
         u8 *gcp = g_ghComp.load(); int gc0 = gcp ? gtr::r6::ghRd(gcp, 0x90) : -1; if (gc0 < 0) gc0 = -1;   /* 0.22.65 the count before the blow */
         const bool ok = strike(i, mult, true, kind, "katana (Ghost Stance: lethal, unblockable)", ctc); if (ok && h0 > 0.0f && rdF(en + 0x1974) <= 0.0f) ghostKilled(en, gc0); return; }
+    if (!trainingPhysical && touchedAt && src && !strcmp(src,"katana") && perfectFollowThrough(reg[i],touchedAt)) {
+        ++nDeflectDrops;
+        logf("STRIKE: queued perfect parry follow-through on %p; no counter or ordinary hit",(void*)reg[i]);
+        return;
+    }
     // 0.19.16 (owner: "when I perfect parry, I can't tell if my attacks don't work or if there is just no effect"; session v42: the cuts after a
     // perfect parry landed as light hits, -63 / -80 of 525, in the game's slow motion, the third one guarded): for parry_perfect_open_ms (2000)
     // the parried enemy is wide open - every cut lands (no enemy guard), x parry_perfect_damage_mult (2.5), with a big thump in both hands
@@ -18210,7 +18493,7 @@ static void readCommittedDefense(u8 *att,u64 now) {
     static Seen seen[32]; static unsigned next=0;
     for(const auto &s:seen)if(s.actor==att && s.component==comp && s.result==res && s.instance==instance && s.taken==taken)return;
     seen[next++%32]={att,comp,res,instance,taken};
-    nativeDefenseEvidence(att,taken,now);
+    nativeDefenseEvidence(att,taken,now,"matched attack instance");
 }
 static void publishNativeParryTurn() {
     if(!nativeTurnPending.exchange(false))return;
@@ -18276,7 +18559,7 @@ static void publishNativeRecoil() {
         if(!g_recoilBlade.deflection(into,deflection))return false;
         const bool queued=g_defenseRecoil.publish(who,blow.actor,blow.first?blow.first:blow.at,blow.at,blow.outcome,
                                                   blade,deflection,held.twoHand||held.twoW>.001f);
-        if(queued)logf("SWORD RECOIL: native %s accepted at %llu",blow.outcome==9?"block":blow.outcome==10?"parry":"perfect parry",
+        if(queued)logf("SWORD RECOIL: %s feedback at %llu (see DEFENSE RECEIPT for native confirmation)",blow.outcome==9?"block":blow.outcome==10?"parry":"perfect parry",
                        (unsigned long long)blow.at);
         return queued;
     });
@@ -18499,7 +18782,7 @@ static void tick() {   // game thread, after the game's tick
     static bool nativePad=false;
     if(vrin::manualThird()){
         if(!nativePad){
-            trainingNative::cancel();qn=pqn=0;mythSpend=0;swd::pauseContext();
+            trainingNative::cancel();qn=pqn=0;wounded_contact::clear();mythSpend=0;swd::pauseContext();
             AttackBookGuard guard;
             for(auto &turn:nativeTurns)turn={};
             nativeTurnPending=false;
@@ -18622,6 +18905,7 @@ static void tick() {   // game thread, after the game's tick
           else request(R.i, R.mult, R.kill != 0, R.kind, "katana", R.hasC ? R.ctc : nullptr, R.stroke,R.touchedAt);
           pq[k] = pq[--pqn]; pqDue[k] = pqDue[pqn]; pqAt[k] = pqAt[pqn]; } }
     qn = 0; loudRefuse = false;
+    wounded_contact::drain();
     // Native weapon-mask traversal has returned before cbt::tick. Never open
     // from a reentrant interaction callback inside that traversal.
     trainingNative::refreshPaidMove();
@@ -20921,6 +21205,7 @@ static void pauseContext() {
     cbt::intent={};cbt::physicalPass={};cbt::physicalStroke=0;cbt::bladeContact={};vrin::guardButtonUntil=0;
     intentValid=false;chargeHaptics={};thrustIntent.reset();
     cbt::core.reset();
+    cbt::wounded_contact::clear();
     cbt::qn=0;
 }
 static u64 sceneSerial = 0;
@@ -21275,7 +21560,7 @@ static void combatFrame(bool bOk,const float *tipW,const float *guardW,const fin
             }
             if (nr <= 40 || nr % 20 == 0) logf("HITFX: hit rumble #%llu, right %.2f for %u ms%s, right request %ld", (unsigned long long)nr, amp, 2u*((u32)cbt::rumbleMs + (heavy ? 30u : 0u)), two ? ", left hand too" : "", S?(long)S->hapPulseSeq[1]:0L);
             if (heavy) { cbt::intent.spend(); cbt::secHeavy++; }
-            if (cbt::lungeOn && hbOk && GetTickCount64() - cbt::swingStepAt > 500) { const float dx = hp[0] - hb[0], dy = hp[1] - hb[1], dist = sqrtf(dx * dx + dy * dy) * u2; const float d = cbt::intent.lunge(nowA, hs, dist, heavy, cbt::acfg);
+            if (cbt::lungeOn && hbOk && !cbt::wounded_contact::touched(cbt::physicalStroke.load()) && GetTickCount64() - cbt::swingStepAt > 500) { const float dx = hp[0] - hb[0], dy = hp[1] - hb[1], dist = sqrtf(dx * dx + dy * dy) * u2; const float d = cbt::intent.lunge(nowA, hs, dist, heavy, cbt::acfg);
                 const int ti = d > 0.0f ? cbt::nearestTo(hp, 150.0f) : -1;   // 0.22.42 the enemy the blade met
                 if (d > 0.0f && (ti >= 0 || !cbt::lungeMode)) { cbt::stepToward(ti, atan2f(dy, dx) * 57.2957795f, d, dist - d); cbt::secLunges++; logf("katana: lunge %.0f cm toward the enemy (enemy %.0f cm away)", d, dist); }
                 else if (d > 0.0f) { cbt::nStepNoTarget++; logf("katana: no lunge - no enemy at the blade's contact (sword_lunge_mode 1)"); } }
@@ -21459,7 +21744,17 @@ static void frame(fp::ArmPub &ap) {
     const float u = g_cfg.unitsPerM * 0.01f;
     // 0.18.29 the frames: the sheath at its mouth (the katana joint's own axes), the blade = the sheath frame slid s along the rail
     fing::Aff Sf{}; if (kOk) { Sf = fing::fromPose(W); memcpy(Sf.t, railMouth, 12); }
-    const auto nativeSf=Sf;carry::begin(Sf,dt,railOk && pr<0,ap.ref.ok?ap.ref.N+12:nullptr);
+    // A one-frame tracking blink retains the same LOCAL wrist for display.
+    // Let the angular spring settle there without fabricating a grip press
+    // or dropping its entire correction when the other eye arrives.
+    const bool retainedGrip=carry::held&&carry::visualReady&&!(ap.sourceGripMask&1u);
+    const auto& leftRoom=retainedGrip?carry::tracking.visual.shown.p:ap.sourceGrip[0].p;
+    const draw_visual::Sample carryClock{ap.sourceTime,fp::rigOwner(fp::node,fp::nJ).epoch,sceneSerial,
+        g_renderEpoch.load(),g_consumedLocalOrigin.load(),uint32_t(ap.sourceRecenter),
+        {leftRoom[0],leftRoom[1],leftRoom[2]},ap.ref.turn*.01745329252f};
+    const auto nativeSf=Sf;carry::begin(Sf,dt,railOk && pr<0,ap.ref.ok?ap.ref.N+12:nullptr,
+                                     ap.ref.turn,ap.ref.ok?ap.ref.anc:nullptr,
+                                     ((ap.sourceGripMask&1u)||retainedGrip)&&ap.ref.ok?&carryClock:nullptr);
     auto bladeFrame = [&](float sv) { fing::Aff b = Sf; for (int c = 0; c < 3; c++) b.t[c] += railAxis[c] * sv * u; return b; };
     // 0.18.33 the blade's direction in your hand (owner: "when I hold the controller forward, the katana also faces forward"; photos: 0.18.31's
     // grip -Z pointed it up, 0.18.32's grip -Y across to the right): the controller's forward = left x up of its rows (row 2 x row 0),
@@ -21689,7 +21984,7 @@ static void frame(fp::ArmPub &ap) {
             in.carrySheath=carry::held;
             carry::stepSword(in,o);
         }
-        if(shade::gameplayNow()){carry::physics(in,carry::held?carry::nativeSource:nativeSf,dt);if(!carry::caughtThisFrame)carry::limitExposure(st0,beforeSlideCm,o);}
+        if(shade::gameplayNow()){carry::physics(in,carry::held?carry::nativeSource:nativeSf,dt);if(!carry::caughtThisFrame)carry::limitExposure(st0,beforeSlideCm,o);carry::finishSlideHaptics(dt);} else carry::slideHap.clear();
         {   // 30 Nov what the mouth did, in words (owner: "why?"). One line when the blade is taken (where, how it came in); one line for a pass at the mouth that was
             // NOT taken - a refusal by a rule, or the closest it got to either place. A pass = the tip close to a mouth and moving in; told when it ends. 300 lines a run.
             static u64 nTake = 0, nMiss = 0; static bool inPass = false; static u64 passAt = 0, passLast = 0; static int passRef = 0; static float bestA[3] = {1e9f, 0, 0}, bestB[3] = {1e9f, 0, 0}, passSpd = 0, passDir = 0; static int refWhy = 0, refAgo = 0;
@@ -22150,7 +22445,7 @@ static void frame(fp::ArmPub &ap) {
                 sp.carryMount.remember(ap.pos[0],ap.fing[0],ap.thumb[0]);
                 if(carry::bodyMount)sp.carryMount.bind(sp.carriedRail,sp.mouthL,ap.pos[0],ap.fing[0],ap.thumb[0]);
             }
-            if(sys.onHilt && sys.state==sword::S_SHEATHED && !sp.looseBlade &&
+            if(sys.onHilt && sys.state!=sword::S_DRAWN && !sp.looseBlade &&
                sp.snapW[1]>.99f && ap.ok[1] && ap.w[1]>.99f)
                 sp.carryHilt.bind(sp.carriedRail,sp.mouthL,ap.pos[1],ap.fing[1],ap.thumb[1]);
             sp.snapW[0]=0;
@@ -25277,6 +25572,121 @@ static void note(int e, const u8 *cam) {
                  nS[0], M(0, 0), maxRot[0][0], Pm(0, 0) / u, M(0, 2), Pm(0, 2) / u, nS[1], M(1, 0), maxRot[1][0], Pm(1, 0) / u, M(1, 1), Pm(1, 1) / u, M(1, 2), Pm(1, 2) / u); }
         for (int a = 0; a < 2; a++) { nS[a] = 0; for (int k = 0; k < 3; k++) { sumRot[a][k] = sumPos[a][k] = 0; maxRot[a][k] = 0; nK[a][k] = 0; } } } }
 } // namespace prevcam
+#include "cinematic_lens.h"
+#include "sun_range.h"
+namespace sun_range {
+static bool installFit() {
+    const u32 site=GV_RVA(0x6492FB);
+    const Sig fit{"CSM receiver bounds",site-9,"0F 58 CC 0F 59 F1 0F 59 F7 0F 28 BD 50 20 00 00 83 3D ?? ?? ?? ?? 01 0F 28 C6 0F C6 C6 AA"};
+    const Sig lens{"CSM desktop lens",site-0x29b,"0F 28 F0 F3 41 0F 59 B5 7C 06 00 00 0F 28 C8"};
+    const Sig farPlane{"CSM cascade depths",site-0x84b,"44 0F 10 72 70 0F 28 D3 44 0F 28 1D ?? ?? ?? ?? 4C 8B F1 0F 59 D3 45 0F 57 ED 44 0F 29 74 24 40"};
+    if(!checkSig(fit)||!checkSig(lens)||!checkSig(farPlane))return false;
+    int32_t disp=0;std::memcpy(&disp,g_base+site+9,4);
+    const auto owner=(uintptr_t)(g_base+site+14)+disp-0x20;
+    if(owner!=(uintptr_t)(g_base+GV_RVA(0x339E180)))return false;
+    gvSunManager=owner;
+    return MH_CreateHook(g_base+site,(void*)gvSunFitGate,&gvFitContinue)==MH_OK && gvFitContinue;
+}
+static bool installed=false;
+static bool install() {
+    const u32 site=GV_RVA(0x6540BD);
+    const Sig load{"CSM range camera",site-0x102,"F3 45 0F 10 85 78 06 00 00 44 0F 29 94 24 10 02 00 00"};
+    const Sig kind{"CSM sun class",site-0x77,"83 BE C0 01 00 00 00 75 5F"};
+    const Sig split{"CSM range divisor",site,"F3 44 0F 10 35 ?? ?? ?? ?? 45 33 FF 44 89 7D 10 41 0F 28 C6 F3 41 0F 5E C0 F3 0F 59 F8 F3 0F 59 F0 F3 0F 59 C8"};
+    if(!checkSig(load)||!checkSig(kind)||!checkSig(split))return false;
+    int32_t offset=0;std::memcpy(&offset,g_base+site+5,4);
+    const auto data=(uintptr_t)(g_base+site+9)+offset;
+    if(!readable((void*)data,4)||*(const float*)data!=.9f)return false;
+    const auto st=MH_CreateHook(g_base+site,(void*)gvSunRangeGate,&gvSunContinue);
+    return installed=st==MH_OK && gvSunContinue!=nullptr;
+}
+static void observe(uintptr_t camera,bool active,float base,float widened,float minimum=0) {
+    if(!installed)return;
+    gvFitMin.store(minimum,std::memory_order_release);
+    if(active && gvSunUses.load(std::memory_order_relaxed)){
+        static std::atomic<unsigned> lastSeen{~0u};
+        const unsigned s=gvFitSeen.load(std::memory_order_relaxed);
+        if(s!=lastSeen.load(std::memory_order_relaxed) && s!=lastSeen.exchange(s))
+            logf("SUN FIT: reached site=%u camera=%u sun=%u lens=%u coverage=%u far=%u reduced=%u uses=%llu min=%.3f",
+                s&1,(s>>1)&1,(s>>2)&1,(s>>3)&1,(s>>4)&1,(s>>5)&1,(s>>6)&1,
+                (unsigned long long)gvFitUses.load(std::memory_order_relaxed),minimum);
+    }
+    static std::atomic<unsigned> printed{0};
+    if(gvFitUses.load(std::memory_order_relaxed))for(unsigned i=0;i<4;++i){
+        const auto &r=gvFitRecords[i];
+        if(!(printed.load()&(1u<<i)) && r.size.load() && !(printed.fetch_or(1u<<i)&(1u<<i)))
+            logf("SUN FIT: cascade %u, %u px, far %.1f cm, XY half-span %.1f -> %.1f cm, caster depth unchanged",
+                 i,r.size.load(),r.farPlane.load(),r.before.load(),r.after.load());
+    }
+    gvSunView.store(eligible(active,g_flatRender.load(),base,widened)?camera:0,std::memory_order_release);
+    static std::atomic<bool> reported{false};
+    if(!reported.load(std::memory_order_relaxed)&&gvSunUses.load(std::memory_order_relaxed)&&!reported.exchange(true))
+        logf("SUN RANGE: corrected native directional splits, reference lens %.2f, full visibility retained",gvSunReference);
+}
+}
+#include "stereo_ao.h"
+namespace aoProjection {
+using Prefilter=void (*)(u8*,u8*,u64,u64,u8*,u8*,u8*);
+static Prefilter native=nullptr;
+static const u32 caller=GV_RVA(0x60D66B), entry=GV_RVA(0x63BEA0);
+static void prefilter(u8* obj,u8* ctx,u64 size,u64 pass,u8* block,u8* depth,u8* work) {
+    if ((uintptr_t)__builtin_return_address(0)==(uintptr_t)g_base+caller &&
+        g_cfg.xr==4 && !g_playFlat && g_vrAO==4 && !g_flatRender.load() && block) {
+        const auto* tib=reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+        const auto pos=(uintptr_t)block;
+        // The caller reuses this local constant block in its main and denoise
+        // passes. Only its two view offsets change. No shared camera writes.
+        const bool valid=pos>=(uintptr_t)tib->StackLimit && pos<=(uintptr_t)tib->StackBase-0xa0;
+        const bool applied=valid && stereo_ao::correct(block,size);
+        static std::atomic<unsigned> told[2]{};
+        auto& samples=told[applied?1:0];
+        if(samples.load(std::memory_order_relaxed)<2 && samples.fetch_add(1,std::memory_order_relaxed)<2)
+            logf("VR AO: XeGTAO %s at %ux%u",applied?"per-view projection corrected":"native projection retained",(unsigned)size,(unsigned)(size>>32));
+    }
+    native(obj,ctx,size,pass,block,depth,work);
+}
+static bool install() {
+    const Sig fn{"XeGTAO prefilter",entry,"48 89 5C 24 20 55 56 57 41 54 41 55 41 56 41 57 48 8B EC 48 81 EC 80 00 00 00"};
+    const Sig site{"XeGTAO constants",caller-32,"48 8D 45 A0 48 89 7C 24 28 48 8D 0D ?? ?? ?? ?? 4C 8B C3 48 89 44 24 20 48 8B D6 E8 ?? ?? ?? ??"};
+    const Sig projection{"XeGTAO local projection",caller-0x1C6,"4C 8D 45 00"};
+    if(!checkSig(fn)||!checkSig(site)||!checkSig(projection))return false;
+    int32_t displacement=0;memcpy(&displacement,g_base+caller-4,4);
+    if(int64_t(caller)+displacement!=entry)return false;
+    return MH_CreateHook(g_base+entry,(void*)prefilter,(void**)&native)==MH_OK && native;
+}
+}
+namespace cinematicLens {
+// Both dof_gather and dof_cmpl build their CoC via the same helper. Its
+// variable-lens branch reads CAM-A+670 and calls this focal-length routine.
+// The fixed 70 mm branch and zero-radius exit never make that call. Change
+// the argument only: concurrent culling and shadow jobs still need coverage.
+using Lens = float (*)(const void *,float);
+static Lens original=nullptr;
+static const u32 source=GV_RVA(0x617593);
+static float focal(const void *camera,float angle) {
+    const auto caller=(uintptr_t)__builtin_return_address(0)-(uintptr_t)g_base;
+    const bool shot=cinematic_lens::shot(g_gameCamView.load(),g_activityMode.load()==scripted_activity::Cutscene,
+                                         g_cineCur.load()!=0,fp::lastReason.load(),g_mythStandoff.load()!=0);
+    const float lens=cinematic_lens::lensInput(psysfov::authored,(uintptr_t)camera,angle,caller==source+16,
+        g_cfg.xr==4 && !g_playFlat && !g_flatRender.load() && (uintptr_t)camera==camA(),shot);
+    if(lens!=angle && std::isfinite(lens)){
+        static std::atomic<unsigned> samples{0};
+        if(samples.load(std::memory_order_relaxed)<4 && samples.fetch_add(1,std::memory_order_relaxed)<4)
+            logf("CINEMATIC DOF: lens %.3f deg, visibility %.3f deg; camera and depth unchanged",lens*57.29578f,angle*57.29578f);
+    }
+    return original(camera,lens);
+}
+static bool install() {
+    const Sig site{"CoC variable lens",source,"F3 0F 10 8F 70 06 00 00 48 8B CF E8 ?? ?? ?? ?? 0F 28 F0 F3 0F 59 35"};
+    const Sig entry{"camera focal length",GV_RVA(0x8066F0),"40 53 48 83 EC 30 F3 0F 59 0D ?? ?? ?? ?? 48 8B D9 0F 29 74 24 20"};
+    if(!checkSig(site) || !checkSig(entry)){logf("CINEMATIC DOF: unknown lens path, native untouched");return false;}
+    int32_t offset=0;memcpy(&offset,g_base+source+12,sizeof offset);
+    if((int64_t)source+16+offset!=entry.rva){logf("CINEMATIC DOF: lens call changed, native untouched");return false;}
+    const auto status=MH_CreateHook(g_base+entry.rva,(void*)focal,(void**)&original);
+    logf("CINEMATIC DOF: authored lens hook -> %s",MH_StatusToString(status));
+    return status==MH_OK && original;
+}
+}
 #include "environment_region.h"
 namespace environmentRegion {
 static environment_region::Observer observer;
@@ -25335,8 +25745,12 @@ static void hSlot43(void *cam) {
                 const float held = g_aimFovHold ? aimFovHeld(g_fovHold, base, weapon) : base;
                 wrote = render_policy::coverageFov(held, a, b, aspect, render_addons::cfg.shadowMargin);
                 psysfov::authored.remember((uintptr_t)cb,base,wrote);
+                float sx=0,sy=0;
+                if(g_cfg.widen && sun_range::installed)
+                    render_policy::coverageTangents(sx,sy,a,b,render_addons::cfg.shadowMargin);
+                sun_range::observe((uintptr_t)cb,!pk.flat,base,wrote,std::sqrt(sx*sx+sy*sy));
                 owned = true; if (*scalar != wrote) { *scalar = wrote; g_nFovHeld++; }
-            } else { if (owned && *scalar == wrote) *scalar = base; owned = false; psysfov::authored.forget((uintptr_t)cb); }
+            } else { if (owned && *scalar == wrote) *scalar = base; owned = false; psysfov::authored.forget((uintptr_t)cb); sun_range::observe(0,false,0,0); }
           }
         }
         // native stereo: the second render is composed for the right eye (pose2/fov2), the first for the left
@@ -25610,6 +26024,10 @@ static void hSlot43(void *cam) {
         // Projection the original reads (+0x200): the eye's own asymmetric frustum (VR) or F8's left half.
         // Row-vector, s = P23 = +-1. ndc = P00*t + P20/s. The game's own P20/P21 (TAA jitter) are kept.
         float *P = (float *)(cb + 0x200), *T = (float *)(cb + 0x680);
+        if (!vr && pk.flat && t_camTDepth>0 && !t_privateTemporal && !m_leftHalf.load() &&
+            dlss::jit::menuNative.measuring() &&
+            !dlss::jit::unjitPass(true,t_camTSlot43++,(const float *)(cb+0x694)))
+            dlss::jit::observeAerNative(P[8],P[9],dlss::jit::menuNative);
         if (vr || m_leftHalf.load()) {
             float g[16]; memcpy(g, cacheIn(c_proj, (u64)cam, P), 64);
             float gt[2]; memcpy(gt, cacheIn(c_tan, (u64)cam, T), 8);
@@ -26380,10 +26798,10 @@ static u8* hValidateDisplay(u8* app,u8* output,const u8* input) {
         return validated;
     // NxApp copies this returned buffer to its current and saved boot blocks.
     // Profile restoration or the stock launcher may have replaced the earlier registry preparation.
-    const u32 before=vr_graphics_policy::activeMask(output);
+    const u32 before=vr_graphics_policy::activeMask(output,g_vrAO);
     const unsigned fullscreen=output[0],exclusive=output[1];
     u32 drs=0;memcpy(&drs,output+0x4c,sizeof drs);
-    vr_graphics_policy::sanitizeStartup(output,g_renderSize!=0,g_allowNativeDynamicResolution);
+    vr_graphics_policy::sanitizeStartup(output,g_renderSize!=0,g_allowNativeDynamicResolution,g_vrAO);
     logf("VR GRAPHICS: validated startup profile before display creation: prior compatibility mask 0x%x, fullscreen %u/%u -> %u/%u, dynamic target %u -> %u",
          before,fullscreen,exclusive,(unsigned)output[0],(unsigned)output[1],drs,g_allowNativeDynamicResolution?drs:0u);
     return validated;
@@ -26393,13 +26811,13 @@ static char hApply(u8* app,u8* proposed) {
         return oApply(app,proposed);
     alignas(16) u8 compatible[vr_graphics_policy::settingsBytes];
     memcpy(compatible,proposed,sizeof compatible);
-    const u32 mask=vr_graphics_policy::sanitize(compatible);
+    const u32 mask=vr_graphics_policy::sanitize(compatible,g_vrAO);
     const bool changed=memcmp(compatible,proposed,sizeof compatible)!=0;
     g_graphicsApplied=true;
     // Enable the right-eye feature before native apply can create a new upscaler.
     dlss::nativeSettings(*(int*)(compatible+0x88),*(int*)(compatible+0xB0),compatible+0xB8);
     const char result=oApply(app,changed?compatible:proposed);
-    if(changed)logf("VR GRAPHICS: native apply kept compatibility settings off (mask 0x%x, result %d); depth of field remains %d",
+    if(changed)logf("VR GRAPHICS: native apply enforced VR compatibility settings (mask 0x%x, result %d); depth of field remains %d",
         mask,(int)result,*(int*)(compatible+0x5C));
     return result;
 }
@@ -26484,8 +26902,9 @@ static char hPump(u8 *w, float dt) {
             // AA from +0x88 and UpscaleQuality from +0xB4.
             const int aa = *(int *)(st + 0x88), method = *(int *)(st + 0xB0), quality = *(int *)(st + 0xB4);
             if(g_cfg.xr==4&&!g_playFlat&&!compatibilityObserved&&readable(st,vr_graphics_policy::settingsBytes)) {
-                const u32 active=vr_graphics_policy::activeMask(st);
-                logf("VR GRAPHICS: startup %s; active forced-off mask 0x%x (VSync/AO/blur/grain/vignette/flares/effects/SSR/nativeFG); DOF %d is player controlled; AA %d method %d quality %d",
+                const u32 active=vr_graphics_policy::activeMask(st,g_vrAO);
+                logf("VR AO: requested %u, applied %u (0 off, 4 XeGTAO), screen-space shadows %u",g_vrAO,*(u32*)(st+0x60),*(u32*)(st+0x98));
+                logf("VR GRAPHICS: startup %s; compatibility mismatch mask 0x%x (VSync/AO/blur/grain/vignette/flares/effects/SSR/nativeFG); DOF %d is player controlled; AA %d method %d quality %d",
                     active?"MISMATCH - restart through the updated launcher":"verified",active,*(int*)(st+0x5C),aa,method,quality);
                 compatibilityObserved=true;
             } else if(g_cfg.xr!=4||g_playFlat)compatibilityObserved=true;
@@ -26670,14 +27089,14 @@ static void tick(bool force) {   // main thread (message pump)
         // (history_mode 8 / 9, which ran: restored 118 a second) did not change it): screen-space reflections trace the screen image, and in
         // first person your hands fill it - a glossy floor or water reflects them where they are not, and its temporal filter trails them.
         // fp_ssr_off = 1 (default): reflections off in first person in VR, your own setting back when you leave it
-        if (A == 0 && Ss != 0 && (!ssrOff || R == 0)) return;   // already clean
+        if (A == (int)g_vrAO && Ss != 0 && (!ssrOff || R == 0)) return;   // already clean
         if (!force && (now < nextTry || !gameplayNow())) return;   // not while a menu / loading screen is up (the player may be in the settings)
         static int tries = 0; if (!forced) tries = 0;
         if (tries >= 3) { static int told = 0; if (!told++) logf("ambient occlusion: the game did not take AO off after 3 applies -> stopped (set SSAO Quality = Off yourself)"); return; }
         // 0.19.70 (owner, v71 / v72: after switching the game to the Low preset the headset went black when loading in, twice): this apply goes
         // through ApplyDisplay, which rebuilds the swapchain while VR runs - v71: a 7 s GPU stall, then the OpenXR runtime failed; v72: the
         // rebuild never finished (the main thread here, the swapchain thread waiting in SC_Recreate). Never applied in VR now: told once instead
-        { static int told = 0; if (!told++) logf("ambient occlusion: the game's settings have SSAO %d / screen-space shadows %d / reflections %d - for first person in VR set SSAO Quality = Off and Screen Space Shadows = On yourself (the see-through arms fix%s); the mod no longer applies settings while VR runs (it rebuilt the swapchain: black headset)", A, Ss, R, ssrOff ? ", and Screen Space Reflections = Off" : ""); }
+        { static int told = 0; if (!told++) logf("ambient occlusion: the game's settings have SSAO %d / screen-space shadows %d / reflections %d - restart from the launcher to apply the selected VR AO and enable screen-space shadows%s; the mod no longer applies settings while VR runs (it rebuilt the swapchain: black headset)", A, Ss, R, ssrOff ? ", and Screen Space Reflections = Off" : ""); }
         if (g_cfg.xr == 4) return;
         tries++; nextTry = now + 5000;
         if (!forced) { oA = A; oS = Ss; oR = R; forced = true; }
@@ -26908,6 +27327,9 @@ static float scaleOf(int ch) { return *(volatile float *)(g_base + RVA_CLOCK + 0
 static bool pausedNow() { for (int ch = 0; ch < 28; ch++) if ((pauseMask >> ch) & 1) { if (scaleOf(ch) == 0.0f) return true; } return false; }
 static std::atomic<bool> flatNow{false}, pausedTick{false}; static std::atomic<u8> worldMode{0};
 static std::atomic<bool> loadingTick{false}, titleTick{false}, practiceTitle{false}; static std::atomic<int> cropOn{0};
+static bool menuRaster() {
+    return aer_jitter::menuRaster(titleTick.load(),pausedTick.load(),movieNow(),loadingTick.load(),worldOff.load());
+}
 // 0.22.61 the start screen: the title world's fixed camera (BUG-54b) - its field of view 0.789 at the first start but 0.718 after quitting a game (simulator,
 // 0.22.61a: same spot, fov 0.718, and a hero present far from it), so any fov from 0.70 to 0.80 there; or world mode 2 with no hero for 300 ms
 static bool titleWorld(int wm, float camDist2, float fov, u64 noHeroMs) { return wm == 2 && ((camDist2 < 300.0f * 300.0f && fov > 0.70f && fov < 0.80f) || noHeroMs >= 300); }
@@ -27617,6 +28039,10 @@ static void tutorialTracePad(const XINPUT_GAMEPAD &mapped,const XINPUT_GAMEPAD &
 // created. No shared data or gameplay state is usable in this interval.
 static bool startupPad(DWORD, u8 *st, bool realOk) {
     if (!realOk) memset(st, 0, sizeof(XS));
+    // Seed the first post-startup comparison with the last state the
+    // game actually saw, including a physical controller already in use.
+    const auto& previous=*reinterpret_cast<const XS*>(st);
+    packet=previous.packet;last=previous.g;
     return true;
 }
 static std::atomic<HWND> padWindow{nullptr};
@@ -27678,7 +28104,11 @@ static bool padImpl(DWORD, u8 *st, bool realOk) {
     else if ((g.wButtons & (XB_X|XB_Y)) && ((otherButtons|fm) & (XB_X|XB_Y))) guardButtonReadUntil=0;
     if(fp::rigKind.load()==634 && fnow<forceUntil.load() && forceSerial==nForced.load() &&
        (fm&g.wButtons&(XB_X|XB_Y)))cbt::trainingNative::trainingPadSerial=forceSerial;
-    x->packet = (realOk ? x->packet : 0) + (packet << 16); x->g = g;   // a new packet number whenever either source changes
+    // The comparison above already includes both devices. Adding a raw pad
+    // counter can cancel the change on unplug (e.g. at raw packet 65536),
+    // preventing the game from seeing a release until the next input.
+    x->packet = g_playFlat ? (realOk ? x->packet : 0) + (packet << 16) : packet;
+    x->g = g;
     return true;
 }
 static void rumbleImpl(DWORD, const void *v) { rumble((const XINPUT_VIBRATION *)v); }
@@ -27703,7 +28133,7 @@ static void watchPad() {
     static pad_recovery::Watch watch;
     static bool reportedBackend=false;
     if(!reportedBackend && touchConsumer::gotvrTouchAdditionalFilter){
-        reportedBackend=true;logf("controls: preserved recovered Touch player 1 through the native backend selector");
+        reportedBackend=true;logf("controls: preserved VR player 1 through the native backend selector");
     }
     static unsigned reported = 0;
     const unsigned delivered = deliveredInput.load(std::memory_order_relaxed);
@@ -27713,7 +28143,11 @@ static void watchPad() {
     }
     uint32_t active = 0;
     LONG64 samples = 0;
-    if (!gvRead(&S->inSeq, [&] { active = S->inActive; samples = S->inSamples; })) return;
+    unsigned ready = 0;
+    if (!gvRead(&S->inSeq, [&] {
+        active = S->inActive; samples = S->inSamples;
+        ready = pad_recovery::readiness(*S);
+    })) return;
     const LONG64 poll = S->padPollMs;
     const u64 now = GetTickCount64();
     HWND window = nullptr;
@@ -27724,7 +28158,7 @@ static void watchPad() {
         if (window) GetWindowThreadProcessId(window, &owner);
         if (owner != GetCurrentProcessId()) window = nullptr;
     }
-    const auto event = watch.step(now, active != 0, samples, poll, window != nullptr);
+    const auto event = watch.step(now, active != 0, samples, poll, window != nullptr, ready);
     if (event == pad_recovery::Event::rescan) {
         // DBT_DEVNODES_CHANGED, delivered only to this game's window.
         const BOOL posted = PostMessageW(window, WM_DEVICECHANGE, 0x0007, 0);
@@ -28374,6 +28808,8 @@ static bool copyInto(void *ctx, u32 idx, const D3D12_TEXTURE_COPY_LOCATION &dst)
 }
 } // namespace bbmap
 #include "swapchain_queue.h"
+#include "render_lifetime.h"
+#include "light_upload_guard.inc"
 #include "gpu_fault.h"
 namespace meter { static void onNative(IDXGISwapChain *self); static void *nsc; static IDXGISwapChain3 *sc; }
 namespace wui { static void publish(int k, u32 frame); }   // 0.19.49 below
@@ -28427,7 +28863,7 @@ static void *nscRaw;
 static void hookNative(void *swap=nullptr,bool publisher=true);
 static bool hooked = false;
 static CRITICAL_SECTION cs;   // init / texture rebuild / copy are mutually exclusive (native Present may be another thread)
-static void *native(PFN_slGetNativeInterface fn, void *p) { void *n = nullptr; if (fn && p && fn(p, &n) == 0 && n) return n; return p; }
+static void *native(PFN_slGetNativeInterface fn, void *p) { return render_lifetime::borrow<IUnknown>(fn,p); }
 
 static void releaseTextures() {
     rsz::observeSize(0,0);
@@ -29825,6 +30261,13 @@ static void deliveryReport(u64 now) {
             (unsigned long long)delta[13],(unsigned long long)delta[14],(unsigned long long)delta[15],dlss::streamlineHistory()?1:0,
             (unsigned long long)dlss::stalePrivateMotion[0].exchange(0,std::memory_order_relaxed),
             (unsigned long long)dlss::stalePrivateMotion[1].exchange(0,std::memory_order_relaxed));
+        if(dlss::ngxTemporalK.load(std::memory_order_relaxed)){
+            const auto left=dlss::stereoJitterSamples[0].exchange(0),right=dlss::stereoJitterSamples[1].exchange(0);
+            const auto badL=dlss::stereoJitterMismatch[0].exchange(0),badR=dlss::stereoJitterMismatch[1].exchange(0);
+            if(left||right)logf("DLSS K registration: %s eye samples L/R %llu/%llu, unmatched raster jitter %llu/%llu, calibrated table %d",
+                g_zSF?"native":"AER",(unsigned long long)left,(unsigned long long)right,(unsigned long long)badL,(unsigned long long)badR,
+                int(dlss::jit::aerPairsApplied.load()));
+        }
         if(headwear::on.load(std::memory_order_relaxed)){
             static u64 hatsPrior[4]{};
             const u64 hatsNow[]={headwear::drawn.load(),headwear::unavailable.load(),headwear::motionFixed.load(),headwear::motionMissed.load()};
@@ -33583,6 +34026,17 @@ static DWORD WINAPI worker(void *) {
     if (g_cfg.xr == 4 && !g_playFlat) z0::lightEyes::install();   // 0.22.241 in every build
     if (g_cfg.xr == 4 && !g_playFlat) r1::lightTileScan::installParams();
     if (g_cfg.xr == 4 && !g_playFlat) environmentRegion::install();
+    if (g_cfg.xr==4 && !g_playFlat && g_sunRange) {
+        logf("SUN RANGE: directional cascade correction %s",sun_range::install()?"ready":"unsupported, native unchanged");
+        if(sun_range::installed) logf("SUN FIT: VR receiver bounds %s",sun_range::installFit()?"ready":"unsupported, native unchanged");
+    }
+    if (g_cfg.xr == 4 && !g_playFlat && g_vrAO==4) {
+        if(!aoProjection::install()) { g_vrAO=0; logf("VR AO: unsupported XeGTAO code path, keeping AO off"); }
+        else logf("VR AO: stereo XeGTAO projection hook ready");
+    }
+    if (g_cfg.xr == 4 && !g_playFlat) cinematicLens::install();
+    if (g_cfg.xr == 4 && !g_playFlat)
+        logf("LIGHT UPLOAD: %s",light_upload_guard::install()?"four scene light copies guarded":"layout unsupported, native unchanged");
 #ifdef GOTVR_ISOLATED_VR_TEST
     if (g_cfg.xr == 4 && !g_playFlat) r1::particleSubmitScan::install();
     if (g_cfg.xr == 4 && !g_playFlat) z0::flareDiagnostics::install();
@@ -34046,7 +34500,7 @@ static DWORD WINAPI worker(void *) {
                     else if (i == 6) { r1::on ^= 1; slDump = 2; logf("HOTKEY F5 R1-A second render-graph run (same camera) -> %d", r1::on.load()); }
                     if (i == 5 && g_cfg.xr == 4 && g_cfg.debugHotkeys && (GetAsyncKeyState(VK_SHIFT) & 0x8000)) {   // 0.18.21 arm shading test (see namespace shade)
                         const int m = shade::mode.load() ? 0 : 1; shade::mode = m;
-                        logf("HOTKEY Shift+F6 first-person AO fix -> %s (the game holds AO %d, screen-space shadows %d; applied at the next gameplay frame)", m ? "ON: AO off + screen-space shadows on" : "off: your own settings back", shade::seenA.load(), shade::seenS.load());
+                        logf("HOTKEY Shift+F6 first-person AO monitoring -> %s (AO %d, screen-space shadows %d; no live changes)", m ? "on" : "off", shade::seenA.load(), shade::seenS.load());
                     }
                     else if (i == 5) {
                         if (g_cfg.xr == 4 && cutp::applied) { applyPreset(g_preset.load() + 1); const int md = g_presetFor >= 0 ? g_presetFor : 0; g_presetMode[md] = g_preset.load(); logf("HOTKEY F6 history preset %s (for %s)", kPresets[g_preset.load()].name, md ? "same-frame" : "alternate-eye"); }
@@ -34664,13 +35118,13 @@ static bool stDlssPreset() {   // 0.19.72 the preset hint goes through Set(unsig
     for (auto &f : vt) f = (void *)+[](void *) -> int { wrongCalls++; return 0; };
     vt[12] = (void *)+[](void *o, const char *k, unsigned *v) -> int { FP *f = (FP *)o; if (!strcmp(k, "Width")) { if (!f->width) return 0xBAD00000; *v = f->width; return 1; } if (!strcmp(k, "DLSS.Hint.Render.Preset.Quality")) { *v = f->hint[1]; return 1; } return 0xBAD00000; };
     vt[4] = (void *)+[](void *o, const char *k, unsigned v) { FP *f = (FP *)o; f->sets++; static const char *ks[6] = {"DLSS.Hint.Render.Preset.DLAA", "DLSS.Hint.Render.Preset.Quality", "DLSS.Hint.Render.Preset.Balanced", "DLSS.Hint.Render.Preset.Performance", "DLSS.Hint.Render.Preset.UltraPerformance", "DLSS.Hint.Render.Preset.UltraQuality"}; for (int i = 0; i < 6; i++) if (!strcmp(k, ks[i])) f->hint[i] = v; };
-    const int keep = g_dlssPreset; wrongCalls = 0;
+    const int keep = g_dlssPreset; const int oldMaj=dlss::dlssMajor,oldMin=dlss::dlssMinor; dlss::dlssMajor=310;dlss::dlssMinor=2; wrongCalls = 0;
     fp = FP{vt, 1712, {}, 0}; g_dlssPreset = 11; const bool a = dlss::ngxPresetHint(&fp) && fp.sets == 6 && fp.hint[0] == 11 && fp.hint[5] == 11;   // K
     fp = FP{vt, 0, {}, 0}; const bool b = !dlss::ngxPresetHint(&fp) && fp.sets == 0;                                                     // "Width" not readable: nothing set
     fp = FP{vt, 1712, {}, 0}; g_dlssPreset = 0; const bool c = !dlss::ngxPresetHint(&fp) && fp.sets == 0;                                  // dlss_preset 0: the DLL's own
     dlss::dlssMajor = 3; fp = FP{vt, 1712, {}, 0}; g_dlssPreset = 11; const bool e3 = !dlss::ngxPresetHint(&fp) && fp.sets == 0;   // 0.19.78 K on DLSS 3.x: nothing set
-    dlss::dlssMajor = 310; fp = FP{vt, 1712, {}, 0}; const bool e310 = dlss::ngxPresetHint(&fp) && fp.sets == 6 && fp.hint[0] == 11; dlss::dlssMajor = 0;   // K on 310: set
-    g_dlssPreset = keep; const bool d = wrongCalls == 0 && e3 && e310;
+    dlss::dlssMajor = 310; dlss::dlssMinor=2; fp = FP{vt, 1712, {}, 0}; const bool e310 = dlss::ngxPresetHint(&fp) && fp.sets == 6 && fp.hint[0] == 11; dlss::dlssMajor = 0; dlss::dlssMinor=0;   // K on 310.2: set
+    dlss::dlssMajor=oldMaj;dlss::dlssMinor=oldMin;g_dlssPreset = keep; const bool d = wrongCalls == 0 && e3 && e310;
     logf("DLSS preset test: set through slot 4 after slot 12 read the width %d, nothing set when the width can't be read %d, nothing with dlss_preset 0 %d, no other slot called + K skipped on DLSS 3.x and set on 310 %d -> %s", a, b, c, d, a && b && c && d ? "PASS" : "FAIL");
     return a && b && c && d; }
 static bool stWindup() {   // 0.19.78 the wind-up protection starts parry_deflect_windup_lead_ms before the attack type's learned reach, never before parry_deflect_windup_ms
@@ -38687,6 +39141,7 @@ static int selfTestGameImage(const wchar_t *exePath, bool layoutOnly) {
     if (!identity || pass != (int)(sizeof kSigs / sizeof kSigs[0])) { logflush(); return 3; }
     if (MH_Initialize() != MH_OK) return 2;
     if (!native_rtv_sites::install()) { logf("Native RTV call sites failed the mapped executable check"); return 3; }
+    if (!cinematicLens::install()) { logf("FAIL cinematic lens on the mapped executable"); MH_Uninitialize(); return 3; }
     struct H { u32 rva; void *det; void **orig; const char *name; } hooks[] = {
         {RVA_GAMETICK, (void *)hGameTick, (void **)&oGameTick, "GameTick"}, {RVA_PRESENT, (void *)hPresent, (void **)&oPresent, "Present"},
         {RVA_SETLOCAL, (void *)hSetLocal, (void **)&oSetLocal, "SetLocalMatrix"}, {RVA_SLOT43, (void *)hSlot43, (void **)&oSlot43, "vUpdateFrustum43"},
@@ -38704,6 +39159,9 @@ static int selfTestGameImage(const wchar_t *exePath, bool layoutOnly) {
         {RVA_OCC_VIEWFN, (void *)occ::hOccView, (void **)&occ::oOccView, "Occ_View (foliage culling gets the engine view)"},
     };
     int bad = 0;
+    if(game_layout::updated && !light_upload_guard::install()){logf("FAIL: scene light upload layout or hook");++bad;}
+    if(!aoProjection::install()){logf("FAIL: XeGTAO layout or hook");++bad;}
+    if(!sun_range::install()||!sun_range::installFit()){logf("FAIL: directional cascade layout or hook");++bad;}
     for (auto &h : hooks) {
         MH_STATUS st = MH_CreateHook(g_base + h.rva, h.det, h.orig); bad += st != MH_OK;
         u8 *tr = (u8 *)*h.orig; char hex[64] = ""; if (tr) for (int i = 0; i < 16; i++) sprintf(hex + 3 * i, "%02X ", tr[i]);

@@ -132,10 +132,10 @@ static std::string launchGame(const std::wstring &game, svc::Error &err) {
         err = {"graphics", error}; return "";
     }
     const bool flat=liveIni(game,"play_mode")=="flat";
-    const bool enabled=!flat && GetPrivateProfileIntW(L"gotvr",L"dlss_latest_override",1,svc::iniPath(game).c_str())!=0;
+    const int runtimeMode=flat?0:GetPrivateProfileIntW(L"gotvr",L"dlss_latest_override",1,svc::iniPath(game).c_str());
     dlss_override::Change change;
     std::string notice;
-    if(!dlss_override::prepare(game,dlssProfile(game),win::resDir(),enabled,svc::gameRunning,change,error,notice)){
+    if(!dlss_override::prepare(game,dlssProfile(game),win::resDir(),runtimeMode,svc::gameRunning,change,error,notice)){
         err={"dlss",error};return "";
     }
     auto nativeLog=win::join(report::nativeGameLogDir(),L"Ghost of Tsushima DIRECTOR'S CUT.log");
