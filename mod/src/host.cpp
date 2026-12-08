@@ -69,7 +69,7 @@ static stall_probe::Probe g_stallProbe;
 #include "render_bridge.h"
 #include "native_candidate_lease.h"
 #include "crash_watch.h"
-static GvShared *S; static HANDLE g_game; static u32 g_pid; static bool g_gameCode = false;   // g_gameCode: the handle may read the game's exit code (crash_watch.h)
+static GvShared *S; static HANDLE g_poseEv;   /* the game's AFW pace wake (gotvr.cpp afwPace), set after each pose publication */ static HANDLE g_game; static u32 g_pid; static bool g_gameCode = false;   // g_gameCode: the handle may read the game's exit code (crash_watch.h)
 static void setState(GvHostState st, const char *msg) {
     S->hostState = st; if (msg) { strncpy(S->hostMsg, msg, sizeof S->hostMsg - 1); S->hostMsg[sizeof S->hostMsg - 1] = 0; }
     logf("state %d %s", (int)st, msg ? msg : "");
@@ -995,6 +995,7 @@ static void publishGamePose(const XrFrameState& fs, XrTime target, u32 displayOr
         LeadRec &r = leadRing[leadPos++ & 127]; r.t = target; r.e0 = S->eye[0];
       } else { gvWriteBegin(&S->poseSeq);S->poseValid=0;publishInput();gvWriteEnd(&S->poseSeq); }
     });
+    if (g_poseEv) SetEvent(g_poseEv);
 }
 static void sampleTurboFrame(xr_turbo::Ticket& next, XrTime previous, void*) {
     XrFrameWaitInfo wait{XR_TYPE_FRAME_WAIT_INFO};
@@ -2244,6 +2245,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmd, int) {
     S = (GvShared *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(GvShared));
     if (!S || S->magic != GV_MAGIC || S->version != GV_VERSION) { logf("shared block version mismatch (game DLL and host must be the same build)"); return 1; }
     S->hostPid = GetCurrentProcessId(); logf("attached to game pid %u, mode %u", g_pid, S->mode);
+    { wchar_t en[96]; gvName(en, 96, g_pid, L"_pose"); g_poseEv = OpenEventW(EVENT_MODIFY_STATE, FALSE, en); }   // the game's AFW pace wake (null: an older game DLL - it polls)
     wrist::load(g_dir); fx::load(g_dir); key::load(g_dir); fps::load(g_dir);
     { wchar_t hi[MAX_PATH]; swprintf(hi, MAX_PATH, L"%ls\\gotvr.ini", g_dir); g_hdrEye8 = GetPrivateProfileIntW(L"gotvr", L"vr_hdr_eye_8bit", 1, hi) != 0; }   // 25 Nov (xreyeblit.h)   // v16 the wrist HUD settings (gotvr.ini, next to this exe)
     {   // v11 (BUG-69): the host's copies and the runtime's submission must not queue behind a GPU-bound game (playbook ch19
