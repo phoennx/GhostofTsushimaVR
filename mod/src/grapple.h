@@ -9,8 +9,8 @@
 #include <cmath>
 namespace grapple {
 struct Cfg {
-    float sideM = 0.12f, downM = 0.40f, fwdM = 0.10f;   // the chest point: right of, below and ahead of the headset (level facing)
-    float grabM = 0.15f;                               // grab radius around it
+    float sideM = 0.15f, downM = 0.30f, fwdM = 0.08f;   // the chest point: right of, below and ahead of the headset (level facing) - above the katana's hilt
+    float grabM = 0.18f;                               // grab radius around it
     float gripOn = 0.6f, gripOff = 0.3f;               // grip closed / open
     float trigOn = 0.6f, trigOff = 0.3f;               // trigger pressed / released
 };
@@ -20,7 +20,7 @@ struct In {
     float grip, trig;
     bool allowed;              // gameplay, first person, nothing else in the right hand
 };
-struct Out { bool took = false, dropped = false, fired = false; };
+struct Out { bool took = false, dropped = false, fired = false, pressed = false; float distM = 0; };   // pressed: the grip closed with the hook away (distM from the chest point)
 static inline void chestPoint(const float head[3], const float q[4], const Cfg &c, float out[3]) {
     const float x = q[0], y = q[1], z = q[2], w = q[3];
     float f[3] = {-(2 * (x * z + w * y)), 0.0f, -(1 - 2 * (x * x + y * y))};   // -Z of the headset, level
@@ -37,10 +37,11 @@ struct Sys {
         if (held) {
             if (!gripClosed || !in.valid || !in.allowed) { held = false; o.dropped = true; }
             else if (trigDown && !trigWas) o.fired = true;
-        } else if (gripClosed && !gripWas && in.valid && in.allowed) {
+        } else if (gripClosed && !gripWas && in.valid) {
             float p[3]; chestPoint(in.head, in.headQ, c, p);
             const float d[3] = {in.hand[0] - p[0], in.hand[1] - p[1], in.hand[2] - p[2]};
-            if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= c.grabM * c.grabM) { held = true; o.took = true; }
+            o.pressed = true; o.distM = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            if (in.allowed && o.distM <= c.grabM) { held = true; o.took = true; }
         }
         gripWas = gripClosed; trigWas = trigDown;
     }
@@ -57,13 +58,13 @@ static inline bool selfTest() {
     bool ok = true; Cfg c; Sys s; Out o; In in{};
     in.headQ[3] = 1; in.head[1] = 1.6f; in.valid = true; in.allowed = true;
     float p[3]; chestPoint(in.head, in.headQ, c, p);
-    ok &= fabsf(p[0] - 0.12f) < 1e-4f && fabsf(p[1] - 1.2f) < 1e-4f && fabsf(p[2] + 0.10f) < 1e-4f;   // right, below, ahead (-z)
+    ok &= fabsf(p[0] - 0.15f) < 1e-4f && fabsf(p[1] - 1.3f) < 1e-4f && fabsf(p[2] + 0.08f) < 1e-4f;   // right, below, ahead (-z)
     in.hand[0] = p[0]; in.hand[1] = p[1]; in.hand[2] = p[2];
     in.grip = 1; s.step(in, c, o); ok &= !s.held;                     // closed from the start: not taken
     in.grip = 0; s.step(in, c, o); in.grip = 1; s.step(in, c, o); ok &= s.held && o.took;
     in.trig = 1; s.step(in, c, o); ok &= o.fired; s.step(in, c, o); ok &= !o.fired;   // one shot per press
     in.trig = 0; s.step(in, c, o); in.grip = 0; s.step(in, c, o); ok &= !s.held && o.dropped;
-    in.hand[0] += 0.3f; in.grip = 1; s.step(in, c, o); ok &= !s.held;  // away from the chest
+    in.hand[0] += 0.3f; in.grip = 1; s.step(in, c, o); ok &= !s.held && o.pressed && fabsf(o.distM - 0.3f) < 1e-4f;  // away from the chest
     in.hand[0] = p[0]; in.grip = 0; s.step(in, c, o); in.allowed = false; in.grip = 1; s.step(in, c, o); ok &= !s.held;
     ok &= pullEnd(0.2f, 0.5f, 0.1f, 2, 0, 0) && !pullEnd(5, 0.5f, 0, 2, 0, 0) && !pullEnd(5, 0.5f, 0.2f, 2, 0, 0.2f);   // arrived; the first tick and a young window are not "blocked"
     ok &= pullEnd(5, 0.5f, 0.4f, 2, 0.01f, 0.3f) && !pullEnd(5, 0.5f, 0.4f, 2, 1, 0.3f) && pullEnd(5, 0.5f, 2.1f, 2, 1, 0.1f);

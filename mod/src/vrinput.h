@@ -324,8 +324,8 @@ static void loadCfg(const wchar_t *ini) {
     str("bow", "1", b, 128); bowOn = atoi(b) != 0;   /* 0.19.59 the VR bow */
     str("throw", "1", b, 128); thrOn = atoi(b) != 0;   /* 0.22.57 throwables (phase 1: the kunai at the right hip) */
     str("grapple", "1", b, 128); grapOn = atoi(b) != 0; str("grapple_pull_method", "1", b, 128); grapMethod = atoi(b) == 2 ? 2 : 1;   /* the grappling hook: 1 = Jin's velocity, 2 = his position */
-    grapCfg.sideM = flt("grapple_chest_side_m", 0.12f, -0.4f, 0.4f); grapCfg.downM = flt("grapple_chest_down_m", 0.40f, 0.1f, 0.9f); grapCfg.fwdM = flt("grapple_chest_fwd_m", 0.10f, -0.3f, 0.4f);
-    grapCfg.grabM = flt("grapple_grab_m", 0.15f, 0.04f, 0.4f); grapRangeM = flt("grapple_range_m", 40.0f, 2.0f, 150.0f); grapSpeed = flt("grapple_speed_mps", 15.0f, 1.0f, 60.0f);
+    grapCfg.sideM = flt("grapple_chest_side_m", 0.15f, -0.4f, 0.4f); grapCfg.downM = flt("grapple_chest_down_m", 0.30f, 0.1f, 0.9f); grapCfg.fwdM = flt("grapple_chest_fwd_m", 0.08f, -0.3f, 0.4f);
+    grapCfg.grabM = flt("grapple_grab_m", 0.18f, 0.04f, 0.4f); grapRangeM = flt("grapple_range_m", 40.0f, 2.0f, 150.0f); grapSpeed = flt("grapple_speed_mps", 15.0f, 1.0f, 60.0f);
     str("throw_gadgets", "1", b, 128); gwOn = atoi(b) != 0;   /* 0.22.80 the ghost weapons from the pouch behind your back */
     str("throw_quick_at_hip", "1", b, 128); thrQuickHip = atoi(b) != 0;   /* 0.22.92 kunai / sticky / smoke at the hip (X / Y), the pouch for the aimed three */
     str("throw_arc_mode", "1", b, 128); thrCfg.arcMode = atoi(b) < 0 ? 0 : atoi(b) > 3 ? 3 : atoi(b);   /* 0.22.80 0 off, 1 the free hand raised, 2 its trigger, 3 always */
@@ -1643,6 +1643,12 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
             grapHeld = grapSys.held ? 1 : 0;
             if (go.took) { pulseGrab(1, 1.0f, 120); logf("GRAPPLE: taken from the chest"); }
             if (go.dropped) logf("GRAPPLE: put away");
+            if (go.pressed && !go.took && go.distM < 0.5f) {   // a near miss: where the hand was, and what refused it
+                float rr[3], ff[3]; bow::yawBasis(head.q, rr, ff); const float d[3] = {gi.hand[0] - head.p[0], gi.hand[1] - head.p[1], gi.hand[2] - head.p[2]};
+                logf("GRAPPLE: right grip closed %.0f cm from the chest point (grab %.0f cm) - the hand %.0f cm right, %.0f cm below, %.0f cm ahead of the headset | %s%s%s%s%s",
+                     go.distM * 100.0f, grapCfg.grabM * 100.0f, 100.0f * (d[0] * rr[0] + d[2] * rr[2]), -100.0f * d[1], 100.0f * (d[0] * ff[0] + d[2] * ff[2]),
+                     go.distM > grapCfg.grabM ? "too far " : "", thrKatanaFree.load() ? "" : "katana drawn or hand on its hilt ", thrAllowed.load() && hv && !ctxFlat ? "" : "not in play ",
+                     bowHeld.load() ? "bow held " : "", thrOn && thrSys.h[1].held != thr::NONE ? "a throwable in the hand" : ""); }
             if (go.fired) { grapFireSeq++; pulse(1, 0.8f, 60); } } }
     if (thrOn) {   // 0.22.57 throwables (throw.h): stepped once per new pose snapshot, at the poses' own display time
         static LONG64 thrSmp = -1; static int64_t t0 = 0; int64_t it = 0; gvRead(&S->inSeq, [&] { it = S->inTime; });
