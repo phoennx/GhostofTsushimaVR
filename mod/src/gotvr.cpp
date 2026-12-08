@@ -11310,10 +11310,10 @@ namespace gdw { static bool nativeGuardWillPlay(u8 *enemy); static bool dropWant
 #endif
 static u64 hHandleHit(u8 *ch, u8 *d) {
     // The grappling hook breaks a fall: the landing's damage (a hit on Jin with flags exactly 0x41, damage at +0x94; a deadly fall is
-    // 0x400001 with -FLT_MAX; enemies' blows carry other bits) is zeroed while the hook's guard lasts, a deadly one made an ordinary landing
-    // first - the reaction is still the game's (grapple_game.inc)
-    if (ch && ch == fp::heroPtr() && d && readable(d, 0xA8)) { u32 &fl = *(u32 *)(d + 0x90);
-        if ((fl == 0x41 || fl == 0x400001) && grapple_game::absorbFall(rdF(d + 0x94), fl == 0x400001)) { fl = 0x41; for (int k = 0; k < 5; k++) *(float *)(d + 0x94 + 4 * k) = 0.0f; } }
+    // 0x400001 with -FLT_MAX; enemies' blows carry other bits) never reaches the game while the hook's guard lasts (a zeroed hit still
+    // played the game's hurt reaction and sound); 216 is the game's usual answer (lastRet below). The hard landing itself is Jin's movement, not this hit (grapple_game.inc)
+    if (ch && ch == fp::heroPtr() && d && readable(d, 0xA8)) { const u32 fl = *(const u32 *)(d + 0x90);
+        if ((fl == 0x41 || fl == 0x400001) && grapple_game::absorbFall(rdF(d + 0x94), fl == 0x400001)) return 216; }
     if(vrin::manualThird())return oHandleHit(ch,d);
     // 0.22.118 GUARD RESEARCH R3 (flat, debug_guard_research): Jin's blows reach the enemy here (0.22.117 looked at HitSubmit, which Jin's never pass);
     // each is logged with Jin's last action and the outcome the contact took (Jin's attack result, hero +0x9C8 -> +0x570 -> +0x678 -> +0x28); with the
