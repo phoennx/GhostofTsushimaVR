@@ -45,11 +45,12 @@ struct Sys {
         gripWas = gripClosed; trigWas = trigDown;
     }
 };
-// The pull's stop rule: arrived, out of time, or no longer moving (a wall, the game holding Jin).
+// The pull's stop rule: arrived, out of time, or no longer moving (a wall, the game holding Jin): under 5 cm over a full 0.3 s window
+// (movedM: since the window began windowS ago).
 static inline const char *pullEnd(float leftM, float arriveM, float elapsedS, float limitS, float movedM, float windowS) {
     if (leftM <= arriveM) return "arrived";
     if (elapsedS >= limitS) return "out of time";
-    if (elapsedS >= windowS && movedM < 0.05f) return "blocked";
+    if (windowS >= 0.3f && movedM < 0.05f) return "blocked";
     return nullptr;
 }
 static inline bool selfTest() {
@@ -64,7 +65,8 @@ static inline bool selfTest() {
     in.trig = 0; s.step(in, c, o); in.grip = 0; s.step(in, c, o); ok &= !s.held && o.dropped;
     in.hand[0] += 0.3f; in.grip = 1; s.step(in, c, o); ok &= !s.held;  // away from the chest
     in.hand[0] = p[0]; in.grip = 0; s.step(in, c, o); in.allowed = false; in.grip = 1; s.step(in, c, o); ok &= !s.held;
-    ok &= pullEnd(0.2f, 0.5f, 0.1f, 2, 0, 0.3f) && !pullEnd(5, 0.5f, 0.1f, 2, 0, 0.3f) && pullEnd(5, 0.5f, 0.4f, 2, 0.01f, 0.3f) && pullEnd(5, 0.5f, 2.1f, 2, 1, 0.3f);
+    ok &= pullEnd(0.2f, 0.5f, 0.1f, 2, 0, 0) && !pullEnd(5, 0.5f, 0, 2, 0, 0) && !pullEnd(5, 0.5f, 0.2f, 2, 0, 0.2f);   // arrived; the first tick and a young window are not "blocked"
+    ok &= pullEnd(5, 0.5f, 0.4f, 2, 0.01f, 0.3f) && !pullEnd(5, 0.5f, 0.4f, 2, 1, 0.3f) && pullEnd(5, 0.5f, 2.1f, 2, 1, 0.1f);
     return ok;
 }
 } // namespace grapple

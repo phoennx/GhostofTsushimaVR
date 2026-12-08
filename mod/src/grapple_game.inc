@@ -1,8 +1,9 @@
 // The grappling hook, game side (grapple.h decides when it is held and fired, from the controllers).
 //  - aim: each tick the right controller's ray (room -> world, wmap) is cast once with the engine's own synchronous segment query, on the
 //    tick thread right after one of the game's own (contact_native's hook calls afterWorldQuery); Jin and what he carries are left out.
-//  - reticle: the hit, a little toward you so the scene's depth does not hide it, is published every tick (GvShared::grapple) and drawn by
-//    the host's world spark overlay as a small light of constant angular size; nothing hit within grapple_range_m = no reticle.
+//  - reticle: published every tick while held (GvShared::grapple) and drawn by the host's world spark overlay: a thin line from the hand
+//    (event.normal carries the hand, in metres) to the hit, a little toward you so the surface's own depth does not hide it, with a small
+//    light of constant angular size on it (power 1); nothing hit within grapple_range_m = the line alone, to its end (power 0.5).
 //  - pull: the trigger fired at a hit pulls Jin toward it (a little off the surface, along its normal) at grapple_speed_mps, until he is
 //    within 0.5 m, stops moving (0.3 s under 5 cm), runs out of time, leaves play, or the hook is put away.
 //    grapple_pull_method 1 (default) sets his velocity (+0x1E0, the float3 projectiles fly by), 2 moves his position (+0x180) by each
@@ -57,12 +58,13 @@ static void tick() {
             for (int k = 0; k < 3; k++) { rayFrom[k] = fw[k]; rayTo[k] = fw[k] + dir[k] * vrin::grapRangeM * U; }
             if (want.exchange(1)) nNoQuery++; }   // still set: the last tick had no world query to ride on
     } else want = 0;
-    if (aimed && dirOk && S && g_cfg.unitsPerM > 0) {   // the reticle, pulled toward you so the surface's own depth does not hide it
-        const float d = sqrtf((hitP[0] - rayFrom[0]) * (hitP[0] - rayFrom[0]) + (hitP[1] - rayFrom[1]) * (hitP[1] - rayFrom[1]) + (hitP[2] - rayFrom[2]) * (hitP[2] - rayFrom[2]));
+    if (dirOk && S && g_cfg.unitsPerM > 0) {   // the line and the reticle, the end pulled toward you so the surface's own depth does not hide it
+        const float *end = aimed ? hitP : rayTo;
+        const float d = sqrtf((end[0] - rayFrom[0]) * (end[0] - rayFrom[0]) + (end[1] - rayFrom[1]) * (end[1] - rayFrom[1]) + (end[2] - rayFrom[2]) * (end[2] - rayFrom[2]));
         const float back = 0.05f * U + 0.03f * d; static u64 serial = 0;
-        world_spark_event::Event e{}; e.units = g_cfg.unitsPerM; e.power = 1; e.id = ++serial; e.issuedMs = now;
+        world_spark_event::Event e{}; e.units = g_cfg.unitsPerM; e.power = aimed ? 1.0f : 0.5f; e.id = ++serial; e.issuedMs = now;
         e.epoch = g_renderEpoch.load(); e.localOrigin = g_consumedLocalOrigin.load(std::memory_order_acquire);
-        for (int k = 0; k < 3; k++) { e.point[k] = (hitP[k] - dir[k] * back) / e.units; e.normal[k] = -dir[k]; }
+        for (int k = 0; k < 3; k++) { e.point[k] = (end[k] - dir[k] * back) / e.units; e.normal[k] = rayFrom[k] / e.units; }
         gvPublishGrapple(S, e); shown = true;
     } else hide();
     if (held) { static u64 told = 0; if (now - told > 1000) { told = now;
