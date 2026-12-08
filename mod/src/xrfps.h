@@ -4,7 +4,7 @@
 // once a second - the RATE WARNING numbers, live. Painted with GDI like the wrist gauge (xrgauge.h), only when the numbers change.
 #pragma once
 namespace fps {
-static const u32 W = 256, H = 80;
+static const u32 W = 368, H = 80;   // "120 / 120 fps" is 320 px wide in the 52 px font, plus the rounded plate's margins
 static Chain sc; static bool on = false, tried = false, swapRB = false, haveImage = false; static ID3D12Resource *up[3] = {}; static D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{}; static u64 upSize = 0;
 static HDC dc = nullptr; static HBITMAP bmp = nullptr; static HFONT font = nullptr; static u32 *px = nullptr;
 static u32 game = 0, disp = 0, drawnGame = ~0u, drawnDisp = ~0u;

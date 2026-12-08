@@ -2068,7 +2068,7 @@ static void frame() {
     if (fps::on && fps::haveImage && fps::sc.everReleased && useGame && !theatre && layerOk && nLayers < g_maxLayers) {   // vr_fps_counter, low in the right of the view
         fpq.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT; fpq.space = viewSp; fpq.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
         fpq.subImage.swapchain = fps::sc.sc; fpq.subImage.imageRect = {{0, 0}, {(int32_t)fps::W, (int32_t)fps::H}};
-        fpq.pose.orientation.w = 1; fpq.pose.position = {0.26f, -0.20f, -0.8f}; fpq.size = {0.096f, 0.096f * (float)fps::H / (float)fps::W};
+        fpq.pose.orientation.w = 1; fpq.pose.position = {0.26f, -0.20f, -0.8f}; fpq.size = {0.138f, 0.138f * (float)fps::H / (float)fps::W};   // 0.375 mm a texel, as before the plate widened for three digits
         layers[nLayers++] = (XrCompositionLayerBaseHeader *)&fpq;
     }
     bool fadeSubmitted=false;
