@@ -1223,7 +1223,6 @@ static int g_cutWarmHold = 1; static std::atomic<int> g_cutPairHold{0}; static s
 
 // ---------------- shared block with GoTVRHost.exe ----------------
 static GvShared *S; static HANDLE g_map, g_hostProc;
-#include "afw_latency.h"   // AFW LATENCY/10s: each AFW eye image's pose -> tick end -> Present -> GPU done (measurement only)
 static bool hostFresh() { return S && S->hostState == GV_HOST_RUNNING && (u64)GetTickCount64() - (u64)S->hostBeat < 1000; }
 #ifndef _XINPUT_H_
 struct XINPUT_GAMEPAD { WORD wButtons; BYTE bLeftTrigger, bRightTrigger; SHORT sThumbLX, sThumbLY, sThumbRX, sThumbRY; };
@@ -5044,7 +5043,7 @@ static void hGameTickBody() {
     if (!freeze) grapple_game::tick();
     if (g_gptIni && g_zPhase.load() < 0 && !g_afw.load()) tsp::begin(freeze ? 1 : 0);   // 0.22.158 S1
     runNativeGameTick(); tsp::end();
-    { const u64 tD = afwt::us(); afwt::gameUs += tD - tC; afwt::mx(afwt::gameMax, tD - tC); afwt::tGameEnd = tD; if (!freeze && g_afw.load() && S && S->afwOn) afwlat::ticked(frameCtr(), tC, tD); }
+    { const u64 tD = afwt::us(); afwt::gameUs += tD - tC; afwt::mx(afwt::gameMax, tD - tC); afwt::tGameEnd = tD; }
     if (freeze) { g_freezeNow = 0; g_lockGame = false; memcpy(clk, saved, sizeof saved); }   // the next tick's early code sees tick A's steps again
     else { u64 t0 = afwt::us(), t1; cbt::tick(); t1 = afwt::us(); afwt::cbtUs += t1 - t0; arrow::tick(); t0 = afwt::us(); afwt::arrUs += t0 - t1; bowaim::tick(); t1 = afwt::us(); afwt::bowUs += t1 - t0; thrk::tick(); afwt::thrUs += afwt::us() - t1; bowaim::gwfly::tick(); if (g_thrRes) thrr::tick(); }   /* 0.22.93 research commands in VR (debug_throw_research only) */   // 0.22.77 timed   // 0.18.47 the katana's blows (queued during this simulated tick) - never inside a frozen one; 0.19.63 the arrow's line
     // 0.22.58 (docs/AFW_REVIEW_0_22_56.md 2.2 proposed eye = ticket & 1): the eye stays strictly alternating, and each image now carries its ticket (GvSlot)
@@ -29763,7 +29762,6 @@ static void replayDesktop(u32 frame){
     slot.written=fenceVal=serial;held.complete(serial);
 }
 static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
-    const u64 latPres = afwt::us();   // AFW LATENCY: the native Present
     struct HeroClearOnExit {u32 frame;~HeroClearOnExit(){nh::clearSkipped(dev,q,frame);}} heroClearOnExit{frame};
     uidump::poll(fence); nh::dumpPoll(fence);   // 0.22.166 nhdump research
     if (nh::holdFrame(frame)) return;   // 0.22.166 a hidden tick of the hero probe (Jin hidden): not shown
@@ -29992,7 +29990,6 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
     ID3D12CommandList *l[] = {cl}; q->ExecuteCommandLists(1, l);
     const u64 v=fenceVal+1; const HRESULT publishSignal=q->Signal(fence,v);
     if(FAILED(publishSignal)){bb->Release();stopPublishing("command signal",publishSignal);return;}
-    const u64 latSig = afwt::us();
     spectatorRead.complete(v);
     if(monitorReady)*monitorReady=wideDone||previous||e==preferred||theatrePacket;
     mirrorTextureWrites[ti]=v;
@@ -30007,7 +30004,6 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
     if(SUCCEEDED(publishClosed)&&SUCCEEDED(publishSignal))taa::haze::submitted(fence,v,e,frame);
 #endif
     fvId[frame & 31].store(frame); fvVal[frame & 31].store(v);   // 0.22.2 this frame's GPU work is done once the fence reaches v (same queue, after it)
-    if (pk.afwRender && pk.valid && !pk.flat && pk.eye >= 0) afwlat::submitted(frame, fence, v, completed, latPres, latSig);
     if (obLi >= 0) ob::commit(obLi, v, (g_cfg.xr == 4 && pk.valid && pk.phase == 1) ? frame - 1 : frame);
     nh::commit(nhLi, v, (g_cfg.xr == 4 && pk.valid && pk.phase == 1) ? frame - 1 : frame);   // 0.22.166 the hero layer: eye A's fence   // 0.22.108 its slot: eye A's fence and frame tag (the GvSlot's)
     if (uiK >= 0) ::wui::publish(uiK, frame);   /* 0.19.49 the world-space UI elements of this UI image, before its slot */
