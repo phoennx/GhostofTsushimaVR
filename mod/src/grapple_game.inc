@@ -12,8 +12,8 @@
 //  - obstacles: the pull and the momentum both stop as soon as the game holds Jin back (grapple::Progress: under 40 % of the step asked,
 //    three ticks running) - pushing on made him tunnel into trees.
 //  - fall guard (owner: "jumping off a cliff and using the grapple, I should take no fall damage"): from a pull until Jin has been off the
-//    air (mode 2) for 1 s, the landing's damage is zeroed (absorbFall, from the HandleHit hook: flags 0x41 alone, as every logged fall;
-//    a deadly fall, 0x400001 with -FLT_MAX, is turned into such a landing).
+//    air (mode 2) for 1 s, the landing's hit is not given to the game (absorbFall, from the HandleHit hook: flags 0x41 alone, as every
+//    logged fall, or a deadly fall, 0x400001 with -FLT_MAX) - a zeroed hit still played the game's hurt reaction.
 //    grapple_pull_method 1 (default) sets his velocity (+0x1E0, the float3 projectiles fly by), 2 moves his position (+0x180) by each
 //    tick's step. Both are experimental: the logs (GRAPPLE ...) say what the game did with them.
 namespace grapple_game {
@@ -29,7 +29,7 @@ static std::atomic<bool> fallGuard{false}; static u64 guardGroundAt = 0, guardPu
 static bool absorbFall(float damage, bool deadly) {
     if (!fallGuard.load()) return false;
     if (deadly) logf("GRAPPLE: a deadly fall absorbed (the hook was used in this fall)");
-    else logf("GRAPPLE: fall damage %.1f absorbed (the hook was used in this fall)", -damage);
+    else logf("GRAPPLE: fall damage %.1f absorbed (the hook was used in this fall) - the hit not given to the game", -damage);
     return true;
 }
 static bool filter(void *context, const void *candidate) {   // solid world and other actors; never Jin or what he carries
