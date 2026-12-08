@@ -208,7 +208,7 @@ static const int THR_KUNAI_AMMO = 18;   // the quick-fire ammo kind the game's w
 static int thrSelected() { return g_base ? *(volatile int *)(g_base + GV_RVA(0x1CE2D44)) : -1; }
 // The grappling hook (grapple.h): held, its aim (room: the right controller's pointing ray), each trigger press; read by the game thread (grapple_game.inc)
 static grapple::Cfg grapCfg; static grapple::Sys grapSys; static int grapOn = 1, grapMethod = 1; static float grapRangeM = 40.0f, grapSpeed = 15.0f;
-static std::atomic<int> grapHeld{0}; static std::atomic<float> grapFrom[3] = {}, grapDir[3] = {}; static std::atomic<u64> grapFireSeq{0};
+static std::atomic<int> grapHeld{0}, grapTrig{0}; static std::atomic<float> grapFrom[3] = {}, grapDir[3] = {}; static std::atomic<u64> grapFireSeq{0};
 static bow::Cfg bowCfg; static bow::Sys bowSys; static int bowOn = 1; static u32 bowLongDir = 0x8 /* D-pad right: the long bow */, bowHalfDir = 0x1 /* D-pad up: the half bow (owner) */, bowSwitchDir = 0x8;
 // 0.19.60 where the bow points (room space, unit): the arrow's line from the string hand through the bow hand while one is drawn, else the
 // bow hand's pointing ray; followed through the bow's weight (bow_weight / bow_longbow_weight: seconds of lag, a heavier bow swings slower).
@@ -1640,7 +1640,7 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
             if (grapSys.held) { const float *q = hd[1].aim.q; const float x = q[0], y = q[1], z = q[2], w = q[3];
                 const float d[3] = {-(2 * (x * z + w * y)), -(2 * (y * z - w * x)), -(1 - 2 * (x * x + y * y))};   // -Z of the aim pose
                 for (int k = 0; k < 3; k++) { grapFrom[k] = hd[1].aim.p[k]; grapDir[k] = d[k]; } }
-            grapHeld = grapSys.held ? 1 : 0;
+            grapHeld = grapSys.held ? 1 : 0; grapTrig = grapSys.held && grapSys.trigWas ? 1 : 0;   // the pull lasts while the trigger is held
             if (go.took) { pulseGrab(1, 1.0f, 120); logf("GRAPPLE: taken from the chest"); }
             if (go.dropped) logf("GRAPPLE: put away");
             if (go.pressed && !go.took && go.distM < 0.5f) {   // a near miss: where the hand was, and what refused it
