@@ -4488,17 +4488,13 @@ static int afwPaceStep(LONG t, LONG last, u32 poseValid, bool stalled) {
 // 0.22.58 (review 2.2: "capPace(g_pairCap) still runs on pair-phase 0 in AFW ... the two waits stack"): under AFW pacing the headset's frames are the
 // only pacer - no pair cap, and paceAdapt only measures (it cannot lower a cap onto the pacer). Same conditions as S->afwOn plus afw_pace.
 static bool afwOwnsPacing(int afwPaceIni, int afwOn, int zPhase, bool depthOn, bool flat) { return afwPaceIni && afwOn && zPhase < 0 && depthOn && !flat; }
-// AFW pace wake: the host signals Local\GoTVR_<pid>_pose after each pose publication, so the wait below ends as the pose lands instead of
-// on the next Sleep(1) poll (up to ~1-2 ms late at a 0.5 ms timer - a slice of the 11.1 ms a 90 Hz frame gives the eye's render). The 1 ms
-// timeout keeps the poll as the fallback (an older host never signals); a stale signal only costs one more look at the ticket.
-static HANDLE g_poseEv = nullptr;
 static void afwPace() {
     if (!S || !g_afwPace) return; LONG t = S->poseSeq;
     int st = afwPaceStep(t, g_afwTicket, S->poseValid, g_afwStalled);
     if (st == 0) { g_afwTicket = t; g_afwStalled = false; g_afwPaceFree++; return; }
     if (st == 2) { if (!S->poseValid) g_afwPaceNoPose++; else g_afwPaceUnpaced++; return; }
     LARGE_INTEGER q0, q1, fq; QueryPerformanceCounter(&q0); QueryPerformanceFrequency(&fq); g_afwPaceWaits++;
-    for (;;) { if (g_poseEv) WaitForSingleObject(g_poseEv, 1); else Sleep(1); t = S->poseSeq; QueryPerformanceCounter(&q1);
+    for (;;) { Sleep(1); t = S->poseSeq; QueryPerformanceCounter(&q1);
         st = afwPaceStep(t, g_afwTicket, S->poseValid, false);
         if (st == 0) { g_afwTicket = t; break; }
         if (st == 2) { g_afwPaceNoPose++; break; }   // the pose went invalid while waiting
@@ -30750,7 +30746,6 @@ static bool startHost() {
     wchar_t nm[96]; gvName(nm, 96, GetCurrentProcessId(), nullptr);
     g_map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(GvShared), nm);
     if (!g_map) { logf("host: shared block create failed %lu", GetLastError()); return false; }
-    if (!g_poseEv) { wchar_t en[96]; gvName(en, 96, GetCurrentProcessId(), L"_pose"); g_poseEv = CreateEventW(nullptr, FALSE, FALSE, en); }   // AFW pace wake (afwPace)
     S = (GvShared *)MapViewOfFile(g_map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(GvShared));
     if (!S) return false;
     memset(S, 0, sizeof *S); S->magic = GV_MAGIC; S->version = GV_VERSION; S->gamePid = GetCurrentProcessId(); S->mode = (u32)g_cfg.xr;
