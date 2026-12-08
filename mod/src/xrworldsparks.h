@@ -77,10 +77,11 @@ static Frame record(ID3D12GraphicsCommandList *cmd,const Shown (&shown)[2],const
         world_sparks::Burst burst{};
         world_sparks::Shown images[2]{};
         world_sparks::Camera cameras[2]{};
+        float line[2][2]{};   // the grapple line's depth per eye: at the reticle (head), at the hand (tail)
     } effects[3];
     bool any=false;
     for(int kind=0;kind<3;++kind){
-        const bool drops=kind==1,reticle=kind==2;   // kind 2: the grappling hook's reticle, the flash alone, held as it is aimed
+        const bool drops=kind==1,reticle=kind==2;   // kind 2: the grappling hook's line and reticle, held as it is aimed
         auto &seq=reticle?S->grappleSeq:drops?S->wipeDropletSeq:S->worldSparkSeq;
         world_spark_event::Event event{};
         if(!seq||!gvRead(&seq,[&]{event=reticle?S->grapple:drops?S->wipeDroplet:S->worldSpark;})||!event.id)continue;
@@ -97,10 +98,15 @@ static Frame record(ID3D12GraphicsCommandList *cmd,const Shown (&shown)[2],const
             if(!world_sparks::InCaptureAnchor(camera,s.raw.q,s.raw.p,s.imgPose.q,s.imgPose.p))return out;
             const float th=(tanf(s.fov[1])-tanf(s.fov[0]))*.5f,tv=(tanf(s.fov[2])-tanf(s.fov[3]))*.5f;
             if(reticle){
-                // The same angle at any distance (about 0.5 deg across), bright, never fading while it is published.
-                auto &image=effect.images[e];image=world_sparks::Shown();float scale=0,depth=0;
-                if(world_sparks::ToImage(burst.at,camera,0,&image.flash[0],&image.flash[1],&scale,&depth)){
-                    image.flash[2]=.008f*depth*scale;image.flash[3]=1;image.aspect=th/tv;image.strength=1;
+                // A thin line from the hand (event.normal) to the end, and on a hit (power 1) a light of the same angle at any distance
+                // (about 0.5 deg across); bright, never fading while it is published.
+                auto &image=effect.images[e];image=world_sparks::Shown();image.aspect=th/tv;float x=0,y=0,scale=0,depth=0,hx=0,hy=0,hDepth=0;
+                if(world_sparks::ToImage(burst.at,camera,0,&x,&y,&scale,&depth)){
+                    if(event.power>.75f){image.flash[0]=x;image.flash[1]=y;image.flash[2]=.008f*depth*scale;image.flash[3]=1;image.strength=1;}
+                    if(world_sparks::ToImage(event.normal,camera,0,&hx,&hy,&scale,&hDepth)){
+                        image.streak[0][0]=hx;image.streak[0][1]=hy;image.streak[0][2]=x;image.streak[0][3]=y;
+                        image.look[0][0]=.002f;image.look[0][1]=.6f;effect.line[e][0]=depth;effect.line[e][1]=hDepth;image.strength=1;
+                    }
                 }
             }
             else if(drops)world_sparks::ProjectDrops(burst,effect.age,camera,th,tv,&effect.images[e]);
@@ -146,8 +152,9 @@ static Frame record(ID3D12GraphicsCommandList *cmd,const Shown (&shown)[2],const
                     world_sparks::ToImage(head,camera,0,&unusedX,&unusedY,&scale,&c.depth[k]);
                     world_sparks::ToImage(tail,camera,0,&unusedX,&unusedY,&scale,&c.tailDepth[k]);
                 }
+                if(reticle){c.depth[0]=effect.line[e][0];c.tailDepth[0]=effect.line[e][1];}
                 if(depthOk){c.occlusion[0]=z.nearM;c.occlusion[1]=float(z.w);c.occlusion[2]=float(z.h);}
-                if(world_sparks::Box(image,first,reticle?0:4,!first&&!drops,c.box)){
+                if(world_sparks::Box(image,first,reticle?1:4,!first&&!drops,c.box)){
                     cmd->SetGraphicsRoot32BitConstants(0,48,&c,0);cmd->DrawInstanced(4,1,0,0);
                     if(drops)++out.dropDraws[e];
                 }
