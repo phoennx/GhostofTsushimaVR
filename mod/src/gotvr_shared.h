@@ -13,7 +13,7 @@
 
 #define GV_MAGIC 0x52565447u /* 'GTVR' */
 #define GV_WUI_N 16
-#define GV_VERSION 53u   // 33: 0.22.186 / host 0.18.61 R3-3 the grips each eye image's hands were posed from (GvSlotX::grip / gripOk; guide 4.7, rule 2's rigid move); 32: 32: 0.22.183 / host 0.18.55 R3-2 each eye image's raw XR pose and its world anchor (GvSlot::raw / ancO / ancL / ancOk - afwmotion.h); 31: 0.22.157 / host 0.18.32 W2 each eye image's motion vectors (mvOn, mvW/H/Frame, names _mv<i>, R16G16_FLOAT); 30: 30: 0.22.108 / host 0.18.27 the other eye's layer (GvLayer, Plan B transparents / the near pass); 29: 0.22.89 the world-UI element set holds 16 (GV_WUI_N)
+#define GV_VERSION 54u   // 54: the grappling hook's reticle (grappleSeq / grapple, drawn by the world spark overlay); 33: 0.22.186 / host 0.18.61 R3-3 the grips each eye image's hands were posed from (GvSlotX::grip / gripOk; guide 4.7, rule 2's rigid move); 32: 32: 0.22.183 / host 0.18.55 R3-2 each eye image's raw XR pose and its world anchor (GvSlot::raw / ancO / ancL / ancOk - afwmotion.h); 31: 0.22.157 / host 0.18.32 W2 each eye image's motion vectors (mvOn, mvW/H/Frame, names _mv<i>, R16G16_FLOAT); 30: 30: 0.22.108 / host 0.18.27 the other eye's layer (GvLayer, Plan B transparents / the near pass); 29: 0.22.89 the world-UI element set holds 16 (GV_WUI_N)
 #define GV_LAYCOUNT 3        /* v30: other-eye layer images (round-robin like the eye images), names Local\GoTVR_<pid>_g<gen>_lay<i> (RGBA16F) and _lzd<i> (R32F) */
 #define GV_TEXCOUNT 6        /* 2 eyes x 3 buffers (game writes round-robin, never waits on the host) */
 #define GV_UITEX 3           /* v8: UI-layer images, own size (the UI target's), names Local\GoTVR_<pid>_u<uiGen>_ui<i> */
@@ -269,7 +269,9 @@ struct GvShared {
     vrprompt::Localized controllerPromptNames;
     alignas(8) volatile LONG wipeDropletSeq;
     world_spark_event::Event wipeDroplet;
-
+    // v54: the grappling hook's reticle (grapple_game.inc), refreshed every tick while it is aimed at something within reach.
+    alignas(8) volatile LONG grappleSeq;
+    world_spark_event::Event grapple;
 };
 // v30: the old fields keep their v29 offsets (host and DLL ship together, but a reordered field would still be read wrong by a stale tool)
 #ifndef GV_NO_LAYOUT_ASSERT
@@ -355,8 +357,15 @@ inline void gvPublishWorldSpark(GvShared *shared,world_spark_event::Event event,
     shared->worldSpark=event;
     gvWriteEnd(&shared->worldSparkSeq);
 }
-static_assert(offsetof(GvShared,wipeDropletSeq)==8608 && offsetof(GvShared,wipeDroplet)==8616 && sizeof(GvShared)==8672,
+static_assert(offsetof(GvShared,wipeDropletSeq)==8608 && offsetof(GvShared,wipeDroplet)==8616,
               "v53 independent blade wipe effect must append after v52");
+static_assert(offsetof(GvShared,grappleSeq)==8672 && offsetof(GvShared,grapple)==8680 && sizeof(GvShared)==8736,
+              "v54 grappling hook reticle must append after v53");
+inline void gvPublishGrapple(GvShared *shared,const world_spark_event::Event &event){
+    gvWriteBegin(&shared->grappleSeq);
+    shared->grapple=event;
+    gvWriteEnd(&shared->grappleSeq);
+}
 inline void gvPublishWipeDroplets(GvShared *shared,const world_spark_event::Event &event){
     gvWriteBegin(&shared->wipeDropletSeq);
     shared->wipeDroplet=event;

@@ -67,7 +67,7 @@ static bool init(u64 wipeId=0,u64 now=0){
 static Frame record(ID3D12GraphicsCommandList *cmd,const Shown (&shown)[2],const Depth (&depths)[2],
                     bool eligible,u32 epoch,u32 origin,u64 now,int slot){
     Frame out{};
-    if(slot<0||slot>2||(!S->worldSparkSeq&&!S->wipeDropletSeq))return out;
+    if(slot<0||slot>2||(!S->worldSparkSeq&&!S->wipeDropletSeq&&!S->grappleSeq))return out;
     world_spark_event::Eye eyes[2]{};
     for(int e=0;e<2;++e)eyes[e]={shown[e].valid,shown[e].ancOk!=0,shown[e].epoch,shown[e].localOrigin,
                                 (shown[e].flags&(GV_SLOT_FLAT|GV_SLOT_THEATER))!=0};
@@ -77,13 +77,13 @@ static Frame record(ID3D12GraphicsCommandList *cmd,const Shown (&shown)[2],const
         world_sparks::Burst burst{};
         world_sparks::Shown images[2]{};
         world_sparks::Camera cameras[2]{};
-    } effects[2];
+    } effects[3];
     bool any=false;
-    for(int kind=0;kind<2;++kind){
-        const bool drops=kind==1;
-        auto &seq=drops?S->wipeDropletSeq:S->worldSparkSeq;
+    for(int kind=0;kind<3;++kind){
+        const bool drops=kind==1,reticle=kind==2;   // kind 2: the grappling hook's reticle, the flash alone, held as it is aimed
+        auto &seq=reticle?S->grappleSeq:drops?S->wipeDropletSeq:S->worldSparkSeq;
         world_spark_event::Event event{};
-        if(!seq||!gvRead(&seq,[&]{event=drops?S->wipeDroplet:S->worldSpark;})||!event.id)continue;
+        if(!seq||!gvRead(&seq,[&]{event=reticle?S->grapple:drops?S->wipeDroplet:S->worldSpark;})||!event.id)continue;
         if(drops && event.issuedMs && now>=event.issuedMs && now-event.issuedMs<260)out.wipeId=event.id;
         if(!world_spark_event::pair(event,now,epoch,origin,eligible,eyes))continue;
         auto &effect=effects[kind];
@@ -96,7 +96,14 @@ static Frame record(ID3D12GraphicsCommandList *cmd,const Shown (&shown)[2],const
             memcpy(camera.origin,s.ancO,12);memcpy(camera.basis,s.ancL,36);memcpy(camera.q,s.pose.q,16);memcpy(camera.p,s.pose.p,12);memcpy(camera.fov,s.fov,16);camera.units=event.units;
             if(!world_sparks::InCaptureAnchor(camera,s.raw.q,s.raw.p,s.imgPose.q,s.imgPose.p))return out;
             const float th=(tanf(s.fov[1])-tanf(s.fov[0]))*.5f,tv=(tanf(s.fov[2])-tanf(s.fov[3]))*.5f;
-            if(drops)world_sparks::ProjectDrops(burst,effect.age,camera,th,tv,&effect.images[e]);
+            if(reticle){
+                // The same angle at any distance (about 0.5 deg across), bright, never fading while it is published.
+                auto &image=effect.images[e];image=world_sparks::Shown();float scale=0,depth=0;
+                if(world_sparks::ToImage(burst.at,camera,0,&image.flash[0],&image.flash[1],&scale,&depth)){
+                    image.flash[2]=.008f*depth*scale;image.flash[3]=1;image.aspect=th/tv;image.strength=1;
+                }
+            }
+            else if(drops)world_sparks::ProjectDrops(burst,effect.age,camera,th,tv,&effect.images[e]);
             else world_sparks::Project(burst,effect.age,camera,th,tv,&effect.images[e]);
         }
         effect.active=effect.images[0].strength||effect.images[1].strength;
@@ -120,13 +127,13 @@ static Frame record(ID3D12GraphicsCommandList *cmd,const Shown (&shown)[2],const
         const u32 n=slot*2+e;auto cpu=heap->GetCPUDescriptorHandleForHeapStart();cpu.ptr+=SIZE_T(n)*step;dev->CreateShaderResourceView(depthOk?z.image:nullptr,&srv,cpu);
         auto gpu=heap->GetGPUDescriptorHandleForHeapStart();gpu.ptr+=UINT64(n)*step;ID3D12DescriptorHeap *heaps[]={heap};cmd->SetDescriptorHeaps(1,heaps);
         cmd->SetGraphicsRootSignature(root);cmd->SetPipelineState(pipeline);cmd->SetGraphicsRootDescriptorTable(1,gpu);cmd->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-        for(int kind=0;kind<2;++kind){
+        for(int kind=0;kind<3;++kind){
             const auto &effect=effects[kind];if(!effect.active)continue;
-            const bool drops=kind==1;
+            const bool drops=kind==1,reticle=kind==2;
             const auto &image=effect.images[e];const auto &camera=effect.cameras[e];
             const auto &burst=effect.burst;
             const float age=effect.age,tailAge=fmaxf(0,age-(drops?world_sparks::kDropTail:world_sparks::kStreak));
-            for(int first=0;first<(drops?world_sparks::kDrops:world_sparks::kSparks);first+=4){
+            for(int first=0;first<(drops?world_sparks::kDrops:reticle?1:world_sparks::kSparks);first+=4){
                 Constants c{};memcpy(c.streak,image.streak+first,sizeof(c.streak));memcpy(c.look,image.look+first,sizeof(c.look));
                 if(!first&&!drops)memcpy(c.flash,image.flash,16);
                 c.info[0]=image.aspect;c.info[1]=world_sparks::kThinnest;c.info[3]=drops?1.f:0.f;
@@ -140,7 +147,7 @@ static Frame record(ID3D12GraphicsCommandList *cmd,const Shown (&shown)[2],const
                     world_sparks::ToImage(tail,camera,0,&unusedX,&unusedY,&scale,&c.tailDepth[k]);
                 }
                 if(depthOk){c.occlusion[0]=z.nearM;c.occlusion[1]=float(z.w);c.occlusion[2]=float(z.h);}
-                if(world_sparks::Box(image,first,4,!first&&!drops,c.box)){
+                if(world_sparks::Box(image,first,reticle?0:4,!first&&!drops,c.box)){
                     cmd->SetGraphicsRoot32BitConstants(0,48,&c,0);cmd->DrawInstanced(4,1,0,0);
                     if(drops)++out.dropDraws[e];
                 }
