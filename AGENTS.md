@@ -136,6 +136,10 @@ See `docs/BUILDING.md` for options (`MH`, `OXR`, `CC`, `CXX`, `STRIP`, `--payloa
 - Game-backed quick tests (optional, Wine + `GOTVR_TEST_GAME_EXE`): `sh tools/qt.sh <tests>`.
 - Never launch the game, a simulator or a VR session unless I explicitly ask: real testing is done
   by me, on my PC, with the `all-features` branch.
+- When you drive the game yourself and need me (a question, a decision, an action on the headset),
+  first bring the T3 Code window (process `T3 Code (Beta)`, local helper `build/autotest/focus_t3.ps1`)
+  to the foreground: the game window has
+  the focus while you send it keys, so I would not see your message otherwise.
 - On Windows, `python3` may resolve to the Microsoft Store alias. If a script fails with
   "Python was not found", set `PYTHON` to a real interpreter (e.g. `PYTHON=python sh tools/check_publish.sh --all`).
 
