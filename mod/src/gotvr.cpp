@@ -1519,6 +1519,13 @@ static bool holdsLight(const float *b, const float *m) { const int w = snapCur.l
         for (int r = 0; r < 3 && in; r++) { const float l = d[0] * g[r * 3] + d[1] * g[r * 3 + 1] + d[2] * g[r * 3 + 2]; in = l >= b[r] - 1.0f && l <= b[4 + r] + 1.0f; }
         if (in) return true; }
     return false; }
+// The light lists (+0x628 / +0x630) are the engine's GPU upload buffers, mapped write-combined: every plain load from them is an uncached read
+// (~95 lights took ~0.2 ms a render). SSE4.1 streaming loads fetch whole lines; the range is copied once and the copy is read.
+__attribute__((target("sse4.1"))) static void wcCopy16(u8 *dst, const u8 *a, const u8 *z) { for (; a < z; a += 16, dst += 16) _mm_store_si128((__m128i *)dst, _mm_stream_load_si128((__m128i *)a)); }
+static const u8 *wcRead(u8 *buf, const u8 *src, size_t n) {   // buf: 16-aligned, n + 32 bytes; returns src's place in it
+    static const bool sse41 = __builtin_cpu_supports("sse4.1"); if (!sse41) return src;
+    const u8 *a = (const u8 *)((uintptr_t)src & ~(uintptr_t)15), *z = (const u8 *)(((uintptr_t)src + n + 15) & ~(uintptr_t)15);   // whole 16-byte units never leave the readable pages
+    wcCopy16(buf, a, z); return buf + (src - a); }
 static bool isLight(float x, float y, float z, float half, u32 now) { const int sx = 1; (void)sx;
     for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) { u32 i = slot(x + dx * 100.0f, y + dy * 100.0f, z + dz * 100.0f);
         for (int p = 0; p < 16; p++, i = (i + 1) & (N - 1)) { const L &e = tab[i]; const u32 t = e.t.load(std::memory_order_relaxed); if (!t) break; if (now - t > 3000) continue;
@@ -27629,7 +27636,7 @@ typedef void (*FnBatch)(void **, u8 **); static FnBatch oBatch;
 static std::atomic<u64> worldUi{0}; struct BCls { std::atomic<u32> fn; std::atomic<u32> n; }; static BCls bcls[12];
 // 0.22.102 research (near.txt "bcensus 1" / "bskip <hex rva>"): every renderer batch's draw function (vtable slot 8) counted - which class draws
 // the game's throw arc (on while a ghost weapon is aimed) - and one class's batches skipped to prove it
-static std::atomic<u32> gcFn[96], gcN[96]; static std::atomic<u32> g_bskip[4]{};
+static std::atomic<u32> gcFn[96], gcN[96]; static std::atomic<u32> g_bskip[4]{}; static std::atomic<int> g_gcOn{0};   // counted from the first bcensus on (every batch of every render thread)
 // 0.22.102 (owner: "THE THROWING INDICATOR IS ON ALL THE TIME NOW"; simulator, near.txt gwaim + bcensus / bskip): the game's throw arc - the line from the
 // hand to the landing point while a ghost weapon is aimed - is drawn by ONE renderer class, draw function 0x6E5780 (a UI 3D-item class beside UI_WorldDraw
 // 0x6E37D0; 0 batches a second in play, ~6 a frame while aimed). Skipping its batches while the mod holds the game's aim for a ghost weapon's model removed
@@ -27690,7 +27697,7 @@ static void hBatch(void **obj, u8 **rng) {
     nh::collect(obj, rng); hBatchInner(obj, rng); nh::replay(oBatch, obj, rng); }
 static void hBatchInner(void **obj, u8 **rng) {
     u8 *ctx = rng ? rng[0] : nullptr;
-    { void **vt0 = obj ? *(void ***)obj : nullptr; void *d0 = vt0 ? vt0[8] : nullptr; const u32 f0 = d0 ? (u32)((u8 *)d0 - g_base) : 0; gcCount(f0); if (f0 && f0 == g_bdFn.load() && g_bdPhase.load()) bdNote(obj); if (f0 == GV_RVA(0xAB12D0)) { const bool ah = vrin::gwFreezeView.load() != 0 || vrin::gwTestKind.load() > 0; if (!ah) ringBaseNote((u64)obj);
+    { void **vt0 = obj ? *(void ***)obj : nullptr; void *d0 = vt0 ? vt0[8] : nullptr; const u32 f0 = d0 ? (u32)((u8 *)d0 - g_base) : 0; if (g_gcOn.load(std::memory_order_relaxed)) gcCount(f0); if (f0 && f0 == g_bdFn.load() && g_bdPhase.load()) bdNote(obj); if (f0 == GV_RVA(0xAB12D0)) { const bool ah = vrin::gwFreezeView.load() != 0 || vrin::gwTestKind.load() > 0; if (!ah) ringBaseNote((u64)obj);
           else if (ringSkip((u64)obj, true, arcHiddenAim(true, vrin::gwGameArcMode.load(), vrin::gwArcUp.load()), g_hideRing != 0)) { nRingSkipped++;
               static int t = 0; if (t++ < 4 && readable((u8 *)obj, 0x30)) logf("THROW: the landing spot not drawn (class 0xAB12D0 object %p, +0x20 %08x %08x - new since the aim began)", (void *)obj, *(u32 *)((u8 *)obj + 0x20), *(u32 *)((u8 *)obj + 0x24)); return; } } for (auto &b : g_bskip) { const u32 sk = b.load(); if (sk && f0 == sk) return; }
       if (f0 == GV_RVA(0x6E5780) && skipGameArc(f0, arcHiddenAim(vrin::gwFreezeView.load() != 0 || vrin::gwTestKind.load() > 0, vrin::gwGameArcMode.load(), vrin::gwArcUp.load()), g_hideGameArc != 0, arcDrawSig())) { nArcSkipped++; return; } }   // 0.22.104 drawn while your free hand is up
@@ -29181,6 +29188,7 @@ static void take(int eye, int prevGpu) {
     if (eye < 0 || eye > 1) return; u8 *o = g_base + GV_RVA(0x1EBC740); if (!readable(o, 0x6C0)) return; if (g_lightWatch.load(std::memory_order_relaxed)) popWatch(eye, o);
     if (occlights::on.load(std::memory_order_relaxed)) { const u64 c = camA(); const int n = *(const int *)(o + 0x28C) + 1; const u8 *r = *(u8 *const *)(o + 0x628), *h = *(u8 *const *)(o + 0x630); const int m = n < 1024 ? n : 1024;   // 0.22.277 the lights this render holds, by world place
         if (isCam(c) && readable((void *)(c + 0x550), 12) && m > 0 && r && h && readable(r, (size_t)m * 0x74) && readable(h, (size_t)m * 0x50)) { const float *P = (const float *)(c + 0x550); const u32 now = (u32)GetTickCount64();
+            alignas(16) static u8 rb[1024 * 0x74 + 32], hb[1024 * 0x50 + 32]; r = occlights::wcRead(rb, r, (size_t)m * 0x74); h = occlights::wcRead(hb, h, (size_t)m * 0x50);
             for (int i = 0; i < m; i++) { float p[3], rr; memcpy(p, r + (size_t)i * 0x74, 12); memcpy(&rr, h + (size_t)i * 0x50 + 12, 4); occlights::note(p[0] + P[0], p[1] + P[1], p[2] + P[2], rr, now); } occlights::publish(now); }
         static u64 last = 0; const u64 nw = GetTickCount64(); if (eye == 1 && nw - last >= 10000) { last = nw; logf("OCCLIGHTS/10s: boxes the occlusion test called hidden %llu, of them lights kept visible %llu (cull_occ_lights %d)", (unsigned long long)occlights::nTested.exchange(0), (unsigned long long)occlights::nKept.exchange(0), occlights::on.load()); } }
     if (!g_eyeFlashIni) return;
@@ -32670,7 +32678,7 @@ static void fileTick(const wchar_t *dir) {   // GoTVR\near.txt (simulator A/B, n
         if (!strcmp(k,"menurelease")) {vrin::menuReleaseEnabled=atoi(v)!=0;logf("VR TEST: menu press release quarantine %d",vrin::menuReleaseEnabled.load());continue;}
 #endif
         if (!strcmp(k, "uidump")) { g_nearUiDump = 1; continue; } if (!strcmp(k, "handtick")) { g_nearHandTick = atoi(v) != 0 ? 1 : 0; continue; } if (!strcmp(k, "ptclscan")) { static int last = -1; const int nv = atoi(v); if (nv != last) { last = nv; if (nv > 0) { taa::ptN = 0; taa::ptclScanN = nv; taa::g_ptclScan = nv; logf("PTCLSCAN: near.txt ptclscan %d - scanning the constant blocks of the next %d renders", nv, nv); } } continue; }
-        if (!strcmp(k, "bcensus")) { ui::gcLog(); continue; }
+        if (!strcmp(k, "bcensus")) { if (ui::g_gcOn.exchange(1)) ui::gcLog(); else logf("BATCH CENSUS: counting from now on (bcensus again logs it)"); continue; }
         if (!strcmp(k, "bdump")) { for (int i = 0; i < 64; i++) { ui::g_bdA[i] = 0; ui::g_bdB[i] = 0; } ui::g_bdFn = (u32)strtoul(v, nullptr, 16); ui::g_bdPhase = 1; logf("NEAR: bdump 0x%x - phase 1", ui::g_bdFn.load()); continue; }   /* 0.22.110 */
         if (!strcmp(k, "bphase")) { ui::g_bdPhase = atoi(v); logf("NEAR: bdump phase %d", ui::g_bdPhase.load()); continue; }
         if (!strcmp(k, "blog")) { ui::bdLog(); continue; }
