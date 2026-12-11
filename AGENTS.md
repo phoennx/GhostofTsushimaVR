@@ -168,6 +168,48 @@ packages or virtual gamepads (ViGEm, vgamepad) for this. Local, git-ignored help
 While a test runs, the game window keeps the focus: I should not use the PC. Performance data is in
 `gotvr.log` (`AFWTIME/s`, `AFWPACE/s`, `GPU LOAD` lines) and `host.log`.
 
+### Benchmark protocol
+
+- **Measure only the first 10 s of gameplay** after CONTINUER: a battle starts right after and makes the
+  numbers random. `build/autotest/bench.ps1 -Label <name>` (launch, measure, quit) and
+  `bench_parse.py <GoTVR dir> auto 10` (window = from the first stable "AFW on" second) do this;
+  `bench_series.ps1` alternates builds (`build/perfopt/before|after`). Run-to-run noise is about ±3 %:
+  always alternate before / after, at least 3 runs each.
+- `bench_live.ps1` compares resolve-3 options in **one** session through `GoTVR\hostlive.txt`
+  (`afw_live_keys=1`: `afw_resolve`, `afw_r3_grid`, `afw_r3_early_cpx` and the `afw_live_policy.h` keys).
+- **Quit by killing `GoTVRHost` before the game.** A game killed under a live host is reported as a crash,
+  the launcher opens on its Report page, and Steam then refuses the next launch ("no game window").
+- Headless shader timing (no game): `tools/afw_thin_gpu_test.py --world-cost --baseline <old xrafw3.inc>
+  --size 2208 2208`; it only times mode 0 (smooth). Mode 6 (rough depth) is closer to foliage.
+- Windows' per-process GPU percentages (`GPU LOAD`, `\GPU Engine(*)`) are inflated by contention when
+  the GPU is shared: use them to see who is busy, not as costs. The game runs on `graphics_1`, not `3d`.
+
+### Performance findings (2026-12-11, RTX 5070 Ti, Quest 3 via VD at 120 Hz) - do not retest
+
+Setup: `render_size=2208`, DLSS Quality preset 11 (~1472 px internal, 0.55x the 2688x2880 VD asks for),
+`vr_afw=1`, resolve 3, game graphics already low (shadows / LOD / fog 1). The owner keeps **120 Hz**
+(do not propose 90 Hz again). At 120 Hz the GPU is saturated: the game renders ~90 eye images/s at
+the start of gameplay (77-83 later in battle), so 20-40 % of headset frames get no new image.
+The blur is mostly the low internal resolution; NIS sharpening is already at 100 %.
+
+| Tested | Result |
+|---|---|
+| `features/afw-warp-reuse` (warp cache hit on frames without a new image) | **kept**: 90.3 -> 98.8 renders/s, missed frames 30 -> 23 % (3 + 3 runs) |
+| `features/afw-r3-thin-line` (headless) | bit-exact, rough depth 2.3 -> 1.6 ms; small share in game |
+| `afw_r3_thin_world 0` (hostlive) | warp -0.6 ms (of ~1.9-2.3); quality risk on thin things, owner's call |
+| `afw_r3_edge_refine 0` | warp -0.35 ms; quality risk |
+| `afw_r3_grid 4` | seeds 0.30 -> 0.18 ms only |
+| `afw_r3_world_detail 0`, `afw_r3_rescue_miss_only 1` | no measurable gain |
+| `afw_resolve 1` | warp ~0.8-1.0 ms, renders 80 -> 104/s in one session; older quality, owner's call |
+| `afw_depth_layer=0` + `xr_depth_layer=0` | no gain (98.5 vs 98.8) - keep the depth layer |
+| Game window small (480x300) / minimized | no gain / minimized pauses the game (DWM's ~29 % is contention, not cost) |
+| Half-size resolve 3 decisions (`afw-r3-half-res`, earlier) | slower (resolve ~3.2 ms): reverted |
+
+Remaining costs and ideas not tried: the thin-world rescue is still ~55 % of the resolve 3 shader on
+rough depth (a precomputed per-source "thin texel" mask could skip it exactly); VD Streamer itself
+uses ~45 % compute + 32 % 3D + encode at its 2688x2880 quality (a lower VD quality is untested,
+set on the headset by the owner); Steam's friends window and T3 Code take ~5 % GPU each.
+
 ## Code style
 
 **Code must be simple and optimized.** Prefer the smallest, most readable change that solves the
