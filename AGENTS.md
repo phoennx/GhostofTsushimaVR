@@ -138,10 +138,35 @@ See `docs/BUILDING.md` for options (`MH`, `OXR`, `CC`, `CXX`, `STRIP`, `--payloa
   by me, on my PC, with the `all-features` branch.
 - When you drive the game yourself and need me (a question, a decision, an action on the headset),
   first bring the T3 Code window (process `T3 Code (Beta)`, local helper `build/autotest/focus_t3.ps1`)
-  to the foreground: the game window has
-  the focus while you send it keys, so I would not see your message otherwise.
+  to the foreground: the game window has the focus while you send it keys, so I would not see your
+  message otherwise.
 - On Windows, `python3` may resolve to the Microsoft Store alias. If a script fails with
   "Python was not found", set `PYTHON` to a real interpreter (e.g. `PYTHON=python sh tools/check_publish.sh --all`).
+
+### Launching the game yourself (when I ask for it, e.g. for performance tests)
+
+The game folder is `gameDir` in `%LOCALAPPDATA%\GoTVR\Launcher\launcher.json`; the mod's files and logs
+are in its `GoTVR\` subfolder (`gotvr.ini`, `gotvr.log`, `host.log`). Install the build you want to test
+there first (keep a backup of the files you replace).
+
+1. **Headset**: the OpenXR runtime is Virtual Desktop (Quest 3). VD must be running on the headset and
+   connected, otherwise `host.log` shows `xrGetSystem -> XR_ERROR_FORM_FACTOR_UNAVAILABLE` / "waiting for
+   headset" and the game only runs flat. If so, ask me (see the T3 Code rule above).
+2. **Launch** like the launcher does: `Start-Process "steam://rungameid/2215430"`. Make sure
+   `GhostOfTsushima` and `GoTVRHost` are not already running.
+3. **Skip the intro**: once the game window exists, press **Esc** about once a second for ~25 s.
+   The main menu then shows ~17 s after the window (~60 s without it); Esc on the main menu does nothing.
+4. **Load the save**: press **Enter** ("CONTINUER" is selected by default); gameplay starts ~20 s later.
+5. **Check**: `host.log` must show `system: Meta Quest 3` and `session state -> 5` (focused);
+   take a screenshot of the game window to confirm where you are.
+
+Keys must be sent as hardware scan codes (`SendInput` with `KEYEVENTF_SCANCODE`) after
+`SetForegroundWindow` on the game window; the game ignores virtual-key-only input. Do not install
+packages or virtual gamepads (ViGEm, vgamepad) for this. Local, git-ignored helpers in `build/autotest/`:
+`launch_skip.ps1` (steps 2-5, `-NoContinue` stops at the menu), `gotkeys.ps1 -Keys Esc,Enter,wait1000
+-Shot <png>` (keys + screenshot), `focus_t3.ps1`. Recreate them from these notes if they are missing.
+While a test runs, the game window keeps the focus: I should not use the PC. Performance data is in
+`gotvr.log` (`AFWTIME/s`, `AFWPACE/s`, `GPU LOAD` lines) and `host.log`.
 
 ## Code style
 
