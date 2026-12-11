@@ -226,12 +226,20 @@ Setup: `xr=4`, `vr_same_frame=1`, `vr_afw=0`, `render_size=2208`, DLSS Quality p
   pairs/s unchanged (75.5 -> 75.7, noise), worst gap between images 17.9 -> 14.1 ms, per-second max gap
   11.4 -> 10.2 ms (better in 4/4). What is left: memory checks (`readable` + ~150 safe-copy faults/s
   through the exception dispatcher, ~3 %), `z0::hPEInner` ~0.9 %.
-- Bigger gains would mean skipping more of the game's right-eye work (quality risk, owner's call).
+- Where the game thread's time goes (census=1, `Z0STEP/10s`): the right render ~6.2 ms a pair, of it step 42
+  (0x59FA60, the main view's passes) 3.6 ms. Blocked ~3.2 ms a tick: ~1.9 ms job-group waits (exe+0x577699) and
+  ~1.3 ms a **GPU fence wait** (exe+0x4F9B6E: SetEventOnCompletion + WaitForSingleObject). The CPU and the GPU
+  take turns being the limit (two eye-frames in flight), so CPU time saved alone becomes waiting.
+- Live A/B in one session (`live_ab.ps1`, 5 x 12 s windows each, ~72 pairs/s in a fight): `near.txt
+  shadowowner 1` no gain (71.9 vs 71.8); `perf.txt lod 0.75` +1.6 % (73.0) - not worth the LOD loss.
+- Bigger gains would mean skipping more of the game's right-eye work (quality risk, owner's call) or
+  less GPU work that does not scale with resolution (DLSS output, shadows, VD's encode on the same GPU).
 - `near.txt gputime 1` (GPU pass timer) crashed the game in `sl.dlss_g.dll` once, ~8 s after it was
   turned on: do not use it for benchmarks.
 - Tools (local, `build/autotest/`): `bench_native.ps1 -Label <n> -Build <dir> [-IniSet k=v]` (installs
   a build + the saved `bench/gotvr.ini.native-user`, measures the first 10 s), `bench_native_series.ps1`
-  (alternates `build/perfopt/na|nb`), `bench_native_parse.py`, `prof_native.ps1` (`near.txt modprof 1`,
+  (alternates `build/perfopt/na|nb`), `bench_native_parse.py`, `live_ab.ps1` + `live_ab_parse.py` (live variants in one session),
+  `prof_native.ps1` (`near.txt modprof 1`,
   the sampling profiler; resolve GoTVR offsets with `nm` on the same build). PowerShell 5's `Tee-Object`
   writes UTF-16: re-run the parser on the saved logs to read the JSON.
 
