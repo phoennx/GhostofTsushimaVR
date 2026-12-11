@@ -53,15 +53,25 @@ static void constants(float k[kConsts], const Cam &a, const Cam *b, const GvPose
     k[60] = (float)W; k[61] = (float)H; k[62] = (float)a.dW; k[63] = (float)a.dH;
     k[64] = (float)a.dW; k[65] = (float)a.dH; k[66] = b ? (float)b->dW : 0.0f; k[67] = b ? (float)b->dH : 0.0f;
     k[68] = agree; k[69] = (float)dbg; k[70] = b ? 1.0f : 0.0f; k[71] = (float)fillR; k[72] = blend; k[73] = edge; k[74] = reject; k[75] = trans; }
-// the other eye's pose for the SAME moment as src: src's pose moved by the current eye-to-eye offset (from xrLocateViews)
+static void qmulE(const float *a, const float *b, float *o) { o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]; o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1]; o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0]; o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3]; }
+static void qrotE(const float *q, const float *v, float *o) { const float p[4] = {v[0], v[1], v[2], 0}, qc[4] = {-q[0], -q[1], -q[2], q[3]}; float t[4], u[4]; qmulE(q, p, t); qmulE(t, qc, u); o[0] = u[0]; o[1] = u[1]; o[2] = u[2]; }
+// The eye-to-eye offset rel = inv(va) * vb (from xrLocateViews), in eye a's frame. hold() keeps the last offset while the new one differs only
+// by tracking noise (under 0.02 mm / ~0.001 deg): the other eye's warp target is then bit-identical on a headset frame without a new game image,
+// so the warp's cache shows its last result again instead of re-warping the same two images (~2 ms GPU each, on 15-40 % of frames at 120 Hz).
+struct EyeOffset { float q[4] = {0, 0, 0, 1}, p[3] = {}; bool ok = false;
+    void set(const float va_q[4], const float va_p[3], const float vb_q[4], const float vb_p[3]) {
+        const float qai[4] = {-va_q[0], -va_q[1], -va_q[2], va_q[3]}; qmulE(qai, vb_q, q);
+        const float dpw[3] = {vb_p[0] - va_p[0], vb_p[1] - va_p[1], vb_p[2] - va_p[2]}; qrotE(qai, dpw, p); ok = true; }
+    void hold(const float va_q[4], const float va_p[3], const float vb_q[4], const float vb_p[3]) {
+        EyeOffset n; n.set(va_q, va_p, vb_q, vb_p); bool same = ok;
+        for (int i = 0; i < 4; i++) same = same && fabsf(n.q[i] - q[i]) < 1e-5f;
+        for (int i = 0; i < 3; i++) same = same && fabsf(n.p[i] - p[i]) < 2e-5f;
+        if (!same) *this = n; } };
+// the other eye's pose for the SAME moment as src: src's pose moved by the eye-to-eye offset
+static GvPose otherEye(const GvPose &src, const EyeOffset &rel) {
+    GvPose o{}; qmulE(src.q, rel.q, o.q); float dw[3]; qrotE(src.q, rel.p, dw); for (int i = 0; i < 3; i++) o.p[i] = src.p[i] + dw[i]; return o; }
 static GvPose otherEye(const GvPose &src, const float va_q[4], const float va_p[3], const float vb_q[4], const float vb_p[3]) {
-    // rel = inv(va) * vb ; out = src * rel
-    auto qmul = [](const float *a, const float *b, float *o) { o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]; o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1]; o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0]; o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3]; };
-    auto qrot = [&](const float *q, const float *v, float *o) { const float p[4] = {v[0], v[1], v[2], 0}, qc[4] = {-q[0], -q[1], -q[2], q[3]}; float t[4], u[4]; qmul(q, p, t); qmul(t, qc, u); o[0] = u[0]; o[1] = u[1]; o[2] = u[2]; };
-    const float *qa = va_q, *qb = vb_q;
-    const float qai[4] = {-qa[0], -qa[1], -qa[2], qa[3]}; float qr[4]; qmul(qai, qb, qr);
-    const float dpw[3] = {vb_p[0] - va_p[0], vb_p[1] - va_p[1], vb_p[2] - va_p[2]}; float dpl[3]; qrot(qai, dpw, dpl);   // the offset in eye a's frame
-    GvPose o{}; qmul(src.q, qr, o.q); float dw[3]; qrot(src.q, dpl, dw); for (int i = 0; i < 3; i++) o.p[i] = src.p[i] + dw[i]; return o; }
+    EyeOffset rel; rel.set(va_q, va_p, vb_q, vb_p); return otherEye(src, rel); }
 // ---- the shaders' equations in C++ (xrafw.h kSrc) ----
 static void rotR(const float *c, const float v[3], float o[3]) { for (int i = 0; i < 3; i++) o[i] = c[4 + 4 * i] * v[0] + c[5 + 4 * i] * v[1] + c[6 + 4 * i] * v[2]; }   // R v
 static void rotT(const float *c, const float v[3], float o[3]) { for (int i = 0; i < 3; i++) o[i] = c[4 + i] * v[0] + c[8 + i] * v[1] + c[12 + i] * v[2]; }                 // R^T v
