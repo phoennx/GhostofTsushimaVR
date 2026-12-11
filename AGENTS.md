@@ -210,6 +210,31 @@ rough depth (a precomputed per-source "thin texel" mask could skip it exactly); 
 uses ~45 % compute + 32 % 3D + encode at its 2688x2880 quality (a lower VD quality is untested,
 set on the headset by the owner); Steam's friends window and T3 Code take ~5 % GPU each.
 
+### Native stereo findings (2026-12-11, same PC, VD at 90 Hz) - do not retest
+
+Setup: `xr=4`, `vr_same_frame=1`, `vr_afw=0`, `render_size=2208`, DLSS Quality preset 11. The game makes
+~75 pairs/s for 90 headset frames/s (~17 % of headset frames repeat the last pair).
+
+- **CPU-bound, not GPU-bound**: `render_size=1600` (about half the pixels) only gives 75 -> 81 pairs/s.
+- **The game's own frame is the limit**: the game thread runs a full tick per eye; ~41 % of its time
+  is waits on the game's own job groups (exe+0x577699 frame slot, the frame-end job wait in both renders,
+  ~1 ms each), ~18 % in the GPU driver (the game's own command recording), ~30 % game code. The 7
+  workers are ~80 % idle (a serial job chain). Game-thread time the mod frees turns into waiting.
+- **Mod overhead on the game thread** was ~5.5 %, now ~2.5-3.5 % (`features/native-stereo-cpu-trim`).
+  The `occlights` table read the engine's light lists from write-combined GPU upload memory (~0.2 ms a
+  render), and the research batch census ran on every draw batch. Result over 4 + 4 alternated runs:
+  pairs/s unchanged (75.5 -> 75.7, noise), worst gap between images 17.9 -> 14.1 ms, per-second max gap
+  11.4 -> 10.2 ms (better in 4/4). What is left: memory checks (`readable` + ~150 safe-copy faults/s
+  through the exception dispatcher, ~3 %), `z0::hPEInner` ~0.9 %.
+- Bigger gains would mean skipping more of the game's right-eye work (quality risk, owner's call).
+- `near.txt gputime 1` (GPU pass timer) crashed the game in `sl.dlss_g.dll` once, ~8 s after it was
+  turned on: do not use it for benchmarks.
+- Tools (local, `build/autotest/`): `bench_native.ps1 -Label <n> -Build <dir> [-IniSet k=v]` (installs
+  a build + the saved `bench/gotvr.ini.native-user`, measures the first 10 s), `bench_native_series.ps1`
+  (alternates `build/perfopt/na|nb`), `bench_native_parse.py`, `prof_native.ps1` (`near.txt modprof 1`,
+  the sampling profiler; resolve GoTVR offsets with `nm` on the same build). PowerShell 5's `Tee-Object`
+  writes UTF-16: re-run the parser on the saved logs to read the JSON.
+
 ## Code style
 
 **Code must be simple and optimized.** Prefer the smallest, most readable change that solves the
