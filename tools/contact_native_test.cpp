@@ -22,6 +22,7 @@ enum MH_STATUS{MH_OK};
 static MH_STATUS MH_CreateHook(void*,void*,void**){return MH_OK;}
 static const char *MH_StatusToString(MH_STATUS){return "fixture";}
 namespace fp {static u8 hero[0x40];static u8 *heroPtr(){return hero;}}
+namespace grapple_game {static void afterWorldQuery(u8*){}}   // the grappling hook's hook on the world queries is not under test
 // This test exercises the real collision collector without opening an audio device.
 static HMODULE g_self=nullptr;
 namespace contact_sound {
