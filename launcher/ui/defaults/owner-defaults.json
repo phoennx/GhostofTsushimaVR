@@ -1,7 +1,7 @@
 {
   "source": "Approved alpha baseline; optional rendering, expensive research and cheats excluded",
   "capturedAt": "2026-12-03T15:29:44.541084+00:00",
-  "sha256": "831914cd2190685108f51fdf2b37e6fd1edf9b18c9ce65059795c81a27166ba0",
+  "sha256": "f4c31decc4611f8347340da235ee1f3bc46782f5926608b94b54264b69fecda4",
   "policy": "Owner-authorized alpha defaults. Existing live INI wins; never applied automatically to an existing file.",
   "values": {
     "particle_upright_basis": "2",
@@ -355,8 +355,8 @@
     "parry_post_defence_ms": "300",
     "parry_offense_clash_cm": "10",
     "enemy_block": "1",
-    "enemy_block_min": "2",
-    "enemy_block_max": "3",
+    "enemy_block_min": "1",
+    "enemy_block_max": "2",
     "enemy_block_window_ms": "2000",
     "enemy_block_guard_ms": "700",
     "enemy_block_heavy_breaks": "1",

@@ -29,6 +29,7 @@
 #include <openxr/openxr_platform.h>
 #include "xr_swapchain_formats.h"
 #include "hud_swapchain_format.h"
+#include "theatre_capture.h"
 #include "host_pipeline_startup.h"
 #include "xr_turbo.h"
 #include <tlhelp32.h>
@@ -39,6 +40,10 @@
 #include "afw_source_view.h"
 #include "aer_pair_reprojection.h"
 #include "afw_history.h"
+#include "afw_input.h"
+#include "afw_ticket_pair.h"
+static afw_ticket_pair::History afwTicketPairs;
+#include "afw_late_pick.h"
 #include "world_ui_frame.h"
 #include "afwmotion.h"   // 0.18.55 R3-2 resolve 3's motion model
 
@@ -50,7 +55,7 @@ static u64 hostCpuUs() {
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 static xr_local_origin::Timeline localOrigin;
-#define HOST_VERSION "GoTVRHost 0.18.99-GoTVRRelease-0.1 (0.18.77: R3-8 compose - the edge rescue only where the main candidate missed (the rescue maps 0.37 -> 0.06 per pixel; R3-8 gate PASS); 0.18.76:0.18.76: owner B by its numbers - afw_r3_grid default 3 (the mixed mesh: the hands at grid 2, the world at 4); 0.18.75:0.18.75: owner C - the other eye's transparents layer composited over resolve 3 with resolve 1's occlusion rule: not where the warped eye shows a surface nearer than the one the layer was tested against (afw_layer_occlusion 1.18, 0 = off); 0.18.74:0.18.74: owner B - afw_r3_grid 3, the mixed seed mesh: grid 2 where the foreground is (a 4-cell with a foreground point among its nine grid-2 points), 4 elsewhere, in two draws (hostlive afw_r3_grid 3); 0.18.73:0.18.73: owner A by its numbers - the exact-eye-pose angle from the quaternion chord (was acos: 0.03 deg read for identical poses, half the presents counted as misses); afw_late_warp stays 0 by default under AFW; 0.18.72: owner A - every present accounted per eye by path (PRESENTS/10s, /60s), the exact-eye-pose check (guide 4.2: declared pose = the pose its content was made for), a plain copy declared with its own image's pose and frustum (afw_copy_own_pose, default 1; was shown[]'s - last present's warp destination on a repeated image), the last 256 presents on hostlive afw_pres_dump N; 0.18.71: audit 0321 FIX 8c - afw_r3_early_px 0 runs the guide's refinement in its own constant-trip loop again; the R3 bench releases its heap on a failed buffer; 0.18.70: R3-8 step 4 by its numbers - afw_r3_grid default 4; 0.18.69: R3-8 step 4 - resolve 3's seed grid as a key (afw_r3_grid 2 = the guide's, 4 = a quarter of the triangles; hostlive); 0.18.68: R3-8 step 2 by its numbers - afw_r3_early_px default 0.5; 0.18.67: R3-8 step 2 - resolve 3's refinement stops once a step lands within afw_r3_early_px of the target (0 = the guide's 3 steps; hostlive afw_r3_early_cpx); 0.18.66: audit 0214 FIX 4 - AFW/10s logs the warp's own VRAM, host frames per s and the display rate; hostlive.txt takes afw_late_warp; 0.18.65: audits 0120 / 0121 - the CPU mirror's behind-the-camera test restored (afwseed mapTo); resolve 3 decided before the passes: lean skips the edge mask too, with the layer the temporal passes are skipped, the temporal generation advances only when they run; 0.18.64: OWNER'S ORDER (AFW directive 2026-11-05 20:10) - afw_resolve 3 is the DEFAULT (resolve 1 only the counted refusal fallback), afw_native_hands default 0, afw_anchor_rebase default 1 (as the DLL); 0.18.63: R3-7 GPU - resolve 3 without the hero layer skips resolve 1's splat and temporal source (its ladder reads neither); 0.18.62: R3-5 - the beat line accounts for every present of the warped eye (drawn + re-used + refused) and counts sources without the drawn mask; the capture runs resolve 3's motion model and rule 2's grips as live and writes both records of the held source and the grips in a trailer (afwscore mirrors them); hostVer from the version; the source-pose angle normalised; 0.18.61: R3-3 (guide 4.7 / 9.7 run 25, shared v33) - resolve 3 rule 2: the held eye's hands moved rigidly with the nearer grip from the held image's grip to the fresh one's (reach 1.2 m with the drawn mask, 30 cm without; afw_r3_grips, default 1), and kept anywhere the fresh eye cannot see them once moved (was: the edge band only); counted on the beat line; 0.18.60: audit 2317 FIX 1 - the capture draws what it labels: each source with its hero bit (the layer and resolve 3's drawn mask, as live), the layer flag set only when the layer was drawn (2 = its record changed during the capture), a resolve 3 reference with no seed draw refused; the capture header carries the host version; class 7 split on the beat line (no candidate / last resort); the late warp's move measured from the image's own pose; 0.18.59: audit 2226 FIX 1 - every warp source from its image's own record (pose, frame tag, flags) under resolve 3, and under resolve 1 with afw_src_own_record 1 (default 0); the pose each source was warped from against its own, and why B is missing, on the beat line; 0.18.58: R3-5 - the capture renders every reference through resolve 1 AND resolve 3 with the game's hero layer (GPU against GPU, as live); why this eye's own previous image is missing on the beat line; the last resort is its own class; 0.18.57: R3-3 - with the native hero layer present it is the hands: only its own texels take resolve 1's answer (no ring), rules 1 / 2 only where the layer is missing, no hand texel of either eye outside it, all counted; 0.18.56: audit 2119 FIX 1 - B's depth in the non-pixel state for resolve 3's seed vertex shader; why the held world missed rule 3 and the other eye's warp count on the beat line; 0.18.55: R3-2 - resolve 3's held world by the game camera per image (the anchors, shared v32) when four checks pass, else the XR poses + body yaw for that present (afwmotion.h), counted on the beat line; 0.18.54: R3-1 - resolve 3 restored from d4bc8c0 (AFW directive 2026-11-05), the seed draws timed in their own bucket; 0.18.53: N-AFW-2 resolve 3 behind afw_resolve 3 (seed maps + the guide's ladder, research, default 1); 0.18.52: audit 1520 FIX 1 - a warped eye declared with the flags of the image it was built from; 0.18.51: resolve 2 tint by source (afwdebug 1); 0.18.50: afw_fixed_eye works again (the stale right-eye title image no longer refuses AFW); 0.18.49: N-AFW-2 resolve 2 as a shader (afw_resolve 2, default 1); 0.18.48: afw_native_hands default 1 like the DLL (audit 0413 note 7); 0.18.47: N-AFW-1 - the hole pyramid OFF by default (afw_hole_pyramid 0); 0.18.46: afw_hands_own_m and afw_hole_own_still OFF by default again (smudging / blocks round the hands in the headset); 0.18.45: AFW - the hands, the katana and what Jin holds (within afw_hands_own_m 0.8 m) come from each eye's own render moved by its motion vectors, never warped from the other eye: no double hand, no blocky strip beside it, as in alternate-eye; a hole beside a hand and the screen edge filled from this eye's own last image where it sees the hand / arm still, not the stretch or the blocky pyramid (afw_hole_own_still 1); the native hands off by default (afw_native_hands 0); 0.18.44: the other-eye-layer log line is quiet when only the native-hands layers are sent; 0.18.43: AFW - the native hands (afw_native_hands 1, game 0.22.166): the game draws Jin's arms, the katana, the bow and anything held for the warped eye in the same tick; the warp never moves either image's hand texels and splats that eye's own hand depth instead, coloured from the other eye where it sees the same surface (afw_native_hands_tol / _search); 0.18.42: AFW - re-tested on clean captures: the motion-vector source sampled sub-texel (afw_mv_subtexel 1: hands -17..-70 %, all -6..-31 % standing / turning), texels move from 2.5 px again (afw_mv_move_px), the fringe test on the fill sources beside things within 2 m (afw_fringe_fill / afw_fringe_near_m); 0.18.41: 0.18.41: AFW - no ghost edges / double hands: the transparent composite never takes an occluder of the other eye or a surface within the hands' range (afw_trans_occlusion 1), what the game marks moving kept out of the older image (afw_mv_skip_moving 1, PureDark's moving mask), beyond the hands the older image replaces the other eye's only where it is still (afw_mv_far_static_only: walking +26 % fixed, standing as 0.18.40), the motion-vector source moves texels from 0.25 px (afw_mv_move_px); 0.18.40: 0.18.40: AFW - beyond 1 m the motion-vector source wins over the other eye's warp even where that is nearer (afw_mv_far_depth_ratio 0): no trunk-coloured fringes beside trunks; 0.18.39: AFW - the motion-vector source (W2) replaces the other eye's warp wherever it lands, every texel splatted (afw_mv_other_range_m / afw_mv_splat_range_m 1000); this eye's own static image kept beyond afw_mv_object_range_m; 0.18.38: AFW - the transparent composite tests the brightness of what it brings in, not of the plain warp there (afw_trans_gate_own): no more dark trunk stripes in fog; 0.18.37: AFW - this eye's own last image where its depth agrees and its own motion vector says static (afw_own_static), the warped silhouettes anti-aliased (afw_edge_aa), the motion-vector source on by default inside AFW (afw_temporal 1); 0.18.36: AFW - holes filled from a background-only pyramid (afw_hole_pyramid), the temporal source takes the nearest depth's motion vector; 0.18.35: afw_temporal_bench (research) prices the W2 passes; pair_late_bench (research) prices the warp in plain passes; pair_late_ab (research) times the warp's stages in four windows; the pair late warp bounded by a max-depth pyramid along each pixel's own ray (Lee et al.): most pixels skip the march; 0.18.34: the pair late warp in one pass straight into the swapchain image (a ray march through the eye's own depth, no worse than the full warp on your captures), each eye its own constant block; the W2 temporal maps generation-tagged (cleared 1 warp in 7); the edge-mask table always bound; the temporal source timed apart in AFW/10s; 0.18.33: S6 - pair_late_warp: each eye of an alternate-eye / same-frame pair reprojected through its depth to the display pose when shown again or the head moved; 0.18.32: W2 - each eye image's motion vectors opened (shared v31) and written into the AFW capture; 0.18.31: A5 - the submitted layer order logged once per change, xr_layer_order_log; 0.18.30: the theatre screen and the world-locked UI panel placed in front of you at each appearance; 0.18.29: the item wheel in the Ghost of Tsushima style - GDI+, a mincho font from fonts\\ShipporiMincho-SemiBold-sub.ttf, crimson selection; 0.18.28c: 0.18.28c: capture parts of 64 MiB; earlier captures written again in such parts at start; 0.18.28b: the capture keeps only the images its references use, written in parts of 256 MiB; 0.18.28: the AFW capture for the ghost metric - Ctrl+Alt+F9 / GoTVR\\afwcap.go -> GoTVR\\afwcap_<n>.bin, docs/AFW_TEMPORAL.md Phase 0; 0.18.27: AFW - the other eye's layer (shared block v30): the game's re-rendered transparents for the warped eye composited over the warp (afw_other_trans in the game, afw_other_trans_exposure, afw_layer_composite); was: 0.18.26: AFW - transparents only fire / sparks, from the other eye's newest image (afw_trans_src 2, the gate afw_trans_min / _margin / _lift); the speck rule not on silhouette texels (afw_speck_isolation 0 = off); the fringe rule off by default; the fixed-eye mode (afw_fixed_eye); was: 0.18.25: AFW - the other eye's plain warp puts a silhouette's edge texel on the surface it lands on, never one parallax step away: no outline ghost round hands, Jin and bodies (afw_plain_fringe); was: 0.18.24: AFW - the other eye's plain warp takes real transparents (fire, sparks) from this eye's own image again (afw_plain_trans); was: 0.18.23: AFW - the other eye's plain warp keeps a hand's edge on the hand (afw_plain_edge_dilate 1.2: no detached double outline); was: 0.18.22: AFW - each texel of the source covers its quad on the same surface (afw_splat_fill): no background rows through a near hand; was: 0.18.21: AFW - the other eye's warp with the late warp's plain rules by default (afw_plain); was: 0.18.20: AFW - the other eye's warp and the late warp have their own constant blocks (the late warp's overwrote the other eye's: the view jumping); was: 0.18.19: the world-UI layer budget - the farthest bars left out first, the bow's cut-only panels get no layer; was: 0.18.18: the world-UI element set holds 16 (shared block v29); kinds 11+ are copied like the game's own UI; was: 0.18.17: the ghost weapon's throw arc drawn (world-UI kinds 8-10, solid squares); 0.18.16: the late warp's GPU time on new and repeated images apart; 0.18.15: the late warp's identity check on one warp in 16; 0.18.14: the warp's GPU time per phase logged; the speck rule sky-safe and isolated only (afw_speck_isolation 7: a one-texel notch in a silhouette is no longer filled), the specks replaced counted; 0.18.13: AFW - what moves on its own (the game marks it in the depth) is never filled from this eye's older image (the fringe fallback, the transparency cover); the eye image size logged against the runtime's recommended per-eye size; 0.18.12: a RATE WARNING every 5 s when the game makes under 90 % of the display rate; the warp's per-texel tests in one edge-mask prepass (its slowest warp logged); transparents riding a near thing (the burning blade) attached to it (afw_trans_attach); the late warp to the display time's pose with an identity check; rubric 3.1-3.6, 3.8; shared block v28; 0.18.11: AFW - transparents (what the game's passes 45 .. 56 add: smoke, mist, sparks, glows; their cover in the depth's low bits) from this eye's own last render turned by rotation only (afw_trans_cover); the colour-based fire depth dropped; 0.18.10: AFW - fire-coloured effects take the depth of what they burn on; 0.18.9: the late warp OFF by default - it broke the stereo in the headset; 0.18.8: AFW - both eyes reprojected through their depth to this frame's pose (afw_late_warp); A's silhouette fringe texels not sampled - this eye's own image or the background beyond them instead (afw_edge_reject); the edge dilation and the history blend off by default; 0.18.7: AFW - a silhouette texel moves with the near thing beside it (afw_edge_dilate: no detached second outline of the hands, the katana and the body); the AFW frames' depth layer can be switched off live (afw_depth_layer, Ctrl+Alt+B in the game); 0.18.6: AFW black specks inside a warped hand (the background landing in its stretched splat) take the hand; a hole takes this eye's own last image only where that shows the far side, not the near thing's older copy; 0.18.5: AFW holes never black - a hole beside something near (a hand, the hilt) takes this eye's own last image instead of smearing the near thing, holes with no side found likewise, the hole search reaches 128 texels, splat cracks told from holes by their 8 neighbours; 0.18.4: AFW implies the depth layer for its own frames (vr_afw without xr_depth_layer sent none - rotation-only timewarp); shared block v27 - each pose packet numbered (poseFrame) and each eye image carries the number it was rendered with, the AFW log counts missed headset frames, timed-out waits and how old a new image is when first shown; 0.18.3: the native-depth pass wrote its constants over the warp's (a black warped eye in 0.18.2); holes the other eye cannot see found in this eye's own last image by fixed-point iteration; 0.18.2: the depth layer in AFW (the warped eye's depth from the warp, the native eye's scaled up) and the pose published as a per-frame ticket the game paces its AFW renders to; 0.18.1: AFW lighter and steadier - one splat, the other eye's newest image is the picture, this eye's own last image only fills holes (checked against its depth), the result kept and reused, its GPU time logged; 0.18.0: the AFW warp per pixel - both the other eye's newest image and this eye's own last image reprojected and splatted (nearest wins), this eye's own where the two agree; the pose lead adapts in AFW; 0.17.0: AFW - the newest eye image warped through its depth into the other eye (vr_afw); 0.16.13: the full-view cinematic UI as one quad both eyes share - no doubled UI; 0.16.12: the silver attack flash larger - from r 0.30 of the rim, further round; 0.16.11: why published world-space UI elements are not shown, counted (WUI DROP/10s); 0.16.10: the silver attack flash held at full through the enemy's wind-up (650 ms), then a 900 ms fade; 0.16.9: the silver attack flash wider, stronger and 500 ms; 0.16.8: GV_UI_NOPANEL - while the bow is up only the HUD pieces in the world are shown, not the panel; 0.16.7: shared v24 - the silver attack flash on the rim toward an enemy starting an attack off your front; 0.16.6: shared v23 - no forearm HUD while the bow is in your hand; 0.16.5: xr_runtime_json in gotvr.ini picks the OpenXR runtime for the host alone - the OpenXR Simulator without touching Virtual Desktop; 0.16.4: the right trigger still hides the forearm HUD with the katana in your hand; 0.16.3: the forearm HUD always shown while the katana is in your hand, shared block v22; 0.16.2: the forearm HUD held off and the room HUD uncut while the right trigger is held; 0.16.1: world-placed UI rectangles taken from the keyed HUD image - no black backing boxes; 0.16.0: the world-space UI: prompts, enemy health bars and awareness markers on their own quads at their world anchors, cut out of the HUD panel; shared block v21; 0.15.11: the guard-break vignette: a later block of a chain flashes a darker grey; 0.15.10: the depth layer: each eye's depth to the runtime as XrCompositionLayerDepthInfoKHR when the game sends it (xr_depth_layer = 1, shared block v19); 0.15.9: the headset refresh rates logged, xr_display_hz picks one (0 = the runtime default); 0.15.8: the wrist HUD beside the forearm, to your left as you look at it - wrist_hud_side_m 0.07; 0.15.7: the game's hit overlay found in the UI image itself - it is opaque (black middle, red streaks, an orange cross over the whole view), so it is keyed out whenever it is up, not only 1.5 s after a health drop; 0.15.6: the UI layer drawn through a small shader: opaque black UI pixels keyed out (the pickup panel's black box) and the game's own hit overlay removed for 1.5 s after a hit; the wrist HUD on Jin's drawn forearm bone; 0.15.5: combat feedback: the red damage vignette (stronger for a bigger loss, a heartbeat pulse at low health) and the block / parry rim flash, head-locked; the wrist HUD along an estimated forearm (elbow from the headset - the wrist's own turns never move it); shared block v17; 0.15.4: wrist HUD on top of the forearm along the controller's pointing line (aim pose; the grip's axis runs across the forearm), 15 cm up the arm, 5 cm out; 0.15.3: wrist HUD shown by default (wrist_hud_mode 1 migrated once), easier glance (wrist_hud_face_deg 70, wrist_hud_view_deg 40, wrist_hud_max_m 0.80), logged every 10 s while shown; 0.15.2: the wrist HUD is the game's own art only (wrist_hud_mode 1), on TOP of the left forearm and never rolling with the wrist (wrist_hud_lock top); 0.15.1: the wrist gauge (W2): health (and resolve once found) painted from the game's values, always there when you look at your forearm - wrist_hud_mode 3 = our gauge + the game's own art above it; 0.15.0: the wrist HUD (W1): the game's own health / resolve rectangle on a quad on the outside of your left forearm when you look at it, cut from the room panel, the whole panel with the left hand at the head; shared block v16; every runtime extension logged; 0.14.4: the headset's own recenter (Meta button) recentres the game view, shared block v15, thumb / trigger touch for the VR fingers, five-option item wheel, shared block v14, item wheel + gesture indicator overlay, VR controllers: canonical controller per hand for Touch / Touch Plus / Index / Vive / WMR / HP / Pico / simple, haptics, pose prediction lead = measured pipeline lag, high GPU priority, pair-atomic xr=4, theatre screen, sharp UI layer: room-fixed HUD panel from the game, full-view cinematic UI, anamorphic 16:9 UI and flat frames of the square render)"
+#define HOST_VERSION "GoTVRHost 0.18.99-GoTVRRelease-0.3 (0.18.77: R3-8 compose - the edge rescue only where the main candidate missed (the rescue maps 0.37 -> 0.06 per pixel; R3-8 gate PASS); 0.18.76:0.18.76: owner B by its numbers - afw_r3_grid default 3 (the mixed mesh: the hands at grid 2, the world at 4); 0.18.75:0.18.75: owner C - the other eye's transparents layer composited over resolve 3 with resolve 1's occlusion rule: not where the warped eye shows a surface nearer than the one the layer was tested against (afw_layer_occlusion 1.18, 0 = off); 0.18.74:0.18.74: owner B - afw_r3_grid 3, the mixed seed mesh: grid 2 where the foreground is (a 4-cell with a foreground point among its nine grid-2 points), 4 elsewhere, in two draws (hostlive afw_r3_grid 3); 0.18.73:0.18.73: owner A by its numbers - the exact-eye-pose angle from the quaternion chord (was acos: 0.03 deg read for identical poses, half the presents counted as misses); afw_late_warp stays 0 by default under AFW; 0.18.72: owner A - every present accounted per eye by path (PRESENTS/10s, /60s), the exact-eye-pose check (guide 4.2: declared pose = the pose its content was made for), a plain copy declared with its own image's pose and frustum (afw_copy_own_pose, default 1; was shown[]'s - last present's warp destination on a repeated image), the last 256 presents on hostlive afw_pres_dump N; 0.18.71: audit 0321 FIX 8c - afw_r3_early_px 0 runs the guide's refinement in its own constant-trip loop again; the R3 bench releases its heap on a failed buffer; 0.18.70: R3-8 step 4 by its numbers - afw_r3_grid default 4; 0.18.69: R3-8 step 4 - resolve 3's seed grid as a key (afw_r3_grid 2 = the guide's, 4 = a quarter of the triangles; hostlive); 0.18.68: R3-8 step 2 by its numbers - afw_r3_early_px default 0.5; 0.18.67: R3-8 step 2 - resolve 3's refinement stops once a step lands within afw_r3_early_px of the target (0 = the guide's 3 steps; hostlive afw_r3_early_cpx); 0.18.66: audit 0214 FIX 4 - AFW/10s logs the warp's own VRAM, host frames per s and the display rate; hostlive.txt takes afw_late_warp; 0.18.65: audits 0120 / 0121 - the CPU mirror's behind-the-camera test restored (afwseed mapTo); resolve 3 decided before the passes: lean skips the edge mask too, with the layer the temporal passes are skipped, the temporal generation advances only when they run; 0.18.64: OWNER'S ORDER (AFW directive 2026-11-05 20:10) - afw_resolve 3 is the DEFAULT (resolve 1 only the counted refusal fallback), afw_native_hands default 0, afw_anchor_rebase default 1 (as the DLL); 0.18.63: R3-7 GPU - resolve 3 without the hero layer skips resolve 1's splat and temporal source (its ladder reads neither); 0.18.62: R3-5 - the beat line accounts for every present of the warped eye (drawn + re-used + refused) and counts sources without the drawn mask; the capture runs resolve 3's motion model and rule 2's grips as live and writes both records of the held source and the grips in a trailer (afwscore mirrors them); hostVer from the version; the source-pose angle normalised; 0.18.61: R3-3 (guide 4.7 / 9.7 run 25, shared v33) - resolve 3 rule 2: the held eye's hands moved rigidly with the nearer grip from the held image's grip to the fresh one's (reach 1.2 m with the drawn mask, 30 cm without; afw_r3_grips, default 1), and kept anywhere the fresh eye cannot see them once moved (was: the edge band only); counted on the beat line; 0.18.60: audit 2317 FIX 1 - the capture draws what it labels: each source with its hero bit (the layer and resolve 3's drawn mask, as live), the layer flag set only when the layer was drawn (2 = its record changed during the capture), a resolve 3 reference with no seed draw refused; the capture header carries the host version; class 7 split on the beat line (no candidate / last resort); the late warp's move measured from the image's own pose; 0.18.59: audit 2226 FIX 1 - every warp source from its image's own record (pose, frame tag, flags) under resolve 3, and under resolve 1 with afw_src_own_record 1 (default 0); the pose each source was warped from against its own, and why B is missing, on the beat line; 0.18.58: R3-5 - the capture renders every reference through resolve 1 AND resolve 3 with the game's hero layer (GPU against GPU, as live); why this eye's own previous image is missing on the beat line; the last resort is its own class; 0.18.57: R3-3 - with the native hero layer present it is the hands: only its own texels take resolve 1's answer (no ring), rules 1 / 2 only where the layer is missing, no hand texel of either eye outside it, all counted; 0.18.56: audit 2119 FIX 1 - B's depth in the non-pixel state for resolve 3's seed vertex shader; why the held world missed rule 3 and the other eye's warp count on the beat line; 0.18.55: R3-2 - resolve 3's held world by the game camera per image (the anchors, shared v32) when four checks pass, else the XR poses + body yaw for that present (afwmotion.h), counted on the beat line; 0.18.54: R3-1 - resolve 3 restored from d4bc8c0 (AFW directive 2026-11-05), the seed draws timed in their own bucket; 0.18.53: N-AFW-2 resolve 3 behind afw_resolve 3 (seed maps + the guide's ladder, research, default 1); 0.18.52: audit 1520 FIX 1 - a warped eye declared with the flags of the image it was built from; 0.18.51: resolve 2 tint by source (afwdebug 1); 0.18.50: afw_fixed_eye works again (the stale right-eye title image no longer refuses AFW); 0.18.49: N-AFW-2 resolve 2 as a shader (afw_resolve 2, default 1); 0.18.48: afw_native_hands default 1 like the DLL (audit 0413 note 7); 0.18.47: N-AFW-1 - the hole pyramid OFF by default (afw_hole_pyramid 0); 0.18.46: afw_hands_own_m and afw_hole_own_still OFF by default again (smudging / blocks round the hands in the headset); 0.18.45: AFW - the hands, the katana and what Jin holds (within afw_hands_own_m 0.8 m) come from each eye's own render moved by its motion vectors, never warped from the other eye: no double hand, no blocky strip beside it, as in alternate-eye; a hole beside a hand and the screen edge filled from this eye's own last image where it sees the hand / arm still, not the stretch or the blocky pyramid (afw_hole_own_still 1); the native hands off by default (afw_native_hands 0); 0.18.44: the other-eye-layer log line is quiet when only the native-hands layers are sent; 0.18.43: AFW - the native hands (afw_native_hands 1, game 0.22.166): the game draws Jin's arms, the katana, the bow and anything held for the warped eye in the same tick; the warp never moves either image's hand texels and splats that eye's own hand depth instead, coloured from the other eye where it sees the same surface (afw_native_hands_tol / _search); 0.18.42: AFW - re-tested on clean captures: the motion-vector source sampled sub-texel (afw_mv_subtexel 1: hands -17..-70 %, all -6..-31 % standing / turning), texels move from 2.5 px again (afw_mv_move_px), the fringe test on the fill sources beside things within 2 m (afw_fringe_fill / afw_fringe_near_m); 0.18.41: 0.18.41: AFW - no ghost edges / double hands: the transparent composite never takes an occluder of the other eye or a surface within the hands' range (afw_trans_occlusion 1), what the game marks moving kept out of the older image (afw_mv_skip_moving 1, PureDark's moving mask), beyond the hands the older image replaces the other eye's only where it is still (afw_mv_far_static_only: walking +26 % fixed, standing as 0.18.40), the motion-vector source moves texels from 0.25 px (afw_mv_move_px); 0.18.40: 0.18.40: AFW - beyond 1 m the motion-vector source wins over the other eye's warp even where that is nearer (afw_mv_far_depth_ratio 0): no trunk-coloured fringes beside trunks; 0.18.39: AFW - the motion-vector source (W2) replaces the other eye's warp wherever it lands, every texel splatted (afw_mv_other_range_m / afw_mv_splat_range_m 1000); this eye's own static image kept beyond afw_mv_object_range_m; 0.18.38: AFW - the transparent composite tests the brightness of what it brings in, not of the plain warp there (afw_trans_gate_own): no more dark trunk stripes in fog; 0.18.37: AFW - this eye's own last image where its depth agrees and its own motion vector says static (afw_own_static), the warped silhouettes anti-aliased (afw_edge_aa), the motion-vector source on by default inside AFW (afw_temporal 1); 0.18.36: AFW - holes filled from a background-only pyramid (afw_hole_pyramid), the temporal source takes the nearest depth's motion vector; 0.18.35: afw_temporal_bench (research) prices the W2 passes; pair_late_bench (research) prices the warp in plain passes; pair_late_ab (research) times the warp's stages in four windows; the pair late warp bounded by a max-depth pyramid along each pixel's own ray (Lee et al.): most pixels skip the march; 0.18.34: the pair late warp in one pass straight into the swapchain image (a ray march through the eye's own depth, no worse than the full warp on your captures), each eye its own constant block; the W2 temporal maps generation-tagged (cleared 1 warp in 7); the edge-mask table always bound; the temporal source timed apart in AFW/10s; 0.18.33: S6 - pair_late_warp: each eye of an alternate-eye / same-frame pair reprojected through its depth to the display pose when shown again or the head moved; 0.18.32: W2 - each eye image's motion vectors opened (shared v31) and written into the AFW capture; 0.18.31: A5 - the submitted layer order logged once per change, xr_layer_order_log; 0.18.30: the theatre screen and the world-locked UI panel placed in front of you at each appearance; 0.18.29: the item wheel in the Ghost of Tsushima style - GDI+, a mincho font from fonts\\ShipporiMincho-SemiBold-sub.ttf, crimson selection; 0.18.28c: 0.18.28c: capture parts of 64 MiB; earlier captures written again in such parts at start; 0.18.28b: the capture keeps only the images its references use, written in parts of 256 MiB; 0.18.28: the AFW capture for the ghost metric - Ctrl+Alt+F9 / GoTVR\\afwcap.go -> GoTVR\\afwcap_<n>.bin, docs/AFW_TEMPORAL.md Phase 0; 0.18.27: AFW - the other eye's layer (shared block v30): the game's re-rendered transparents for the warped eye composited over the warp (afw_other_trans in the game, afw_other_trans_exposure, afw_layer_composite); was: 0.18.26: AFW - transparents only fire / sparks, from the other eye's newest image (afw_trans_src 2, the gate afw_trans_min / _margin / _lift); the speck rule not on silhouette texels (afw_speck_isolation 0 = off); the fringe rule off by default; the fixed-eye mode (afw_fixed_eye); was: 0.18.25: AFW - the other eye's plain warp puts a silhouette's edge texel on the surface it lands on, never one parallax step away: no outline ghost round hands, Jin and bodies (afw_plain_fringe); was: 0.18.24: AFW - the other eye's plain warp takes real transparents (fire, sparks) from this eye's own image again (afw_plain_trans); was: 0.18.23: AFW - the other eye's plain warp keeps a hand's edge on the hand (afw_plain_edge_dilate 1.2: no detached double outline); was: 0.18.22: AFW - each texel of the source covers its quad on the same surface (afw_splat_fill): no background rows through a near hand; was: 0.18.21: AFW - the other eye's warp with the late warp's plain rules by default (afw_plain); was: 0.18.20: AFW - the other eye's warp and the late warp have their own constant blocks (the late warp's overwrote the other eye's: the view jumping); was: 0.18.19: the world-UI layer budget - the farthest bars left out first, the bow's cut-only panels get no layer; was: 0.18.18: the world-UI element set holds 16 (shared block v29); kinds 11+ are copied like the game's own UI; was: 0.18.17: the ghost weapon's throw arc drawn (world-UI kinds 8-10, solid squares); 0.18.16: the late warp's GPU time on new and repeated images apart; 0.18.15: the late warp's identity check on one warp in 16; 0.18.14: the warp's GPU time per phase logged; the speck rule sky-safe and isolated only (afw_speck_isolation 7: a one-texel notch in a silhouette is no longer filled), the specks replaced counted; 0.18.13: AFW - what moves on its own (the game marks it in the depth) is never filled from this eye's older image (the fringe fallback, the transparency cover); the eye image size logged against the runtime's recommended per-eye size; 0.18.12: a RATE WARNING every 5 s when the game makes under 90 % of the display rate; the warp's per-texel tests in one edge-mask prepass (its slowest warp logged); transparents riding a near thing (the burning blade) attached to it (afw_trans_attach); the late warp to the display time's pose with an identity check; rubric 3.1-3.6, 3.8; shared block v28; 0.18.11: AFW - transparents (what the game's passes 45 .. 56 add: smoke, mist, sparks, glows; their cover in the depth's low bits) from this eye's own last render turned by rotation only (afw_trans_cover); the colour-based fire depth dropped; 0.18.10: AFW - fire-coloured effects take the depth of what they burn on; 0.18.9: the late warp OFF by default - it broke the stereo in the headset; 0.18.8: AFW - both eyes reprojected through their depth to this frame's pose (afw_late_warp); A's silhouette fringe texels not sampled - this eye's own image or the background beyond them instead (afw_edge_reject); the edge dilation and the history blend off by default; 0.18.7: AFW - a silhouette texel moves with the near thing beside it (afw_edge_dilate: no detached second outline of the hands, the katana and the body); the AFW frames' depth layer can be switched off live (afw_depth_layer, Ctrl+Alt+B in the game); 0.18.6: AFW black specks inside a warped hand (the background landing in its stretched splat) take the hand; a hole takes this eye's own last image only where that shows the far side, not the near thing's older copy; 0.18.5: AFW holes never black - a hole beside something near (a hand, the hilt) takes this eye's own last image instead of smearing the near thing, holes with no side found likewise, the hole search reaches 128 texels, splat cracks told from holes by their 8 neighbours; 0.18.4: AFW implies the depth layer for its own frames (vr_afw without xr_depth_layer sent none - rotation-only timewarp); shared block v27 - each pose packet numbered (poseFrame) and each eye image carries the number it was rendered with, the AFW log counts missed headset frames, timed-out waits and how old a new image is when first shown; 0.18.3: the native-depth pass wrote its constants over the warp's (a black warped eye in 0.18.2); holes the other eye cannot see found in this eye's own last image by fixed-point iteration; 0.18.2: the depth layer in AFW (the warped eye's depth from the warp, the native eye's scaled up) and the pose published as a per-frame ticket the game paces its AFW renders to; 0.18.1: AFW lighter and steadier - one splat, the other eye's newest image is the picture, this eye's own last image only fills holes (checked against its depth), the result kept and reused, its GPU time logged; 0.18.0: the AFW warp per pixel - both the other eye's newest image and this eye's own last image reprojected and splatted (nearest wins), this eye's own where the two agree; the pose lead adapts in AFW; 0.17.0: AFW - the newest eye image warped through its depth into the other eye (vr_afw); 0.16.13: the full-view cinematic UI as one quad both eyes share - no doubled UI; 0.16.12: the silver attack flash larger - from r 0.30 of the rim, further round; 0.16.11: why published world-space UI elements are not shown, counted (WUI DROP/10s); 0.16.10: the silver attack flash held at full through the enemy's wind-up (650 ms), then a 900 ms fade; 0.16.9: the silver attack flash wider, stronger and 500 ms; 0.16.8: GV_UI_NOPANEL - while the bow is up only the HUD pieces in the world are shown, not the panel; 0.16.7: shared v24 - the silver attack flash on the rim toward an enemy starting an attack off your front; 0.16.6: shared v23 - no forearm HUD while the bow is in your hand; 0.16.5: xr_runtime_json in gotvr.ini picks the OpenXR runtime for the host alone - the OpenXR Simulator without touching Virtual Desktop; 0.16.4: the right trigger still hides the forearm HUD with the katana in your hand; 0.16.3: the forearm HUD always shown while the katana is in your hand, shared block v22; 0.16.2: the forearm HUD held off and the room HUD uncut while the right trigger is held; 0.16.1: world-placed UI rectangles taken from the keyed HUD image - no black backing boxes; 0.16.0: the world-space UI: prompts, enemy health bars and awareness markers on their own quads at their world anchors, cut out of the HUD panel; shared block v21; 0.15.11: the guard-break vignette: a later block of a chain flashes a darker grey; 0.15.10: the depth layer: each eye's depth to the runtime as XrCompositionLayerDepthInfoKHR when the game sends it (xr_depth_layer = 1, shared block v19); 0.15.9: the headset refresh rates logged, xr_display_hz picks one (0 = the runtime default); 0.15.8: the wrist HUD beside the forearm, to your left as you look at it - wrist_hud_side_m 0.07; 0.15.7: the game's hit overlay found in the UI image itself - it is opaque (black middle, red streaks, an orange cross over the whole view), so it is keyed out whenever it is up, not only 1.5 s after a health drop; 0.15.6: the UI layer drawn through a small shader: opaque black UI pixels keyed out (the pickup panel's black box) and the game's own hit overlay removed for 1.5 s after a hit; the wrist HUD on Jin's drawn forearm bone; 0.15.5: combat feedback: the red damage vignette (stronger for a bigger loss, a heartbeat pulse at low health) and the block / parry rim flash, head-locked; the wrist HUD along an estimated forearm (elbow from the headset - the wrist's own turns never move it); shared block v17; 0.15.4: wrist HUD on top of the forearm along the controller's pointing line (aim pose; the grip's axis runs across the forearm), 15 cm up the arm, 5 cm out; 0.15.3: wrist HUD shown by default (wrist_hud_mode 1 migrated once), easier glance (wrist_hud_face_deg 70, wrist_hud_view_deg 40, wrist_hud_max_m 0.80), logged every 10 s while shown; 0.15.2: the wrist HUD is the game's own art only (wrist_hud_mode 1), on TOP of the left forearm and never rolling with the wrist (wrist_hud_lock top); 0.15.1: the wrist gauge (W2): health (and resolve once found) painted from the game's values, always there when you look at your forearm - wrist_hud_mode 3 = our gauge + the game's own art above it; 0.15.0: the wrist HUD (W1): the game's own health / resolve rectangle on a quad on the outside of your left forearm when you look at it, cut from the room panel, the whole panel with the left hand at the head; shared block v16; every runtime extension logged; 0.14.4: the headset's own recenter (Meta button) recentres the game view, shared block v15, thumb / trigger touch for the VR fingers, five-option item wheel, shared block v14, item wheel + gesture indicator overlay, VR controllers: canonical controller per hand for Touch / Touch Plus / Index / Vive / WMR / HP / Pico / simple, haptics, pose prediction lead = measured pipeline lag, high GPU priority, pair-atomic xr=4, theatre screen, sharp UI layer: room-fixed HUD panel from the game, full-view cinematic UI, anamorphic 16:9 UI and flat frames of the square render)"
 
 static FILE *g_log; static wchar_t g_dir[MAX_PATH];
 static SRWLOCK logLineLock=SRWLOCK_INIT;
@@ -66,6 +71,58 @@ static void logf(const char *fmt, ...) {
 static gpu_load::Sampler g_gpuLoad;
 #include "stall_probe.h"
 static stall_probe::Probe g_stallProbe;
+#include "xr_cadence.h"
+namespace cadence_log {
+static xr_cadence::History history;
+static xr_cadence::Record report;
+static std::atomic<bool> pending{false};
+static std::atomic<bool> samplePending{false};
+static bool enabled=false;
+static DWORD WINAPI publishGpu(void*){
+    char line[900];
+    if(g_gpuLoad.report(line,sizeof line))logf("%s",line);
+    gpu_conditions::Reading last[6];g_gpuLoad.history(last);
+    if(last[5].present()){last[5].format(line,sizeof line);logf("GPU CONDITIONS/5s: %s",line);}
+    samplePending.store(false,std::memory_order_release);return 0;
+}
+static void scheduleGpu(){
+    // Looking up the six busiest process names calls OpenProcess and queries
+    // each image path. Keep it off the OpenXR submission thread.
+    if(g_gpuLoad.state.load()!=1||samplePending.exchange(true,std::memory_order_acq_rel))return;
+    if(!QueueUserWorkItem(publishGpu,nullptr,WT_EXECUTEDEFAULT))samplePending.store(false,std::memory_order_release);
+}
+static DWORD WINAPI publish(void*){
+    const auto &r=report;
+    gpu_conditions::Reading recent[6];
+    g_gpuLoad.history(recent);
+    for(const auto &reading:recent)if(reading.present()){
+        char line[360];reading.format(line,sizeof line);logf("XR CADENCE #%u GPU: %s",r.serial,line);
+    }
+    logf("XR CADENCE #%u: %s at QPC %llu us, shortest runtime period %u us, %u host rows. Columns: QPC us / game publications / L / R / wait / build / end / bridge / period us / flags (1 theatre, 2 FG context, 4 FG repeat, 8 Turbo).",
+        r.serial,r.reduced?"host cadence below two-thirds":"host cadence recovered",r.event,r.base,r.count);
+    // Keep formatting and disk writes out of the submission loop. Small batches
+    // allow unrelated urgent device errors through the regular logger.
+    for(unsigned i=0;i<r.count;){
+        char line[1600];size_t n=0;
+        for(unsigned j=0;j<8&&i<r.count;++j,++i){
+            const auto &f=r.frames[i];
+            const int bytes=snprintf(line+n,sizeof(line)-n," %llu/%llu/%u/%u/%u/%u/%u/%u/%u/%u",
+                f.when,f.publications,f.left,f.right,f.wait,f.build,f.end,f.control,f.period,f.flags);
+            if(bytes<0||size_t(bytes)>=sizeof(line)-n)break;
+            n+=size_t(bytes);
+        }
+        if(!n)break;
+        logf("XR CADENCE #%u:%s",r.serial,line);
+    }
+    pending.store(false,std::memory_order_release);
+    return 0;
+}
+static void update(const xr_cadence::Frame &row,bool valid){
+    if(!enabled||!history.add(row,valid)||pending.exchange(true,std::memory_order_acq_rel))return;
+    history.capture(report);
+    if(!QueueUserWorkItem(publish,nullptr,WT_EXECUTEDEFAULT))pending.store(false,std::memory_order_release);
+}
+}
 #include "render_bridge.h"
 #include "native_candidate_lease.h"
 #include "crash_watch.h"
@@ -109,9 +166,20 @@ static ID3D12Resource *tex[GV_TEXCOUNT]; static ID3D12Fence *gameFence; static L
 
 struct Chain { XrSwapchain sc = XR_NULL_HANDLE; u32 w = 0, h = 0; ID3D12Resource *img[8] = {}; u32 n = 0; ID3D12DescriptorHeap *rtv = nullptr; u32 step = 0; DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN; bool everReleased = false; bool broken = false; };
 #include "xrwrist.h"   // v16 the wrist HUD (docs/WRIST_HUD.md W1)
+static bool obsCapturePresent=false;
+static theatre_capture::OpaqueAlpha theatreAlpha;
+static theatre_capture::Picture obsPicture;
+static bool obsHidden=false;
+static u64 obsReadAt=0;
 static bool g_eyeBlit = false, g_hdrEye8 = true;   // 25 Nov xreyeblit.h (vr_hdr_eye_8bit)
 static Chain eyeSc[2]; static Chain uiSc;   // v7: the game UI on its own quad layer
-static bool wuiLook(const GvShared::Wui *e, u32 n) { for (u32 i = 0; i < n && i < GV_WUI_N; i++) if (e[i].kind == 14) return true; return false; }   /* 29 Nov drawn or cut-only: the mode is up either way */   // 27 Nov the game's look-at mode is up (its one piece is in the set): key::draw keys its dark wash out
+static bool wuiLook(const GvShared::Wui *e, u32 n) { for (u32 i = 0; i < n && i < GV_WUI_N; i++) if (e[i].kind == GV_WUI_INVESTIGATE) return true; return false; }
+static u32 wuiBudget(u32 limit,u32 used,bool investigating) {
+    // Normally retain four layers for the wrist, wheel and effects. When all
+    // four would be withheld, give one to the prompt and preserve the fade.
+    if (limit>used+4) return limit-used-4;
+    return investigating && limit>used+1 ? 1u : 0u;
+}
 static int g_uiFullShared = 1; static float g_uiFullDist = 2.0f;   /* 0.16.13 ui_full_shared / ui_full_dist_m */
 static u32 g_roomMaxWidth=16384,g_roomMaxHeight=16384;
 static Chain wuiSc; static u32 g_maxLayers = 16; static u64 wuiShown = 0, wuiFrames = 0, wuiCut = 0;   // v21 the world-space UI: its rectangles of the UI image, on quads at their anchors
@@ -122,8 +190,8 @@ static ID3D12Resource *mtex[GV_TEXCOUNT];   // 0.18.32 W2 each eye image's motio
 static ID3D12Resource *dtex[GV_TEXCOUNT]; static Chain depSc[2]; static bool depthUse = false, depthSame = false;   // 0.18.4 depthSame: also for non-AFW images (xr_depth_layer=1)
 struct DepShown { bool valid = false; float nearM = 0.1f; }; static DepShown depShown[2];
 static ID3D12Resource *uiTex[GV_UITEX]; static LONG uiGenOpen = 0, uiGenFailed = 0; static u64 uiRetireFence = 0;
-static u64 r3noB[9] = {};   /* 0.18.58 R3-5: [0] fixed eye, [1] Ctrl+Alt+A, [2] no depth, [3] depth of another frame, [4] no size, [5] age < 0, [6] older than 4 ticks, [7] not older than A, [8] present */
-struct Shown { int32_t presentationRect[4]{};bool presentationRectValid=false; native_candidate::Snapshot source{}; bool handsStill=false; u32 epoch=0,localOrigin=0; u32 mvW = 0, mvH = 0, mvFrame = 0; float guideMs = 0; float guideJitter[2]{}; bool guideJitterValid=false; u64 guideCutSerial=0; bool valid = false; u32 tex = 0; u32 frame = 0; u64 fence = 0; GvPose pose{}; float fov[4]{}; u32 flags = 0; u32 ticket = 0; u32 dW = 0, dH = 0, dFrame = 0; float dNear = 0; GvPose raw{}; float ancO[3]{}, ancL[9]{}; u32 ancOk = 0, rebFrame = 0; GvPose imgPose{}; float imgFov[4]{}; u32 imgFrame = 0, imgFlags = 0; GvPose grip[2]{}; u32 gripOk = 0; };   /* 0.18.61 R3-3 (v33): the grips the image's hands were posed from */   /* 0.18.59 audit 2226 FIX 1: the image's own frame tag and flags as read - shown[e] overwrites frame / flags (and pose) with the warp's once shown */   /* 0.18.55: imgPose = the image's published pose as read - pose itself is overwritten with the warp's destination once shown (shown[e]) */   /* 0.18.55 R3-2 (v32): the raw XR pose and the world anchor */   // 0.18.4 ticket: GvSlot::ticket; 0.18.12 (v28, rubric 3.2) its depth: GvSlot::dW / dH / dFrame / dNear, read with it under the seqlock
+static u64 r3noB[10] = {};   /* 0.18.58 R3-5: [0] fixed eye, [1] Ctrl+Alt+A, [2] no depth, [3] depth of another frame, [4] no size, [5] age < 0, [6] older than 4 ticks, [7] not older than A, [8] present */
+struct Shown { bool afwSyntheticOnly=false; int32_t presentationRect[4]{};bool presentationRectValid=false; native_candidate::Snapshot source{}; bool handsStill=false; u32 epoch=0,localOrigin=0; u32 mvW = 0, mvH = 0, mvFrame = 0; float guideMs = 0; float guideJitter[2]{}; bool guideJitterValid=false; u64 guideCutSerial=0; bool valid = false; u32 tex = 0; u32 frame = 0; u64 fence = 0; GvPose pose{}; float fov[4]{}; u32 flags = 0; u32 ticket = 0; u32 dW = 0, dH = 0, dFrame = 0; float dNear = 0; GvPose raw{}; float ancO[3]{}, ancL[9]{}; u32 ancOk = 0, rebFrame = 0; GvPose imgPose{}; float imgFov[4]{}; u32 imgFrame = 0, imgFlags = 0, imgTicket = 0; GvPose grip[2]{}; u32 gripOk = 0; };   /* 0.18.61 R3-3 (v33): the grips the image's hands were posed from */   /* 0.18.59 audit 2226 FIX 1: the image's own frame tag and flags as read - shown[e] overwrites frame / flags (and pose) with the warp's once shown */   /* 0.18.55: imgPose = the image's published pose as read - pose itself is overwritten with the warp's destination once shown (shown[e]) */   /* 0.18.55 R3-2 (v32): the raw XR pose and the world anchor */   // 0.18.4 ticket: GvSlot::ticket; 0.18.12 (v28, rubric 3.2) its depth: GvSlot::dW / dH / dFrame / dNear, read with it under the seqlock
 // 0.18.55 R3-2 (docs/AFW_DIRECTIVE_20261105.md; guide 4.5, 5, 8; afwmotion.h): resolve 3's held world - B's raw pose re-based into A's anchor (the
 // matrix model, carries walking) when the four checks pass, else B's raw pose turned by the body yaw (the XR model) for this present only.
 // Counted per reason on the beat line with the worst value of each check; the DLL's own re-base (afw_anchor_rebase) against the host's matrix
@@ -243,6 +311,18 @@ static bool makeDepthChain(Chain &c, u32 w, u32 h) {
     logf("depth swapchain %ux%u D32_FLOAT, %u images", w, h, n); return true;
 }
 static void killChain(Chain &c) { if (c.sc) { PFN_xrDestroySwapchain d = nullptr; gipa(inst, "xrDestroySwapchain", (PFN_xrVoidFunction *)&d); if (d) d(c.sc); } if (c.rtv) c.rtv->Release(); c = Chain{}; }
+// CPU-painted layers all support both BGRA and RGBA. Use the same order as
+// the projection and retain the other order for runtimes rejecting a size.
+static bool makeOverlayChain(Chain &chain, u32 w, u32 h) {
+    const auto preferred = hud_swapchain::overlayFormat(eyeSc[0].fmt);
+    const auto alternate = preferred == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+        ? DXGI_FORMAT_B8G8R8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    for (auto format : {preferred, alternate}) {
+        if (makeChain(chain, w, h, format)) return true;
+        killChain(chain);
+    }
+    return false;
+}
 #include "xrkey.h"
 #include "xreyeblit.h"   // 25 Nov: a 10-bit (HDR) eye image into an 8-bit sRGB swapchain, the same light (OFXR takes 8-bit only)
 static void destroyChains() {
@@ -254,6 +334,7 @@ static void destroyChains() {
 // Open the game's shared textures when it publishes a new generation. texGen is only committed on success
 // (review #3); on any failure nothing from the old generation stays usable.
 static void invalidateAfwSharedViews();
+static void prepareSparkProjection(DXGI_FORMAT format);
 static LONG failedGen = 0;
 #include "shared_open_retry.h"
 static shared_open_retry::State sharedOpenRetry;
@@ -328,6 +409,12 @@ static void openShared() {
             HRESULT hr = dev->OpenSharedHandleByName(nm, GENERIC_ALL, &h); if (SUCCEEDED(hr) && h) hr = dev->OpenSharedHandle(h, IID_PPV_ARGS(&t)); if (h) CloseHandle(h); if (FAILED(hr) || !t) { logf("layer: open %ls failed 0x%08lx -> no layer composite", nm, (unsigned long)hr); lk = false; } }
         if (!lk) { for (auto &t : ltex) if (t) { t->Release(); t = nullptr; } for (auto &t : lztex) if (t) { t->Release(); t = nullptr; } } layOpen = lk; if (lk) logf("opened the other eye's layer images gen %ld (x%d)", g, GV_LAYCOUNT); }
     texGen = g; S->imagesOk = 1;
+    prepareSparkProjection(eyeSc[0].fmt);
+    if(obsCapturePresent){
+        logf("OBS Mirror: opaque theatre alpha %s (format %d)",
+             theatreAlpha.prepare(dev,eyeSc[0].fmt)?"ready":"unavailable, keeping native menu",int(eyeSc[0].fmt));
+        logf("OBS Mirror: fitted menu image %s",obsPicture.prepare(dev,eyeSc[1].fmt)?"ready":"using original menu pixels");
+    }
     logf("opened shared eye textures gen %ld: %ux%u format %d", g, texW, texH, (int)texFmt);
     {   // 0.18.13 (docs/AFW_MASTER_PLAN.md Phase 0 / DLSS_STEREO_PLAN 3.9): the eye image against the runtime's recommended per-eye size - above ~1.2 x the extra
         // pixels are resampled away by the compositor and only cost render time (the AFW tick)
@@ -382,7 +469,7 @@ static void openUi() {
     },offered),"xrEnumerateSwapchainFormats(HUD)");
     if (good) {
         good=false;
-        for(auto target : hud_swapchain::candidates(sourceFormat,offered)) {
+        for(auto target : hud_swapchain::candidates(sourceFormat,offered,eyeSc[0].fmt)) {
             const bool convert=typeless(sourceFormat)!=typeless(target);
             if(convert && !key::init(target)) continue;
             if(makeChain(uiSc,S->uiW,S->uiH,target,XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT)){
@@ -454,11 +541,59 @@ static void recorderLayer() {
     if (!seen) logf("VRCapture layer: no enabled implicit layer with that name is registered - nothing to keep out");
 }
 
+// An enabled manifest does not mean that OpenXR loaded this layer for the
+// process that actually submits frames. Check once, after instance creation.
+static int obsListed=-1;
+// Mirror beta.15 polls this switch while running. Observe it on menu
+// frames only. Never change any other game's capture settings.
+static bool obsNeedsPicture(u64 now){
+    if(!obsCapturePresent)return false;
+    if(!obsReadAt || now<obsReadAt || now-obsReadAt>=250){
+        DWORD show=1,len=sizeof(show);
+        const LONG status=RegGetValueW(HKEY_CURRENT_USER,L"Software\\OpenXR-OBSMirror",L"MirrorQuadLayers",
+                                       RRF_RT_REG_DWORD,nullptr,&show,&len);
+        const bool hidden=status==ERROR_SUCCESS && !show;
+        if(!obsReadAt || obsHidden!=hidden)
+            logf("OBS Mirror: UI layers %s",hidden?"hidden, preserve the theatre picture as a projection":"shown, normal theatre quad");
+        obsHidden=hidden;obsReadAt=now;
+    }
+    return obsHidden;
+}
+static void noteObsMirror(const char* appName){
+    const DWORD pid=GetCurrentProcessId();
+    HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPMODULE,pid);
+    const char* loaded="unknown";
+    if(snap!=INVALID_HANDLE_VALUE){
+        MODULEENTRY32W entry{};entry.dwSize=sizeof(entry);
+        if(Module32FirstW(snap,&entry)){
+            do{
+                std::wstring name=entry.szModule;
+                for(auto& c:name)c=(wchar_t)towlower(c);
+                if(name.find(L"obsmirror")!=std::wstring::npos || name.find(L"obs_mirror")!=std::wstring::npos){
+                    loaded="yes";break;
+                }
+            }while(Module32NextW(snap,&entry));
+            if(loaded[0]=='u'&&GetLastError()==ERROR_NO_MORE_FILES)loaded="no";
+        }
+        CloseHandle(snap);
+    }
+    obsCapturePresent=loaded[0]=='y'||(loaded[0]=='u'&&obsListed==1);
+    obsReadAt=0;
+    obsNeedsPicture(GetTickCount64());
+    logf("OBS Mirror: OpenXR app=%s host PID=%lu layer listed=%s module loaded=%s (OBS source connection is separate)",
+        appName,(unsigned long)pid,obsListed<0?"unknown":obsListed?"yes":"no",loaded);
+}
 static void layerCensus() {
     if (xrEnumerateApiLayerProperties_) {
         u32 n = 0; xrEnumerateApiLayerProperties_(0, &n, nullptr);
         XrApiLayerProperties p[32]; for (auto &x : p) x = {XR_TYPE_API_LAYER_PROPERTIES}; n = n > 32 ? 32 : n;
-        if (XR_SUCCEEDED(xrEnumerateApiLayerProperties_(n, &n, p))) { logf("OpenXR API layers available: %u", n); for (u32 i = 0; i < n; i++) logf("   layer %s (%s)", p[i].layerName, p[i].description); }
+        if (XR_SUCCEEDED(xrEnumerateApiLayerProperties_(n, &n, p)) && n<=32) {
+            logf("OpenXR API layers available: %u", n);obsListed=0;
+            for (u32 i=0;i<n;++i) {
+                logf("   layer %s (%s)",p[i].layerName,p[i].description);
+                if(!_stricmp(p[i].layerName,"XR_APILAYER_NOVENDOR_OBSMirror"))obsListed=1;
+            }
+        }
     }
     const wchar_t *keys[] = {L"SOFTWARE\\Khronos\\OpenXR\\1\\ApiLayers\\Implicit"};
     HKEY roots[] = {HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER};
@@ -522,6 +657,74 @@ static float g_afwReject = 1.15f;   // 0.18.8 afw_edge_reject (xrafw.h resolve; 
 // (default): the other eye's warp uses the rules the late warp uses - what he saw before, now with the right pose; 0 = the full set
 static int g_afwTransSrc = 2; static float g_afwTransMin = 8.0f / 15.0f, g_afwTransMargin = 1.6f, g_afwTransLift = 0.12f, g_afwTransRing = 10.0f;   // 0.18.26 afw_trans_src (0 = this eye's older image as 0.18.24, 1 = A rotated only, 2 = A through the nearest surface round it), the gate (afwmath transGate)
 static int g_afwFixedEye = 0;   // 0.18.26 afw_fixed_eye (the game reads the same key): 1 = the left eye rendered every tick, the right always warped
+// AFW late pick (afw_late_pick_us, default 3000; 0 = off). The pick takes only eye images the GPU has finished at that instant, right after
+// xrWaitFrame. An image finishing a little later was replaced by the next one before it was ever shown, and the other eye warped an old image
+// for a frame (AFW/10s: "missed headset frames" = "the same eye twice in a row", on a GPU half idle). When the next image is DUE - its pose
+// ticket as old as the last image's was when it was taken - and not finished, wait for it up to the budget: on its fence once the game has
+// presented it, else in 250 us steps. Never for an image not yet due: that would take every image a frame younger, and the game's time from
+// pose to pick would shrink by a whole frame (a first try waited for any new image: 7.2 missed frames a second instead of 3.6). The game's
+// pose is already published, so only this frame's submit moves; an on-time frame never waits.
+// Adapted from phoennx's PR #3. This is an advisory CPU wait only. The normal
+// picker still has to validate the slot and borrow the actual GPU resource.
+static u32 g_afwLatePickUs = 3000;
+namespace latepick {
+using namespace afw_late_pick;
+static History history;
+static u64 waits, adopted, waitUs, maxUs;
+static u32 waitForDue(Context context,u64 start,u32 limit) {
+    const u64 now=hostCpuUs(),deadline=start+limit;
+    const u32 due=history.due(context,(u32)S->poseFrame,now);
+    if (!due || now>=deadline) return 0;
+    static const HANDLE timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+    static const HANDLE ev=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    if (!timer || !ev) return 0;
+    static u64 last=0;
+    if (!last) last=now;
+    if (now-last>=10000000) {
+        if (waits) logf("AFW LATE PICK/10s: %llu waits, %llu due or newer images adopted, mean wait %.2f ms, max %.2f ms, cap %u us",
+            (unsigned long long)waits,(unsigned long long)adopted,waitUs/1000.0/waits,maxUs/1000.0,g_afwLatePickUs);
+        last=now; waits=adopted=waitUs=maxUs=0;
+    }
+    u64 first=0,armed=0;
+    for (;;) {
+        if (!S->afwOn || (u32)S->texGen!=context.generation || (u32)S->renderEpoch!=context.epoch ||
+            (u32)S->hostRecenterSeq!=context.origin || S->content[2] ||
+            (g_afwFixedEye!=0 || (S->afwDebug&16)!=0)!=context.fixedEye) break;
+        const u64 done=gameFence->GetCompletedValue();
+        if (done==UINT64_MAX) break;
+        Scan scan;
+        for (int e=0;e<(context.fixedEye?1:2);++e) for (int b=0;b<3;++b) {
+            auto &slot=S->slot[e][b];
+            Context candidate{}; u32 ix=GV_TEXCOUNT,ticket=0; u64 f=0; bool valid=false;
+            if (!gvRead(&slot.seq,[&] {
+                candidate={slot.gen,S->slotEpoch[e][b],S->slotLocalOrigin[e][b],context.fixedEye};
+                ix=slot.tex; ticket=slot.ticket; f=slot.fence;
+                valid=!(slot.flags&(GV_SLOT_FLAT|GV_SLOT_THEATER)) && slot.dW && slot.dH && slot.dFrame==slot.frame;
+            })) continue;
+            scan.consider(context,candidate,due,ticket,f,done,valid && ix<GV_TEXCOUNT && tex[ix] && dtex[ix]);
+        }
+        const u64 t=hostCpuUs();
+        if (scan.ready || t>=deadline) break;
+        u64 step=deadline-t;
+        if (!scan.pending && step>250) step=250;
+        LARGE_INTEGER delay; delay.QuadPart=-10*(LONGLONG)step;
+        if (!SetWaitableTimer(timer,&delay,0,nullptr,nullptr,FALSE)) break;
+        if (scan.pending && armed!=scan.pending) {
+            if (FAILED(gameFence->SetEventOnCompletion(scan.pending,ev))) break;
+            armed=scan.pending;
+        }
+        if (!first) first=t;
+        const HANDLE hs[]={timer,ev};
+        const DWORD result=WaitForMultipleObjects(scan.pending?2:1,hs,FALSE,(DWORD)((step+999)/1000));
+        if (result==WAIT_FAILED || result==WAIT_TIMEOUT || hostCpuUs()>=deadline) break;
+        // A signal from an earlier registration can only trigger a fresh scan.
+    }
+    if (!first) return 0;
+    const u64 waited=hostCpuUs()-first;
+    ++waits; waitUs+=waited; if (waited>maxUs) maxUs=waited;
+    return due;
+}
+}
 static int g_afwPlainFringe = 0;   // 0.18.25 afw_plain_fringe (xrafw.h resolve, afwmath fringePickNear): the other eye's plain warp - a silhouette's fringe texel shows the surface its destination point is on (no outline left one parallax step behind); 0 = 0.18.24
 static int g_afwPlain = 1; static int g_afwPlainTrans = 1; static float g_afwPlainEdge = 1.2f;   // 0.18.23 afw_plain_edge_dilate: the other eye's plain warp moves a silhouette texel with the near thing beside it (no detached second outline)
 static int g_srcOwn1 = 0;   /* 0.18.59 audit 2226 FIX 1: afw_src_own_record - resolve 1 also warps every source from the image's own record (pose / frame tag / flags) instead of the shown[] copy; default 0 (resolve 3 always does) */
@@ -645,6 +848,8 @@ static void pickRuntime() {
         g_afwTransMin = fl(L"afw_trans_min", 8.0f / 15.0f, 0.0f, 1.0f); g_afwTransMargin = fl(L"afw_trans_margin", 1.6f, 1.0f, 50.0f); g_afwTransLift = fl(L"afw_trans_lift", 0.12f, 0.0f, 1.0f); g_afwTransRing = fl(L"afw_trans_ring_px", 10.0f, 2.0f, 64.0f);
         logf("AFW: transparents %s; the composite only where the cover is %.2f+ and the pixel %.2f x + %.2f brighter than the darkest of rings %.0f / %.0f px round it (afw_trans_src / _min / _margin / _lift / _ring_px); the speck rule %s (afw_speck_isolation %d)", g_afwTransSrc == 0 ? "from this eye's own older image (0.18.24)" : g_afwTransSrc == 1 ? "from the other eye's newest image, rotated only" : "from the other eye's newest image through the nearest surface round them", g_afwTransMin, g_afwTransMargin, g_afwTransLift, g_afwTransRing, 3.0f * g_afwTransRing, g_afwSpeck ? "on, not on silhouette texels" : "OFF", g_afwSpeck); }
       { wchar_t t[32]; GetPrivateProfileStringW(L"gotvr", L"afw_other_trans_exposure", L"1", t, 32, ini); const float v = (float)_wtof(t); g_layExposure = std::isfinite(v) && v > 0.0f && v <= 64.0f ? v : 1.0f; g_layOn = GetPrivateProfileIntW(L"gotvr", L"afw_layer_composite", 1, ini) != 0 ? 1 : 0; }   // 0.18.27
+      { const UINT v = GetPrivateProfileIntW(L"gotvr", L"afw_late_pick_us", 3000, ini); g_afwLatePickUs = v > 8000 ? 8000 : v;
+        logf("AFW: late pick %u us (afw_late_pick_us; 0 = off) - with no new eye image finished at the pick, wait for the one in flight up to this long after xrWaitFrame", g_afwLatePickUs); }
       g_afwFixedEye = GetPrivateProfileIntW(L"gotvr", L"afw_fixed_eye", 0, ini) != 0 ? 1 : 0; logf("AFW: %s (afw_fixed_eye %d)", g_afwFixedEye ? "FIXED EYE - the left eye is rendered every tick and shown native, the right eye is always warped from it" : "alternate eyes (each eye native every other frame)", g_afwFixedEye);
       g_afwPlainFringe = GetPrivateProfileIntW(L"gotvr", L"afw_plain_fringe", 0, ini) != 0 ? 1 : 0;   /* 0.18.26 default 0: the silhouette rule is not tuned further (docs/AFW_VIDEOS_20261102_1318.md 4) */ logf("AFW: the plain warp's fringe rule %s (afw_plain_fringe)", g_afwPlainFringe ? "on - a silhouette's edge texel goes with the surface it lands on" : "off");
       logf("AFW: the other eye's plain warp %s transparents from this eye's own image (afw_plain_trans %d: where the game's fire / sparks / glows - no depth of their own - were drawn, this eye's own last image turned by the head's rotation, not the other eye's moved through the background's depth: no second copy at the wrong distance; the game now marks only strong, bright ones - afw_trans_abs)", g_afwPlainTrans ? "takes" : "does NOT take", g_afwPlainTrans);
@@ -680,6 +885,7 @@ static bool initXr() {
         if (!gameAlive()) return false;
         Sleep(3000);
     }
+    noteObsMirror(ici.applicationInfo.applicationName);
     render_bridge::bind(); render_bridge::control(false, false, true, false);
     LOADFN(xrDestroyInstance); LOADFN(xrGetSystem); LOADFN(xrGetSystemProperties); LOADFN(xrCreateSession); LOADFN(xrDestroySession); LOADFN(xrPollEvent);
     LOADFN(xrBeginSession); LOADFN(xrEndSession); LOADFN(xrWaitFrame); LOADFN(xrBeginFrame); LOADFN(xrEndFrame); LOADFN(xrCreateReferenceSpace);
@@ -716,9 +922,10 @@ static bool initXr() {
         const int on = GetPrivateProfileIntW(L"gotvr", L"gpu_load_log", testProfile ? 1 : 0, ini);
         if (!on) logf("GPU LOAD: off (gpu_load_log 0)");
         else if (!gpu_load::selfTest()) logf("GPU LOAD: off - its own start-up check failed");
-        else { g_gpuLoad.start(req.adapterLuid); logf("GPU LOAD: sampling Windows' per-program GPU counters once a second, one line every 5 s (gpu_load_log %d%s)", on, testProfile ? "; on by default in the test profile" : ""); }
+        else { g_gpuLoad.start(req.adapterLuid,add.VendorId==0x10de?add.Description:nullptr); logf("GPU LOAD: sampling Windows' per-program GPU counters and available GPU and PC link conditions once a second, one line every 5 s (gpu_load_log %d%s)", on, testProfile ? "; on by default in the test profile" : ""); }
         // 22 Nov, fifth run: what every program's processor and disk use was around each long xrEndFrame (stall_probe.h)
         const int probe = GetPrivateProfileIntW(L"gotvr", L"stall_probe_log", testProfile ? 1 : 0, ini);
+        cadence_log::enabled=GetPrivateProfileIntW(L"gotvr",L"xr_cadence_log",0,ini)!=0;
         if (!probe) logf("STALL PROBE: off (stall_probe_log 0)");
         else if (!stall_probe::selfTest()) logf("STALL PROBE: off - its own start-up check failed");
         else { g_stallProbe.start(); logf("STALL PROBE: four snapshots a second of every program's processor time and disk traffic; one line at each xrEndFrame of 45 ms or more, at most one a second (stall_probe_log %d%s)", probe, testProfile ? "; on by default in the test profile" : ""); } }
@@ -735,6 +942,7 @@ static bool initXr() {
     XrSessionCreateInfo sci{XR_TYPE_SESSION_CREATE_INFO}; sci.next = &gb; sci.systemId = sys;
     if (!ok(xrCreateSession_(inst, &sci, &sess), "xrCreateSession")) { setState(GV_HOST_FAILED, "xrCreateSession failed"); return false; }
     localOrigin.reset(sess,(u32)S->hostRecenterSeq,S->poseFrame!=0);
+    afwTicketPairs={};
     XrReferenceSpaceCreateInfo rs{XR_TYPE_REFERENCE_SPACE_CREATE_INFO}; rs.poseInReferenceSpace.orientation.w = 1;
     rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL; if (!ok(xrCreateReferenceSpace_(sess, &rs, &local), "LOCAL space")) return false;
     // An identical LOCAL space announces real guide-history boundaries to OFXR Full FI
@@ -861,7 +1069,7 @@ static XrPosef worldPanelPose(const XrPosef &head, float distance, LONG recenter
 }
 static XrRect2Di screenRect(u32 w, u32 h, bool crop) {   // the part of the game image that is the picture
     XrRect2Di r{{0, 0}, {(int32_t)w, (int32_t)h}};
-    { const int32_t *k = S->content; if (k[2] > 0 && k[3] > 0 && k[0] + k[2] <= (int32_t)w && k[1] + k[3] <= (int32_t)h) { r = {{k[0], k[1]}, {k[2], k[3]}}; w = (u32)k[2]; h = (u32)k[3]; } }
+    { const int32_t *k = S->content; if (k[2] > 0 && k[3] > 0 && k[0]>=0 && k[1]>=0 && k[2]<=(int32_t)w-k[0] && k[3]<=(int32_t)h-k[1]) { r = {{k[0], k[1]}, {k[2], k[3]}}; w = (u32)k[2]; h = (u32)k[3]; } }
     if (crop && w && h) {
         if (w * 9 < h * 16) { int32_t hh = (int32_t)(w * 9 / 16); r.offset.y += ((int32_t)h - hh) / 2; r.extent.height = hh; }       // letterboxed (16:10 frame)
         else if (w * 9 > h * 16) { int32_t ww = (int32_t)(h * 16 / 9); r.offset.x += ((int32_t)w - ww) / 2; r.extent.width = ww; }  // pillarboxed (ultrawide)
@@ -879,6 +1087,64 @@ static XrRect2Di screenRect(u32 w, u32 h, bool crop) {   // the part of the game
 
 #include "xrafw.h"     // 0.17.0 AFW - alternate frame warping
 #include "xrworldsparks.h"
+static bool warmWorldSparks=false;
+// Beta.15 can hide all overlays. The map itself is the scene in this
+// context. Submit the flat picture below the opaque theatre quad using
+// the same world plane, inset to protect the panel edges under late pose
+// correction. No blanket black background, depth, gameplay pose or second
+// render of the world. Both views may reference the same released image
+// (OpenXR, xrEndFrame). Retain the original quad for headset resolution.
+static bool obsPanelViews(const XrCompositionLayerQuad& q,const XrSwapchainSubImage &image,
+                          const XrView (&eyes)[2],XrCompositionLayerProjectionView (&out)[2]){
+    if(!q.space || !image.swapchain || image.imageRect.extent.width<1 || image.imageRect.extent.height<1 ||
+       !(q.size.width>0 && q.size.height>0) || q.layerFlags!=0)return false;
+    const auto &o=q.pose.orientation;
+    const float inverse[4]={-o.x,-o.y,-o.z,o.w};
+    const float norm=o.x*o.x+o.y*o.y+o.z*o.z+o.w*o.w;
+    if(!(norm>.999f && norm<1.001f))return false;
+    XrCompositionLayerProjectionView pair[2]{};
+    for(int e=0;e<2;++e){
+        auto &p=pair[e];p.type=XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
+        p.pose.orientation=o;p.pose.position=eyes[e].pose.position;p.subImage=image;
+        const auto &a=p.pose.position,&b=q.pose.position;
+        const float offset[3]={a.x-b.x,a.y-b.y,a.z-b.z};float pos[3];
+        r3m::qrot(inverse,offset,pos);
+        const float w=q.size.width*.42f,h=q.size.height*.42f;
+        if(!(pos[2]>.05f && std::isfinite(pos[0]+pos[1]+pos[2]+w+h)))return false;
+        p.fov={atan2f(-w-pos[0],pos[2]),atan2f(w-pos[0],pos[2]),
+               atan2f(h-pos[1],pos[2]),atan2f(-h-pos[1],pos[2])};
+        if(!(p.fov.angleLeft<p.fov.angleRight && p.fov.angleDown<p.fov.angleUp))return false;
+    }
+    out[0]=pair[0];out[1]=pair[1];return true;
+}
+struct ObsScreenCopy {
+    LONG generation=0; u32 epoch=0,frame=0,texture=0;u64 fence=0;
+    XrRect2Di rect{};
+    bool matches(const Shown &s,LONG gen) const {
+        return generation==gen && fence && fence==s.fence && frame==s.frame && epoch==s.epoch &&
+               texture==s.tex && s.valid && (s.flags&(GV_SLOT_FLAT|GV_SLOT_THEATER))==(GV_SLOT_FLAT|GV_SLOT_THEATER);
+    }
+};
+static ObsScreenCopy obsScreen;
+static float theatreAspect(XrRect2Di r,u32 flags){
+    const float da=S->dispAspect;
+    return da>.5f && std::isfinite(da) && !(flags&GV_SLOT_CROP169) && (flags&GV_SLOT_FLAT) ?
+           da : float(r.extent.width)/float(r.extent.height?r.extent.height:1);
+}
+static void prepareSparkProjection(DXGI_FORMAT format) {
+    // Only called on a newly opened scene, after dropShared has checked all
+    // old submissions' fences. Never reallocate in the middle of a burst.
+    const auto target=obsCapturePresent?format:hud_swapchain::overlayFormat(format);
+    if(world_sparks_host::projectionFormat!=target || world_sparks_host::directMode!=obsCapturePresent){
+        world_sparks_host::stop();
+        world_sparks_host::directMode=obsCapturePresent;
+        if(obsCapturePresent)logf("OBS Mirror: composite sparks and wipe droplets inside the scene projection (format %u)",unsigned(target));
+        world_sparks_host::projectionFormat=target;
+        world_sparks_host::tried=false;
+        world_sparks_host::retryEyeCreation=false;
+    }
+    if(warmWorldSparks)world_sparks_host::init();
+}
 #include "contact_settings.h"
 #include "first_steps_gpu.h"
 #include "first_steps_panel.h"
@@ -991,6 +1257,7 @@ static void publishGamePose(const XrFrameState& fs, XrTime target, u32 displayOr
         publishInput();localOrigin.commit(fs.predictedDisplayTime);
         gvWriteEnd(&S->poseSeq);
         LeadRec &r = leadRing[leadPos++ & 127]; r.t = target; r.e0 = S->eye[0];
+        if(S->afwOn)afwTicketPairs.publish((u32)S->poseFrame,displayOrigin,S->eye,S->fov);
       } else { gvWriteBegin(&S->poseSeq);S->poseValid=0;publishInput();gvWriteEnd(&S->poseSeq); }
     });
 }
@@ -1102,6 +1369,20 @@ static void frame() {
     if(!transitionRead)imageEpoch=S->renderEpoch;
     static LONG priorEpoch=0;
     if(priorEpoch!=imageEpoch){afw::lastKey[0].ok=afw::lastKey[1].ok=false;priorEpoch=imageEpoch;}
+    const bool afwColorReady=!g_eyeBlit || (eyeblit::tenBit(texFmt) &&
+        eyeSc[0].fmt==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB && eyeSc[1].fmt==eyeSc[0].fmt &&
+        eyeblit::paperWhite>=40 && eyeblit::paperWhite<=1000);
+    const float afwWhite=g_eyeBlit ? eyeblit::paperWhite : 0.0f;
+    const auto afwFormat=g_eyeBlit ? DXGI_FORMAT_R10G10B10A2_UNORM : texFmt;
+    const bool lateAllowed=S->afwOn && g_afwLatePickUs && useGame && gameFresh && gameFence && views && headOk &&
+        originTimeValid && fs.shouldRender && focused && beginResult==XR_SUCCESS && !haveEarly && warpResourcesAvailable &&
+        dtex[0] && afwColorReady && !S->content[2] && transitionRead && !transition.phase;
+    const afw_late_pick::Context lateContext{(u32)texGen,(u32)imageEpoch,displayOrigin,g_afwFixedEye!=0 || (S->afwDebug&16)!=0};
+    u32 waitedTicket=0;
+    if (lateAllowed) {
+        const u32 limit=afw_late_pick::budget(g_afwLatePickUs,fs.predictedDisplayPeriod,frameWaitDone-frameCpuStart);
+        if (limit) waitedTicket=latepick::waitForDue(lateContext,frameWaitDone,limit);
+    } else if (latepick::history.ticket) latepick::history={};
     Shown cand[2][3]; u64 done = gameFence ? gameFence->GetCompletedValue() : 0;
     // Inspect metadata without claiming GPU images in every rendering mode.
     // The chosen native pair or independent eye is borrowed and revalidated below.
@@ -1112,7 +1393,7 @@ static void frame() {
         if(!gvRead(&src.seq,[&]{reservedTex=src.tex;}) || reservedTex>=GV_TEXCOUNT) continue;
         u32 sourceSeq=0;
         bool got = gvRead(&src.seq, [&] { sourceSeq=(u32)src.seq; sl.tex = src.tex; sl.gen = src.gen; sl.fence = src.fence; sl.frame = src.frame; sl.pose = src.pose; memcpy(sl.fov, src.fov, 16); sl.flags = src.flags; sl.ticket = src.ticket; sl.dW = src.dW; sl.dH = src.dH; sl.dFrame = src.dFrame; sl.dNear = src.dNear; sx = S->slotX[e][b];sourceEpoch=S->slotEpoch[e][b];sourceOrigin=S->slotLocalOrigin[e][b]; });
-        if (got && sl.tex==reservedTex && sl.fence && sl.fence <= done && (LONG)sl.gen == texGen && sl.tex < GV_TEXCOUNT && tex[sl.tex]) { o.source={u32(e),u32(b),sourceSeq,sl.gen,sourceEpoch,sl.frame,sl.tex,sl.fence,sourceOrigin};o.valid = true;o.epoch=sourceEpoch;o.localOrigin=sourceOrigin; o.tex = sl.tex; o.frame = sl.frame; o.fence = sl.fence; o.pose = sl.pose; memcpy(o.fov, sl.fov, 16); o.flags = sl.flags; o.ticket = sl.ticket; o.dW = sl.dW; o.dH = sl.dH; o.dFrame = sl.dFrame; o.dNear = sl.dNear; o.raw = sx.raw; memcpy(o.ancO, sx.ancO, 12); memcpy(o.ancL, sx.ancL, 36); o.ancOk = sx.ancOk; o.rebFrame = sx.rebFrame; o.imgPose = sl.pose; memcpy(o.imgFov, sl.fov, 16); o.imgFrame = sl.frame; o.imgFlags = sl.flags; o.grip[0] = sx.grip[0]; o.grip[1] = sx.grip[1]; o.gripOk = sx.gripOk;o.handsStill=sx.gripPad!=0; o.mvW = sx.mvW; o.mvH = sx.mvH; o.mvFrame = sx.mvFrame; o.guideMs = sx.guideMs; memcpy(o.guideJitter,sx.guideJitter,sizeof o.guideJitter); o.guideJitterValid=sx.guideJitterValid!=0; o.guideCutSerial=sx.guideCutSerial; }
+        if (got && sl.tex==reservedTex && sl.fence && sl.fence <= done && (LONG)sl.gen == texGen && sl.tex < GV_TEXCOUNT && tex[sl.tex]) { o.source={u32(e),u32(b),sourceSeq,sl.gen,sourceEpoch,sl.frame,sl.tex,sl.fence,sourceOrigin};o.valid = true;o.epoch=sourceEpoch;o.localOrigin=sourceOrigin; o.tex = sl.tex; o.frame = sl.frame; o.fence = sl.fence; o.pose = sl.pose; memcpy(o.fov, sl.fov, 16); o.flags = sl.flags; o.ticket = sl.ticket; o.dW = sl.dW; o.dH = sl.dH; o.dFrame = sl.dFrame; o.dNear = sl.dNear; o.raw = sx.raw; memcpy(o.ancO, sx.ancO, 12); memcpy(o.ancL, sx.ancL, 36); o.ancOk = sx.ancOk; o.rebFrame = sx.rebFrame; o.imgPose = sl.pose; memcpy(o.imgFov, sl.fov, 16); o.imgFrame = sl.frame; o.imgFlags = sl.flags; o.imgTicket = sl.ticket; o.grip[0] = sx.grip[0]; o.grip[1] = sx.grip[1]; o.gripOk = sx.gripOk;o.handsStill=sx.gripPad!=0; o.mvW = sx.mvW; o.mvH = sx.mvH; o.mvFrame = sx.mvFrame; o.guideMs = sx.guideMs; memcpy(o.guideJitter,sx.guideJitter,sizeof o.guideJitter); o.guideJitterValid=sx.guideJitterValid!=0; o.guideCutSerial=sx.guideCutSerial; }
         o.valid=xr_local_origin::image(o.valid,(o.flags&GV_SLOT_FLAT)!=0,o.localOrigin,displayOrigin,originTimeValid);
         if(got&&sl.tex==reservedTex){observedFrame[e][b]=sl.frame;}
     }
@@ -1125,6 +1406,8 @@ static void frame() {
     // xr=4 synchronized stereo (0.7, BUG-25): both eyes of a pair carry the same frame tag; show only the newest
     // COMPLETE pair, never pair k+1's left eye with pair k's right eye (that mix is what AFR looks like).
     Shown pick[2] = {shown[0], shown[1]};
+    // An A-only reconstruction has no native backing for this eye.
+    for(auto& p:pick) if(p.afwSyntheticOnly) p=Shown{};
     for(auto &p:pick) if(p.valid && !borrowed_images::take(p.tex)) p.valid=false;
     for(auto &p:pick) if(p.valid) afw_source_view::restoreNative(p);
     // 0.17.0 AFW: each eye image is its own moment - every eye's newest; the newest of the two is shown in its eye and warped into the other
@@ -1134,8 +1417,11 @@ static void frame() {
     const bool letterbox = S->content[2] != 0; { static int lw = -1; if ((int)letterbox != lw && S->afwOn) { lw = (int)letterbox; if (letterbox) logf("AFW: the picture is letterboxed inside the eye image (%d,%d %dx%d) - no warp while it is (each eye shows its own newest image)", S->content[0], S->content[1], S->content[2], S->content[3]); else logf("AFW: the picture fills the eye image again - warp on"); } }
     afw::katanaHeld = S->swordHeldMs && (u32)((u32)GetTickCount64() - (u32)S->swordHeldMs) < 250u;   // 0.18.12 the katana's own fire may attach within 2 m
     // Selecting flat AFW images must not initialize the reconstruction pipelines.
-    const bool afwWant = S->afwOn && useGame && views && dtex[0] && !g_eyeBlit;   // 25 Nov: the warp does not decode HDR10 - with an HDR eye image (xreyeblit) every frame goes through the decode
-    { static bool told = false; if (S->afwOn && g_eyeBlit && !told) { told = true; logf("HDR eye image: alternate frame warping held off - its full resolve cannot decode HDR10 (vr_hdr 0 = SDR in VR, AFW as before)"); } }
+    const bool afwWant = S->afwOn && useGame && views && dtex[0] && afwColorReady;
+    if (afwWant && g_eyeBlit) {
+        static bool told=false;
+        if(!told) { told=true; logf("AFW: HDR10 resolve to linear Rec.709, paper white %.1f nits", afwWhite); }
+    }
     // Independent native source selection: the same ownership checks as a
     // native pair, retaining each mode's existing freshness/anchor preference.
     if(afwWant || S->mode!=4)for(int e=0;e<2;++e) {
@@ -1156,13 +1442,35 @@ static void frame() {
         // 0.18.50 (tstat run afw3B 2026-11-05: fixed eye built the other eye 0 times all session, "the game made 0 new eye images"): the right eye's newest
         // image under the fixed eye is whatever it got last - the title screen's flat image - and its theatre / flat flags refused AFW for the whole session.
         // Under the fixed eye only the left eye's own image decides
-        if (afw_history::current(pick[0],(u32)imageEpoch) && (fixedEye || (afw_history::current(pick[1],(u32)imageEpoch))) && !(pick[0].flags & (GV_SLOT_FLAT | GV_SLOT_THEATER)) && (fixedEye || !(pick[1].valid && (pick[1].flags & (GV_SLOT_FLAT | GV_SLOT_THEATER))))) {
-            const int a = fixedEye ? 0 : pick[0].fence > pick[1].fence ? 0 : 1; const u32 t = pick[a].tex;
+        const int a=afw_input::source(pick,(u32)imageEpoch,fixedEye);
+        if (a>=0) {
+            const u32 t = pick[a].tex;
             if (warpResourcesAvailable && !letterbox && dtex[t] && pick[a].dFrame == pick[a].frame && pick[a].dW && pick[a].dH && afw::init(eyeSc[0].fmt)) { afwA = a; { const float qa[4] = {v[a].pose.orientation.x, v[a].pose.orientation.y, v[a].pose.orientation.z, v[a].pose.orientation.w}, pa[3] = {v[a].pose.position.x, v[a].pose.position.y, v[a].pose.position.z};
                   const float qb[4] = {v[1 - a].pose.orientation.x, v[1 - a].pose.orientation.y, v[1 - a].pose.orientation.z, v[1 - a].pose.orientation.w}, pb[3] = {v[1 - a].pose.position.x, v[1 - a].pose.position.y, v[1 - a].pose.position.z};
-                  afwDst = afw::otherEye(pick[a].pose, qa, pa, qb, pb); afwDst3 = afw::otherEye(pick[a].imgPose, qa, pa, qb, pb); }
+                  afwDst = afw::otherEye(pick[a].pose, qa, pa, qb, pb); afwDst3 = afw::otherEye(pick[a].imgPose, qa, pa, qb, pb);
+                  // Only the source-time warp targets the original stereo pair.
+                  // A late warp always targets the newest display-time views.
+                  const Shown& src=pick[a];
+                  if(!(g_afwLate && !(S->afwDebug&8) && viewsD)) {
+                      const auto* pair=afwTicketPairs.find(src.imgTicket,src.localOrigin,a,src.raw,(const float*)&v[1-a].fov);
+                      if(pair) {
+                          const auto& from=pair->eye[a];const auto& to=pair->eye[1-a];
+                          // Stabilize both source-pose conventions on repeats
+                          // (phoennx, afw-warp-reuse). Keep the exact ticket
+                          // and the projected drift bound for real IPD changes.
+                          const bool own=g_afwResolve==3 || g_srcOwn1;
+                          auto& targetPose=own ? afwDst3 : afwDst;
+                          const auto& sourcePose=own ? src.imgPose : src.pose;
+                          const auto issued=afw::otherEye(sourcePose,from.q,from.p,to.q,to.p);
+                          if(afw_ticket_pair::subpixel(issued,targetPose,pair->fov[1-a],src.dNear,eyeSc[1-a].w,eyeSc[1-a].h))
+                              targetPose=issued;
+                      }
+                  } }
                 leadNote(fs.predictedDisplayTime, pick[0]);
-                { static int lastA = -1; static u64 lastF = 0; if (pick[a].fence != lastF) { lastF = pick[a].fence; afw::nNative++; if (a == lastA) afw::nRepeat++; lastA = a; afw::noteTicket(pick[a].ticket, (u32)S->poseFrame); } } }   // 0.18.2 a new native image; the same eye twice in a row = a repeat   // 0.18.0 (u0255: "prediction lead 4.2 ms, new pairs reach the display 41.7 ms after"): the lead keeps adapting in AFW - it was only measured on the paired path
+                { static int lastA = -1; static u64 lastF = 0; if (pick[a].fence != lastF) { lastF = pick[a].fence; if (lateAllowed) {
+                    if (waitedTicket && pick[a].ticket && (u32)(pick[a].ticket-waitedTicket)<0x80000000u) ++latepick::adopted;
+                    latepick::history.note(lateContext,pick[a].ticket,(u32)S->poseFrame,hostCpuUs());
+                } afw::nNative++; if (a == lastA) afw::nRepeat++; lastA = a; afw::noteTicket(pick[a].ticket, (u32)S->poseFrame); } } }   // 0.18.2 a new native image; the same eye twice in a row = a repeat   // 0.18.0 (u0255: "prediction lead 4.2 ms, new pairs reach the display 41.7 ms after"): the lead keeps adapting in AFW - it was only measured on the paired path
             else { afw::nSkips++; S->hostAfwSkips++; pres::refuse[letterbox ? 0 : !dtex[t] ? 1 : pick[a].dFrame != pick[a].frame ? 2 : 3]++; } } else pres::refuse[4]++; }   /* 0.18.72 A: why no eye is AFW's this present */
     if (afwWant) {} else if (S->mode == 4) {
       // Native stereo discovers metadata without monopolising all six destinations,
@@ -1341,6 +1649,9 @@ static void frame() {
     // 0.16.11 (owner: "can you fix the health bars"; u0249: the game DLL published 164 health-bar elements in 10 s after a standoff, this host showed none and
     // logged nothing): every frame the newest element set holds elements but none are shown, the first condition that stopped them is counted (WUI DROP/10s)
     static u64 wdr[11]; enum { WD_NOUI, WD_OFF, WD_FULL, WD_HEAD, WD_NOSC, WD_BROKEN, WD_FRAME, WD_ACQ, WD_REL, WD_THEATRE, WD_LAYER };
+    // Up to two scene and two HUD layers precede world UI. With less room
+    // leave the scouting picture intact, before clearing the HUD texture.
+    if (wuiN && g_maxLayers<6 && wuiLook(wuiE,wuiN)) wuiN=0;
     u32 wuiIdx = 0; const bool wuiAcq = wuiN && acquire(wuiSc, wuiIdx); if (!wuiAcq) { if (wuiN) wdr[WD_ACQ]++; wuiN = 0; }
     { static u32 lastSeq = 0; u32 anyN = 0, maxSeq = 0; for (int k = 0; k < GV_UITEX; k++) { const u32 sq = S->wui[k].seq; if (sq > maxSeq) { maxSeq = sq; anyN = S->wui[k].n; } } const bool fresh = maxSeq != lastSeq; lastSeq = maxSeq;
       if (anyN && fresh && !wuiN) { int w = !uiAcq ? WD_NOUI : !S->wuiOn ? WD_OFF : (uiFlags & GV_UI_FULL) ? WD_FULL : !headOk ? WD_HEAD : !wuiSc.sc ? WD_NOSC : wuiSc.broken ? WD_BROKEN : WD_FRAME; wdr[w]++; } }
@@ -1462,13 +1773,11 @@ static void frame() {
                 m.warp=repeat ? m.mm>.05 || m.degrees>.005 : m.mm>g_pairLateMm || m.degrees>g_pairLateDeg;
             }
         }
-        if (latePair.synchronized) {
-            // The late shader maps full-size projection coordinates. OpenXR can
-            // instead submit a cropped native rectangle with its original pose.
-            const int32_t rect[4]={S->content[0],S->content[1],S->content[2],S->content[3]};
-            aer_pair_reprojection::select(lateMotion,true,latePair.complete && aer_pair_reprojection::fullImage(rect,texW,texH),
-                                          g_pairLateMm,g_pairLateDeg);
-        }
+        const int32_t rect[4]={S->content[0],S->content[1],S->content[2],S->content[3]};
+        if (!aer_pair_reprojection::compatible(rect,texW,texH,pick,lateMotion))
+            lateMotion[0].warp=lateMotion[1].warp=false;
+        else if (latePair.synchronized)
+            aer_pair_reprojection::select(lateMotion,true,latePair.complete,g_pairLateMm,g_pairLateDeg);
     }
     const int order[2] = {afwA >= 0 ? 1 - afwA : 0, afwA >= 0 ? afwA : 1};   // 0.17.0 AFW: the warped eye first (its source image is still in COMMON)
     afw::trace[0]=afw::WarpTrace{};afw::trace[1]=afw::WarpTrace{};r3m::lastReason=-1;
@@ -1477,7 +1786,13 @@ static void frame() {
         if (!acq[e]) { if (!fgRepeat) depShown[e].valid = false; continue; }
         Chain &h = *ch[e];
         if (useGame) {
-            Shown best = pick[e];
+            const bool reconstruct=afwA>=0 && e!=afwA;
+            const bool afwNoPeer=reconstruct && !afw_input::history(pick[afwA],pick[e],
+                g_afwFixedEye || (S->afwDebug&16));
+            // Reject stale history before drawing. A alone can fill the eye
+            // after a cut, even without a previous right-eye texture.
+            Shown best = afwNoPeer ? pick[afwA] : pick[e];
+            best.afwSyntheticOnly=afwNoPeer;
             if (best.valid && gameFresh && tex[best.tex]) {
                 bool warped = false; int warpedFrom = -1; bool usedDst3 = false;   /* 0.18.55: resolve 3 warped to afwDst3 */   // 0.18.12 the other eye (A) this eye was built from
                 const bool late = afwA >= 0 && g_afwLate && !(S->afwDebug & 8) && viewsD;   // 0.18.8 afw_late_warp (Ctrl+Alt+B in the game turns it off: afwDebug bit 3)
@@ -1489,11 +1804,11 @@ static void frame() {
                     const bool own = g_afwResolve == 3 || g_srcOwn1;   // 0.18.59 audit 2226 FIX 1b: the image's own record, not the shown[] copy (its pose is last frame's destination on a repeated frame)
                     A.tex = (int)sa.tex; A.fence = sa.fence; A.colour = tex[sa.tex]; A.depth = dtex[sa.tex]; afw_source_view::set(A.cam, sa, own); A.cam.nearM = sa.dNear; A.cam.dW = sa.dW; A.cam.dH = sa.dH; A.cam.moveBit = ((own ? sa.imgFlags : sa.flags) & GV_SLOT_MOVEBIT) != 0;
                     srcp::note(0, A.cam.pose, sa.imgPose);
-                    if (!g_afwFixedEye && !(S->afwDebug & 16) && so.valid && dtex[so.tex] && so.dFrame == (own ? so.imgFrame : so.frame) && so.dW && so.dH && so.fence < sa.fence) {   /* 0.18.26 fixed eye: the right eye's images are old - not a filler */
+                    if (afw_input::history(sa,so,g_afwFixedEye || (S->afwDebug & 16)) && dtex[so.tex]) {   /* 0.18.26 fixed eye: the right eye's images are old - not a filler */
                         B.tex = (int)so.tex; B.fence = so.fence; B.colour = tex[so.tex]; B.depth = dtex[so.tex]; afw_source_view::set(B.cam, so, own); B.cam.nearM = so.dNear; B.cam.dW = so.dW; B.cam.dH = so.dH; srcp::note(1, B.cam.pose, so.imgPose); }
-                    afw::views(texGen, tex, dtex, texFmt, mtex);
+                    afw::views(texGen, tex, dtex, afwFormat, mtex);
                     const float agree = S->afwAgree > 0.0f && S->afwAgree < 1.0f ? S->afwAgree : 0.03f;
-                    if (afw::warp(c, ring, e, A, B, lateDst, own ? sa.imgFov : sa.fov, h.img[idx[e]], h.w, h.h, agree, (int)S->afwDebug, true)) { warped = true; S->hostAfwWarps++; afw::nLateNative++;
+                    if (afw::warp(c, ring, e, A, B, lateDst, own ? sa.imgFov : sa.fov, h.img[idx[e]], h.w, h.h, agree, (int)S->afwDebug, true, nullptr, afwWhite)) { warped = true; S->hostAfwWarps++; afw::nLateNative++;
                         // 0.18.12 how far the late warp moved the image (its destination against the pose it was rendered with) - the identity check reads only for a still head
                         const GvPose &lp0 = own ? sa.imgPose : sa.pose;   /* 0.18.60 audit 2317 note 5b: the move from the pose A was really rendered with */ const double dx = lateDst.p[0] - lp0.p[0], dy = lateDst.p[1] - lp0.p[1], dz = lateDst.p[2] - lp0.p[2], mm = 1000.0 * sqrt(dx * dx + dy * dy + dz * dz);
                         const double qd = fabs((double)lateDst.q[0] * lp0.q[0] + (double)lateDst.q[1] * lp0.q[1] + (double)lateDst.q[2] * lp0.q[2] + (double)lateDst.q[3] * lp0.q[3]); const double deg = 2.0 * acos(qd > 1.0 ? 1.0 : qd) * 57.29578;
@@ -1502,16 +1817,19 @@ static void frame() {
                 if (afwA >= 0 && e == 1 - afwA) {   // 0.18.0 AFW: this eye built per pixel from the other eye's newest image (A) and its own last image (B), both reprojected to one pose
                     const Shown &sa = pick[afwA]; afw::Src A, B;
                     const bool own = g_afwResolve == 3 || g_srcOwn1;   // 0.18.59 audit 2226 FIX 1a: the images' own records (frame tag, flags, pose) - shown[e] carries A's frame / flags / the destination once this eye was warped
-                    const u32 fA = own ? sa.imgFrame : sa.frame, fB = own ? best.imgFrame : best.frame, flA = own ? sa.imgFlags : sa.flags, flB = own ? best.imgFlags : best.flags;
+                    const u32 fB = own ? best.imgFrame : best.frame, flA = own ? sa.imgFlags : sa.flags, flB = own ? best.imgFlags : best.flags;
                     A.tex = (int)sa.tex; A.fence = sa.fence; A.colour = tex[sa.tex]; A.depth = dtex[sa.tex]; afw_source_view::set(A.cam, sa, own); A.cam.nearM = sa.dNear; A.cam.dW = sa.dW; A.cam.dH = sa.dH; A.cam.moveBit = (flA & GV_SLOT_MOVEBIT) != 0; A.cam.heroBit = (flA & GV_SLOT_HEROBIT) != 0;
-                    const int age = (int)(fA - fB);   // pairs carry the left eye's tag: this eye's last image is 0 (same pair) or 2 ticks older
+                    const int age = afw_input::age(sa,pick[e]);   // pairs carry the left eye's tag: this eye's last image is 0 (same pair) or 2 ticks older
                     {   // 0.18.58 R3-5 (audit 2119 note 7a; 2226 FIX 1): which condition leaves this eye without its own previous image (the first that fails), every resolve
-                        const int why = g_afwFixedEye ? 0 : (S->afwDebug & 16) ? 1 : !dtex[best.tex] ? 2 : best.dFrame != fB ? 3 : !(best.dW && best.dH) ? 4 : age < 0 ? 5 : age > 4 ? 6 : !(best.fence < sa.fence) ? 7 : -1;
+                        const Shown& peer=pick[e];
+                        const int why = g_afwFixedEye ? 0 : (S->afwDebug & 16) ? 1 : !peer.valid ? 9 :
+                            !dtex[peer.tex] ? 2 : peer.dFrame != peer.imgFrame ? 3 : !(peer.dW && peer.dH) ? 4 :
+                            age < 0 ? 5 : age > 4 ? 6 : !(peer.fence < sa.fence) ? 7 : afwNoPeer ? 9 : -1;
                         if (why >= 0) r3noB[why]++; else r3noB[8]++; }
-                    if (!g_afwFixedEye && !(S->afwDebug & 16) && dtex[best.tex] && best.dFrame == fB && best.dW && best.dH && age >= 0 && age <= 4 && best.fence < sa.fence) {   /* 0.18.26 fixed eye: no own image - holes stretched */
+                    if (!afwNoPeer && dtex[best.tex]) {   /* 0.18.26 fixed eye: no own image - holes stretched */
                         B.tex = (int)best.tex; B.fence = best.fence; B.colour = tex[best.tex]; B.depth = dtex[best.tex]; afw_source_view::set(B.cam, best, own); B.cam.nearM = best.dNear; B.cam.dW = best.dW; B.cam.dH = best.dH; B.cam.heroBit = (flB & GV_SLOT_HEROBIT) != 0; B.cam.moveBit = (flB & GV_SLOT_MOVEBIT) != 0;
                         if (age > 0) B.tfwd = (float)age / (float)(S->mvSpan ? S->mvSpan : 1u); if (age > 0 && mtex[best.tex] && S->mvFrame[best.tex] == fB && S->mvW[best.tex] == best.dW && S->mvH[best.tex] == best.dH) B.mv = mtex[best.tex]; }   // 0.18.32 W2 its vectors (the same render's), forward by its age in ticks
-                    afw::views(texGen, tex, dtex, texFmt, mtex);
+                    afw::views(texGen, tex, dtex, afwFormat, mtex);
                     const float agree = S->afwAgree > 0.0f && S->afwAgree < 1.0f ? S->afwAgree : 0.03f;
                     // 0.18.12 rubric 3.6: the warped eye's frustum is this eye's own as the runtime gives it now (v[e].fov), not its last image's (B's)
                     afw::HSrc HS; const afw::HSrc *hsp = nullptr;   // 0.18.43 nh: the game's native hero layer for this eye with A's image (same fence)
@@ -1524,7 +1842,7 @@ static void frame() {
                     if (hsp) nHeroLayer++; else if (g_afwNativeHands && (sa.flags & GV_SLOT_HEROBIT)) nHeroMiss++;
                     const bool r3m3 = g_afwResolve == 3 && B.tex >= 0; usedDst3 = own && !late; afw::grips.mask = 0; if (r3m3) { r3m::choose(sa, best, late ? lateDst : afwDst3, g_afwRebaseH != 0, B.cam.pose); if (g_afwGrips) r3m::grips(sa, A.cam.pose, best, B.cam.pose, afw::grips); }   // 0.18.61 R3-3 rule 2's rigid move (afw_r3_grips)
                     srcp::note(2, A.cam.pose, sa.imgPose); if (B.tex >= 0) srcp::note(3, B.cam.pose, best.imgPose);   // 0.18.59 audit 2226 FIX 1: the pose each source is warped from against the image's own   // 0.18.55 R3-2: the held world's model (matrix / XR) and its four checks; A and the target from A's own published pose
-                    if (afw::warp(c, ring, e, A, B, late ? lateDst : own ? afwDst3 : afwDst, (const float *)&v[e].fov, h.img[idx[e]], h.w, h.h, agree, (int)S->afwDebug, false, hsp)) { warped = true; S->hostAfwWarps++; warpedFrom = afwA; } afw::grips.mask = 0;
+                    if (afw::warp(c, ring, e, A, B, late ? lateDst : own ? afwDst3 : afwDst, (const float *)&v[e].fov, h.img[idx[e]], h.w, h.h, agree, (int)S->afwDebug, false, hsp, afwWhite)) { warped = true; S->hostAfwWarps++; warpedFrom = afwA; } afw::grips.mask = 0;
                     if (warped && layOpen && g_layOn) {   // 0.18.27 the layer the game rendered for this eye with A's image (same fence): its transparents (and near texels) over the warp
                         GvLayer L{}; bool f = false, any = false; for (int li = 0; li < GV_LAYCOUNT && !f; li++) { GvLayer x{}; GvLayer &src = S->layer[li]; if (!gvRead(&src.seq, [&] { x = src; })) continue;
                         if(x.tex>=GV_LAYCOUNT || !borrowed_images::take(GV_TEXCOUNT+x.tex)) continue;
@@ -1628,6 +1946,46 @@ static void frame() {
             } else { fillBlank(c, h, idx[e], e); shown[e].valid = false; depShown[e].valid = false; }
         } else fillBlank(c, h, idx[e], e);
     }
+    const bool captureMenu=useGame && gameFresh && shown[0].valid && (shown[0].flags&GV_SLOT_THEATER) &&
+                           obsNeedsPicture(ovNow);
+    // The menu uses only eye zero. Reuse the acquired, otherwise unpresented
+    // partner for an aspect-correct recording. Never touch a 3D partner,
+    // a held presentation, an unowned source or a previously released target.
+    ObsScreenCopy recordedMenu{};
+    if(acq[0] || acq[1] || !captureMenu)obsScreen={};
+    constexpr u32 menuBits=GV_SLOT_FLAT|GV_SLOT_THEATER;
+    if(captureMenu && !presentationHold && !fgRepeat && afwA<0 && acq[0] && acq[1] &&
+       ch[0]==&eyeSc[0] && ch[1]==&eyeSc[1] && shown[1].valid &&
+       (shown[0].flags&menuBits)==menuBits && (shown[1].flags&menuBits)==menuBits &&
+       shown[0].epoch==shown[1].epoch && shown[0].frame==shown[1].frame &&
+       shown[0].tex<GV_TEXCOUNT && borrowed_images::owns(shown[0].tex) &&
+       eyeSc[1].rtv && idx[1]<eyeSc[1].n){
+        auto &s=shown[0];auto &dest=eyeSc[1];
+        const auto crop=screenRect(eyeSc[0].w,eyeSc[0].h,(s.flags&GV_SLOT_CROP169)!=0);
+        const auto bounds=screenRect(dest.w,dest.h,false);
+        const auto rect=[](XrRect2Di r){return D3D12_RECT{r.offset.x,r.offset.y,
+            r.offset.x+r.extent.width,r.offset.y+r.extent.height};};
+        auto rt=dest.rtv->GetCPUDescriptorHandleForHeapStart();rt.ptr+=SIZE_T(idx[1])*dest.step;
+        if(obsPicture.record(dev,c,ring,tex[s.tex],rect(crop),theatreAspect(crop,s.flags),
+                            g_eyeBlit?eyeblit::paperWhite:0.f,dest.fmt,rt,rect(bounds)))
+            recordedMenu={texGen,s.epoch,s.frame,s.tex,s.fence,bounds};
+    }
+    // Eye zero is the only source of ql below. Reused images already have
+    // opaque alpha. Do not touch a released image, the HUD or either 3D eye.
+    if(theatre_capture::needed(obsCapturePresent,useGame&&gameFresh,acq[0],ch[0]==&eyeSc[0],
+                               shown[0].valid,(shown[0].flags&GV_SLOT_THEATER)!=0)){
+        const auto &screen=eyeSc[0];
+        if(screen.rtv&&idx[0]<screen.n){
+            auto target=screen.rtv->GetCPUDescriptorHandleForHeapStart();
+            target.ptr+=SIZE_T(idx[0])*screen.step;
+            const bool recorded=theatreAlpha.record(c,screen.fmt,target,screen.w,screen.h);
+            static LONG noted=0;
+            if(recorded&&noted!=texGen){
+                noted=texGen;
+                logf("OBS Mirror: opaque theatre alpha recorded on menu source gen %ld",texGen);
+            }
+        }
+    }
     for(int e=0;e<2;++e){
         auto &map=world_sparks_host::mappings[e];
         if(!shown[e].valid||map.epoch!=shown[e].epoch||map.localOrigin!=shown[e].localOrigin||
@@ -1641,8 +1999,24 @@ static void frame() {
     bool sparkAnchorRestored=false;
     auto sparkFrame=[&]{
         auto &pair=world_sparks_host::mappings;
+        world_sparks_host::DirectEyes direct{};
+        // Both eyes must be ours on this submission. Never write on a repeat,
+        // a released image, a flat panel, or just one eye of an incomplete pair.
+        if(obsCapturePresent && sparkEligible && !fgRepeat && !fgFlat && (S->worldSparkSeq||S->wipeDropletSeq)){
+            direct.format=eyeSc[0].fmt;
+            for(int e=0;e<2;++e){
+                const auto &eye=eyeSc[e];
+                if(!acq[e] || ch[e]!=&eye || eye.broken || !eye.rtv || idx[e]>=eye.n ||
+                    !eye.img[idx[e]] || eye.fmt!=direct.format || !shown[e].valid)continue;
+                const auto r=screenRect(eye.w,eye.h,false);
+                direct.rect[e]={r.offset.x,r.offset.y,r.offset.x+r.extent.width,r.offset.y+r.extent.height};
+                direct.rt[e]=eye.rtv->GetCPUDescriptorHandleForHeapStart();
+                direct.rt[e].ptr+=SIZE_T(idx[e])*eye.step;
+            }
+        }
         const auto record=[&](const Shown (&views)[2]){
-            return world_sparks_host::record(c,views,sparkDepth,sparkEligible,(u32)imageEpoch,displayOrigin,ovNow,ring);
+            return world_sparks_host::record(c,views,sparkDepth,sparkEligible,(u32)imageEpoch,displayOrigin,ovNow,ring,
+                                             obsCapturePresent?&direct:nullptr);
         };
         if((S->wipeDropletSeq||S->worldSparkSeq) && sparkEligible && S->mode==4 && !S->afwOn && afwA<0 &&
            bool(pair[0].ancOk)!=bool(pair[1].ancOk) &&
@@ -1673,7 +2047,10 @@ static void frame() {
     InterlockedExchange64(&S->nativeFgAccepted,(LONG64)render_policy::nativePairAcknowledged(
         fgContext && render_bridge::active && !presentationHold && fgNow-fgFrameAt<250,(u32)imageEpoch,
         acceptedNative,render_bridge::previousFrame[1],selectedAccepted,lastReceipt));
-    for (int e = 0; e < 2; e++) if (acq[e]) release(*ch[e]);
+    bool eyeReleased[2]{};
+    for (int e = 0; e < 2; e++) if (acq[e]) eyeReleased[e]=release(*ch[e]);
+    if(headsetListQueued && eyeReleased[0] && eyeReleased[1] && recordedMenu.fence)
+        obsScreen=recordedMenu;
     for (int e = 0; e < 2; e++) if (bgAcq[e]) release(blank[e]);
     for (int e = 0; e < 2; e++) if (dAcq[e]) release(depSc[e]);
     const bool hudReleased=uiAcq && release(uiSc);
@@ -1797,9 +2174,9 @@ static void frame() {
             for (int k = 0; k < 4 && o < (int)sizeof b; k++) o += snprintf(b + o, sizeof b - o, "%s%s %llu: %.2f mm / %.3f deg mean, %.2f mm / %.3f deg max", k ? " | " : "", nm[k], (unsigned long long)n[k], n[k] ? sMm[k] / n[k] : 0.0, n[k] ? sDeg[k] / n[k] : 0.0, (double)mMm[k], (double)mDeg[k]);
             logf("AFW/10s: the pose each source was warped from against its image's own (%s): %s", (g_afwResolve == 3 || g_srcOwn1) ? "own records - 0 by construction, not evidence" : "resolve 1's shown[] copy - afw_src_own_record 0", b);
             for (int k = 0; k < 4; k++) { sMm[k] = sDeg[k] = 0; mMm[k] = mDeg[k] = 0; n[k] = 0; }
-            static u64 nb0[9] = {}; u64 nb[9]; for (int i = 0; i < 9; i++) { nb[i] = r3noB[i] - nb0[i]; nb0[i] = r3noB[i]; }
-            logf("AFW/10s: this eye's own previous image (the other eye's warp): present %llu | missing because: its depth of another frame %llu, older than 4 ticks %llu, not older than A %llu, no depth %llu, no size %llu, age < 0 %llu, fixed eye %llu, Ctrl+Alt+A %llu",
-                 (unsigned long long)nb[8], (unsigned long long)nb[3], (unsigned long long)nb[6], (unsigned long long)nb[7], (unsigned long long)nb[2], (unsigned long long)nb[4], (unsigned long long)nb[5], (unsigned long long)nb[0], (unsigned long long)nb[1]); }
+            static u64 nb0[10] = {}; u64 nb[10]; for (int i = 0; i < 10; i++) { nb[i] = r3noB[i] - nb0[i]; nb0[i] = r3noB[i]; }
+            logf("AFW/10s: this eye's own previous image (the other eye's warp): present %llu | missing because: its depth of another frame %llu, older than 4 ticks %llu, not older than A %llu, no depth %llu, no size %llu, age < 0 %llu, fixed eye %llu, Ctrl+Alt+A %llu, cut or unverified history %llu",
+                 (unsigned long long)nb[8], (unsigned long long)nb[3], (unsigned long long)nb[6], (unsigned long long)nb[7], (unsigned long long)nb[2], (unsigned long long)nb[4], (unsigned long long)nb[5], (unsigned long long)nb[0], (unsigned long long)nb[1], (unsigned long long)nb[9]); }
         { static u64 er0 = 0; const u64 er = afw::nEmReuse - er0; er0 = afw::nEmReuse; if (S->afwOn) logf("AFW/10s: edge mask reused %llu times (the late warp and the other eye's warp from the same newest image share one)", (unsigned long long)er); }
         { double ph[3][7]; const u64 nF = afw::phN[2], nL = afw::phN[1]; afw::phaseMs(0, ph[0]); afw::phaseMs(1, ph[1]); afw::phaseMs(2, ph[2]);   // 0.18.14 the Phase 3 gate (< 0.5 ms): where the time goes; 0.18.34 + the temporal source (W2)
           logf("AFW/10s: GPU per warp - the other eye: clear %.3f, edge mask %.3f, splat %.3f, temporal %.3f, seeds (resolve 3) %.3f, resolve %.3f, rest %.3f ms, WHOLE %.3f | the late warp: clear %.3f, edge mask %.3f, splat %.3f, temporal %.3f, resolve %.3f, identity check + rest %.3f ms",
@@ -1844,11 +2221,20 @@ static void frame() {
         ql.layerFlags = 0; ql.space = local; ql.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
         ql.subImage.swapchain = eyeSc[0].sc; ql.subImage.imageRect = r; ql.subImage.imageArrayIndex = 0;
         // v10 (BUG-64): a flat frame of the square render is anamorphic (the game drew it for dispAspect) -> shown at that aspect
-        const float da = S->dispAspect; const bool ana = da > 0.5f && !(shown[0].flags & GV_SLOT_CROP169) && (shown[0].flags & GV_SLOT_FLAT);   // a stereo image has the eye's own square projection
         screenPose(ql,headOk,hl.pose,rc);
-        ql.size = {wm, ana ? wm / da : wm * (float)r.extent.height / (float)(r.extent.width ? r.extent.width : 1)};
+        ql.size = {wm,wm/theatreAspect(r,shown[0].flags)};
+        const bool fitted=obsScreen.matches(shown[0],texGen) && eyeSc[1].everReleased && !eyeSc[1].broken;
+        const auto picture=fitted ? XrSwapchainSubImage{eyeSc[1].sc,obsScreen.rect,0} : ql.subImage;
         if (S->theaterBackdrop && layerOk && !(shown[0].flags & GV_SLOT_FLAT) && !(shown[1].flags & GV_SLOT_FLAT)) {   // a flat frame has no eye pose: never a projection
             layers[1] = (XrCompositionLayerBaseHeader *)&ql; nLayers = 2; }
+        else if(captureMenu && views && headOk && ql.space==local && !eyeSc[0].broken && g_maxLayers>=2 &&
+                obsPanelViews(ql,picture,v,pv)){
+            layers[0]=(XrCompositionLayerBaseHeader *)&pl;layers[1]=(XrCompositionLayerBaseHeader *)&ql;nLayers=2;
+            static LONG recordedGen[2]{};
+            if(recordedGen[fitted]!=texGen){recordedGen[fitted]=texGen;
+                logf("OBS Mirror: theatre projection behind opaque quad, source %s, %dx%d gen %ld",
+                     fitted?"fitted":"original",picture.imageRect.extent.width,picture.imageRect.extent.height,texGen);}
+        }
         else if(menuProjection && blank[0].everReleased && blank[1].everReleased && views) {
             for(int e=0;e<2;++e) { pv[e]={XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};pv[e].pose=v[e].pose;pv[e].fov=v[e].fov;
                 pv[e].subImage.swapchain=blank[e].sc;pv[e].subImage.imageRect={{0,0},{(int32_t)blank[e].w,(int32_t)blank[e].h}}; }
@@ -1941,7 +2327,7 @@ static void frame() {
             }
         } else ++unmappedFrames;
         const float eye[3] = {hl.pose.position.x, hl.pose.position.y, hl.pose.position.z};
-        const u32 avail = g_maxLayers > nLayers + 4 ? g_maxLayers - nLayers - 4 : 0; u32 pk[GV_WUI_N], cut = 0; const u32 np = gvWuiPick(wuiE, wuiN, eye, avail, pk, &cut); wuiCut += cut;   // 0.18.19 the layer budget: the farthest bars go first; the bow's cut-only panels get no layer
+        const u32 avail = wuiBudget(g_maxLayers,nLayers,wuiLook(wuiE,wuiN)); u32 pk[GV_WUI_N], cut = 0; const u32 np = gvWuiPick(wuiE, wuiN, eye, avail, pk, &cut); wuiCut += cut;
         for (u32 j = 0; j < np && nWq < GV_WUI_N; j++) { const GvShared::Wui &e = wuiE[pk[j]];
             float z[3] = {eye[0] - e.pos[0], eye[1] - e.pos[1], eye[2] - e.pos[2]}; float l = sqrtf(z[0] * z[0] + z[1] * z[1] + z[2] * z[2]); if (l < 1e-3f) continue; for (auto &v : z) v /= l;
             float x[3] = {z[2], 0, -z[0]}; l = sqrtf(x[0] * x[0] + x[2] * x[2]); if (l < 1e-4f) { x[0] = 1; x[2] = 0; l = 1; } x[0] /= l; x[2] /= l;   // up x z (right)
@@ -2019,7 +2405,9 @@ static void frame() {
     // Preserve the HUD and transition layers on runtimes with small budgets.
     // A spare layer sits just above the world and below the existing overlays.
     bool sparkAttached=false;
-    if (sparkFrame.recorded && headsetListQueued && !theatre && layerOk) {
+    if (sparkFrame.recorded && sparkFrame.inScene) {
+        sparkAttached=headsetListQueued && !theatre && layerOk && eyeReleased[0] && eyeReleased[1];
+    } else if (sparkFrame.recorded && headsetListQueued && !theatre && layerOk) {
         sparkLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
         sparkLayer.space = local;
         sparkLayer.viewCount = 2;
@@ -2079,7 +2467,7 @@ static void frame() {
     if(sparkFrame.wipeId){
         const bool visible=sparkFrame.dropDraws[0]&&sparkFrame.dropDraws[1]&&sparkAttached&&
             XR_SUCCEEDED(endResult) && std::find(layers,layers+nLayers,
-            reinterpret_cast<const XrCompositionLayerBaseHeader*>(&sparkLayer))!=layers+nLayers;
+            reinterpret_cast<const XrCompositionLayerBaseHeader*>(sparkFrame.inScene?&pl:&sparkLayer))!=layers+nLayers;
         if((visible&&lastWipeShown!=sparkFrame.wipeId)||(!visible&&lastWipeOffered!=sparkFrame.wipeId)){
             lastWipeOffered=sparkFrame.wipeId;if(visible)lastWipeShown=sparkFrame.wipeId;
             logf("BLADE SPRAY XR: wipe %llu, drawn batches %u/%u, eye anchors %u/%u, paired anchor recovered %d, GPU queued %d, effect layer %d, xrEndFrame %d",
@@ -2135,6 +2523,10 @@ static void frame() {
         static u64 at=0,n=0,total[4]={},peak[4]={},deferAt=0,theatreN=0,gameAt=0;
         if(!at){at=frameCpuStart;deferAt=hostAllocatorDeferrals;gameAt=(u64)S->gamePublished;}
         const u64 us[4]={frameWaitDone-frameCpuStart,frameBeforeEnd-frameWaitDone,frameAfterEnd-frameBeforeEnd,frameAfterControl-frameAfterEnd};
+        cadence_log::update({frameAfterControl,(u64)S->gamePublished,(u32)us[0],(u32)us[1],(u32)us[2],(u32)us[3],
+            (u32)(fs.predictedDisplayPeriod/1000),(u32)shown[0].frame,(u32)shown[1].frame,
+            (theatre?1u:0u)|(fgContext?2u:0u)|(fgRepeat?4u:0u)|(turboRequested?8u:0u)},
+            fs.shouldRender&&XR_SUCCEEDED(endResult));
         ++n;if(theatre)++theatreN;
         static u64 hiddenN=0,repeatN=0,stereoN=0,submitHitches=0,peakSubmitAt=0;
         if(hiddenAtlas || reuseHud)++hiddenN;
@@ -2143,7 +2535,9 @@ static void frame() {
         if(us[2]>peak[2])peakSubmitAt=frameBeforeEndTick;
         {   // 22 Nov, fifth run: a long xrEndFrame asks the stall probe what the PC was doing around it (stall_probe.h)
             if(us[2]>=45000)g_stallProbe.stall(frameBeforeEndTick,(us[2]+999)/1000);
-            char stallLine[760];while(g_stallProbe.pop(stallLine,sizeof stallLine))logf("%s",stallLine);
+            if(g_stallProbe.state.load(std::memory_order_relaxed)==1){
+                char stallLine[760];while(g_stallProbe.pop(stallLine,sizeof stallLine))logf("%s",stallLine);
+            }
             static bool toldProbe=false;if(g_stallProbe.state.load()<0&&!toldProbe){toldProbe=true;logf("STALL PROBE: not available - %s",g_stallProbe.why);}
         }
         for(int i=0;i<4;++i){total[i]+=us[i];if(us[i]>peak[i])peak[i]=us[i];}
@@ -2165,9 +2559,9 @@ static void frame() {
             hiddenN=repeatN=stereoN=submitHitches=peakSubmitAt=0;
             gameAt=gameNow;
             {   // 22 Nov: the graphics card's load in the same 5 s (gpu_load.h)
-                static bool toldGpu=false;char gpuLine[900];
+                static bool toldGpu=false;
                 if(g_gpuLoad.state.load()<0){if(!toldGpu){toldGpu=true;logf("GPU LOAD: not available - %s",g_gpuLoad.why);}}
-                else if(g_gpuLoad.report(gpuLine,sizeof gpuLine))logf("%s",gpuLine);
+                else cadence_log::scheduleGpu();
             }
             at=frameAfterControl;n=theatreN=0;deferAt=hostAllocatorDeferrals;
             for(int i=0;i<4;++i)total[i]=peak[i]=0;
@@ -2236,7 +2630,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmd, int) {
     {
         wchar_t ini[MAX_PATH];
         swprintf(ini, MAX_PATH, L"%ls\\gotvr.ini", g_dir);
-        if (contact_settings::environment(ini)) world_sparks_host::init();
+        warmWorldSparks=contact_settings::environment(ini);
     }
     setupTurbo();
     while (!quit && gameAlive()) {

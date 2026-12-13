@@ -5,7 +5,11 @@ struct V{float4 pos:SV_POSITION;float2 place:TEXCOORD0;};
 V vs(uint id:SV_VertexID){V o;o.place=float2((id&1)?box.z:box.x,(id&2)?box.w:box.y);o.pos=float4(o.place.x/info.x,o.place.y,0,1);return o;}
 bool hidden(float z,float sceneZ){return occ.x>0&&z>0&&sceneZ>occ.x/max(.01,z-.015);}
 float4 ps(V i):SV_TARGET{
- float sceneZ=0;if(occ.x>0){uint2 xy=min(uint2(i.pos.xy/1024*occ.yz),uint2(occ.yz)-1);sceneZ=scene.Load(int3(xy,0));}
+ float sceneZ=0;if(occ.x>0){
+   // place interpolates across this view, including subrects in larger eye images.
+   float2 uv=saturate(float2(.5+.5*i.place.x/info.x,.5-.5*i.place.y));
+   uint2 xy=min(uint2(uv*occ.yz),uint2(occ.yz)-1);sceneZ=scene.Load(int3(xy,0));
+ }
  float3 light=0;float bloodAlpha=0;
  for(int k=0;k<4;k++){float2 lookK=(k&1)?look[k/2].zw:look[k/2].xy;
   if(lookK.y>0){float2 ab=streak[k].zw-streak[k].xy;

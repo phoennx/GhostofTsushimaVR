@@ -17,6 +17,39 @@
 #include <cmath>
 #include <cstdint>
 namespace world_ui_pieces {
+// The world prompt may stay attached to a visible point. The camera must
+// always be free to leave it, including BEFORE the first confirmation.
+// A records an attempt only. The game decides whether it advanced.
+inline bool scoutAssist(float degrees, bool continuing, bool pressed) {
+    return degrees>=0.f && degrees <= (pressed ? 2.5f : continuing ? 7.5f : 5.f);
+}
+inline bool scoutFacing(float yaw, float pitch, float targetYaw, float targetPitch) {
+    constexpr float rad=0.01745329252f;
+    if(!std::isfinite(yaw+pitch+targetYaw+targetPitch))return false;
+    // Independently reject a stale assisted direction in the input poll.
+    // The game camera and eye are slightly apart even on the same frame.
+    return std::sin(rad*pitch)*std::sin(rad*targetPitch)+
+           std::cos(rad*pitch)*std::cos(rad*targetPitch)*std::cos(rad*(yaw-targetYaw)) >= .98480775f; // 10 deg
+}
+inline float scoutAxis(float error, bool assisting) {
+    if(!std::isfinite(error) || std::fabs(error)<(assisting?.8f:1.5f))return 0.f;
+    // Small head turns must cross the game's radial stick dead zone too.
+    return std::copysign(std::min(.85f,std::max(.27f,std::fabs(error)/15.f)),error);
+}
+struct LookChoice {
+    int nearest = -1, current = -1;
+    float nearestDeg = 181.0f, currentDeg = 181.0f;
+    void add(int index, float deg, bool selected, bool pressed) {
+        if (!(deg >= 0.0f && deg <= 180.0f) || (pressed && deg > 5.0f)) return;
+        if (selected && !pressed) { current = index; currentDeg = deg; }
+        if (deg < nearestDeg) { nearest = index; nearestDeg = deg; }
+    }
+    int pick() const {
+        if (current < 0) return nearestDeg <= 25.0f ? nearest : -1;
+        const float margin = std::min(4.0f, currentDeg * 0.25f);
+        return nearestDeg <= 25.0f && nearestDeg + margin < currentDeg ? nearest : current;
+    }
+};
 struct Rect { int x0, y0, x1, y1; };   // image pixels, x1 / y1 exclusive
 inline int area(const Rect &r) { return (r.x1 > r.x0 && r.y1 > r.y0) ? (r.x1 - r.x0) * (r.y1 - r.y0) : 0; }
 inline bool shares(const Rect &a, const Rect &b) { return a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1; }

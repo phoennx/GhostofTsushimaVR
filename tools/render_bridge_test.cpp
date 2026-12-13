@@ -118,6 +118,20 @@ int main() {
     check(!render_policy::flatFallback(false, true, false, true, false), "gameplay mismatch cannot fabricate stereo");
     float h = .5f, v = .5f; render_policy::coverageTangents(h, v, a, b, 5);
     check(h > 1.51f && v > 1.0f, "culling tangents cover outer headset angles");
+    const float wide[2]={h,v}, changed[2]={1.2f,1.f};
+    for(float aspect:{1.f, .9f, 1.25f, 16.f/9.f}) {
+        const float authored[2]={aspect*.75f,.75f};
+        const float desired=render_policy::coverageFov(.9f,a,b,aspect,5);
+        const auto pass=[&](const float* live,const float* saved,bool frozen) {
+            return render_policy::coverageFov(.9f,a,b,
+                render_policy::coverageAspect(live,wide,saved,frozen),5);
+        };
+        check(std::fabs(pass(authored,nullptr,false)-desired)<1.e-6f,"new lens covers both eyes");
+        check(std::fabs(pass(wide,authored,false)-desired)<1.e-6f,"re-entered camera keeps native lens aspect");
+        check(std::fabs(pass(changed,authored,true)-desired)<1.e-6f,"frozen eye keeps first eye's coverage");
+        check(pass(changed,authored,false)==render_policy::coverageFov(.9f,a,b,1.2f,5),"engine aspect change wins on next simulation");
+        check(pass(wide,nullptr,true)==render_policy::coverageFov(.9f,a,b,h/v,5),"other camera cannot inherit the cache");
+    }
     check(render_policy::nativePace(true,true,true,false,false), "native FG takes pacing ownership");
     check(!render_policy::nativePace(false,true,true,false,false), "no bridge leaves game pacing unchanged");
     check(!render_policy::nativePace(true,false,true,false,false), "dead host cannot hold game pacing");

@@ -29,7 +29,7 @@ static void stop(){
 static bool init(){
     if(tried)return ready;tried=true;
     auto build=[](){
-        if(!makeChain(sc,width,height,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB))return false;
+        if(!makeOverlayChain(sc,width,height))return false;
         const auto d=sc.img[0]->GetDesc();UINT64 size=0;dev->GetCopyableFootprints(&d,0,1,0,&fp,nullptr,nullptr,&size);
         for(auto& u:uploads)if(!first_steps_gpu::upload(&u,size))return false;
         BITMAPINFO i{};i.bmiHeader.biSize=sizeof i.bmiHeader;i.bmiHeader.biWidth=width;i.bmiHeader.biHeight=-height;

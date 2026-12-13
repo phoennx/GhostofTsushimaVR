@@ -24,5 +24,26 @@ int main(){
         check(same(worldColorFootprint(s,edge,false),src.c.sample(edge)),"clamp or exact texel center changed");
     for(auto& m:masks)m=32;
     check(same(worldColorFootprint(s,uv,false),src.c.sample(uv)),"empty world footprint produced black/NaN");
-    std::puts("PASS: world/hand color footprints, unequal resolutions, foreground, unknown mask, clamp and empty footprint");
+    // A world seed in the middle depth cell can round to the adjacent hand
+    // texel on any side. The prior snap left the gather with 100% hand color.
+    uint32_t border[9]={32,32,32,32,0,32,32,32,32};
+    float grid[5*5*3]{};
+    for(int i=0;i<25;i++) {
+        const f3 v=i==12?world:hand;
+        grid[3*i]=v.x;grid[3*i+1]=v.y;grid[3*i+2]=v.z;
+    }
+    src.c={5,5,grid};src.d={3,3,border};s.dw=s.dh=3;
+    int rescued=0;
+    for(float u:{.34f,.50f,.66f})for(float v:{.34f,.50f,.66f}){
+        f2 seed{u,v};
+        check(!fgOf(s,int(u*3),int(v*3)),"fixture must have a valid world seed");
+        f2 snapped=worldFillUV(s,seed,false);
+        if(!same(worldColorFootprint(s,snapped,false),world))rescued++;
+        check(same(worldColorFootprint(s,worldFillUV(s,seed,true),false),world),"world fill snapped into a hand");
+        s.hero=false;
+        check(same(src.c.sample(worldFillUV(s,seed,true)),src.c.sample(snapped)),"unknown mask changed fill");
+        s.hero=true;
+    }
+    check(rescued==8,"negative control must expose four edge and four corner leaks");
+    std::puts("PASS: world/hand color footprints, eight leaked fill cases, unequal resolutions, foreground, unknown mask, clamp and empty footprint");
 }

@@ -70,6 +70,9 @@ int main(){
  t.go(Lesson::Turn);t.s.h[1].stickY=.8f;t.frame();require(!t.state.success,"vertical is not turn");t.s.h[1].stickY=0;t.s.h[1].stickX=.78f;t.frame();require(t.state.success,"turn");
  t.go(Lesson::Wheel);t.s.wheel=true;t.frame();t.wait(22);t.s.h[1].stickX=.9f;t.frame();require(!t.state.success,"wheel needs release");require(t.state.wheelOpen&&t.state.wheelSelected==1,"real clockwise wheel selection");
  t.s.h[1].stickX=0;t.frame();require(t.state.success&&t.state.wheelChoice==1&&!t.state.wheelOpen,"centre commits while wheel button is still held");
+ Test menuPractice;menuPractice.enter();menuPractice.go(Lesson::Wheel);menuPractice.s.wheel=true;menuPractice.frame();menuPractice.wait(22);
+ menuPractice.s.h[1].stickY=-.95f;menuPractice.frame();require(menuPractice.state.wheelSelected==2,"bottom game menu sector");
+ menuPractice.s.h[1].stickY=0;menuPractice.frame();require(menuPractice.state.success&&menuPractice.state.wheelChoice==2,"game menu completes the practice wheel");
  t.go(Lesson::Hud);t.s.hud=true;t.frame();require(t.state.success,"mapped HUD");
  t.s.hud=false;t.wait(60);
  require(t.state.lesson==Lesson::CombatHud&&!t.state.success,"combat HUD follows the objectives lesson");

@@ -5,6 +5,21 @@
 
 namespace aer_camera_cut {
 
+// AFW advances the simulation every tick. A cut can start on either eye.
+// Only its immediate opposite may need a fresh local fog/shadow pass.
+// Do not replay the camera cut on the game camera or any other consumer.
+struct AfwPrime {
+    aer_jitter::ViewSample first{};
+    bool observe(bool alternating,bool cut,const aer_jitter::ViewSample& sample) {
+        auto expected=first;
+        ++expected.frame;
+        expected.eye=1-first.eye;
+        const bool prime=alternating && !cut && expected.matches(sample);
+        first=alternating && cut ? sample : aer_jitter::ViewSample{};
+        return prime;
+    }
+};
+
 // A cut has no valid previous-eye reprojection. Keep the current render's
 // identity separately so each temporal pass can still save its fresh result.
 struct CutBank {

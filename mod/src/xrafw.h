@@ -146,6 +146,11 @@ static const char kSrc[] =
     "    if (xx >= 0 && yy >= 0 && xx < (int)sz.z && yy < (int)sz.w) InterlockedMax(M[int2(xx, yy)], v); } } }\n"
     "float4 vs(uint id : SV_VertexID) : SV_Position { float2 p = float2((id << 1) & 2, id & 2); return float4(p * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
     "float3 lin(float3 c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }\n"
+#include "hdr_eye_decode.h"
+    GOTVR_HDR_EYE_HLSL
+    // aR0.w is unused rotation padding. Decode the chosen PQ sample exactly
+    // once, using the same curve and paper white as the directly shown eye.
+    "float3 afwDisplay(float3 c) { if (aR0.w>=40.0) return eyeHDR(float4(c,1),aR0.w).rgb; return (which&1u)!=0u ? lin(c) : c; }\n"
     "struct PO { float4 c : SV_Target0; float d : SV_Target1; };\n"   // the colour and the destination's reversed-Z depth (for the runtime's depth layer)
     "PO po(float3 c, float d) { PO o; o.c = float4(c, 1.0); o.d = d; return o; }\n"
     "uint farther(uint l, uint r) { return l == 0u ? r : r == 0u ? l : min(l, r); }\n"
@@ -327,7 +332,7 @@ static const char kSrc[] =
     "  if ((mode & 1) != 0 && (src == 2 || src == 3) && hw >= 0) c = hw == 1 ? float3(1, 1, 1) : hw == 2 ? float3(1, 1, 0) : hw == 3 ? float3(1, 0, 1) : hw == 4 ? float3(0, 1, 1) : hw == 5 ? float3(0, 0, 0) : float3(1, 0.5, 0);\n"   // 0.18.45 tint: why a hole was not taken from this eye's own image - white left B's image / behind, yellow no convergence, magenta B fringe, cyan B hero, black no B, orange B nearer and moving
     "  else if ((mode & 1) != 0) c = lerp(c, src == 0 ? float3(1, 0.1, 0.1) : src == 1 ? float3(0.1, 1, 0.1) : src == 2 ? float3(0.2, 0.3, 1) : src == 4 ? float3(1, 0.1, 1) : src == 6 ? float3(0.1, 1, 1) : float3(1, 0.9, 0.1), 0.35);\n"   // 0.18.43 nh: cyan = eye B's own hero geometry
 
-    "  PO r = po((which & 1u) != 0u ? lin(c) : c, dd); if ((which & 2u) != 0u && (src == 2 || src == 3)) r.c.a = 0.0; return r; }\n"
+    "  PO r = po(afwDisplay(c), dd); if ((which & 2u) != 0u && (src == 2 || src == 3)) r.c.a = 0.0; return r; }\n"
     // 0.18.49 N-AFW-2 resolve 2 (afw_resolve 2; the CPU mirror afwref.h warpG with mapR 8, maxSteps 12, keepPx 1): per destination pixel -
     // (2a) a march along the ray in A (12 even steps in 1 / depth from just before the nearest destination depth of the splat map within 8 px, then 4 halvings;
     // a hit only ON A's surface); (1) this eye's own last image B moved by its vectors, found backward from 3 starts, kept only where it agrees with A's hit
@@ -402,7 +407,7 @@ static const char kSrc[] =
     "  if (!done && hasB) { float2 ub; float d3; if (r2staticB(ud, ub, d3) && !(hprm.x > 0.5 && d3 > 1e-7 && dP.w / d3 < R2_HANDM)) { c = CB.SampleLevel(S0, ub, 0).rgb; dd = d3; done = true; cls = 4; } }\n"
     "  if (!done) { c = CA.SampleLevel(S0, r2prjA(wa), 0).rgb; dd = 0.0; cls = 5; }\n"
     "  if ((((int)(prm.y + 0.5)) & 1) != 0) c = lerp(c, cls == 1 ? float3(0.1, 1, 0.1) : cls == 2 ? float3(1, 0.1, 0.1) : cls == 3 ? float3(1, 0.1, 1) : cls == 4 ? float3(0.1, 1, 1) : float3(1, 1, 0.1), 0.5);\n"   // 0.18.51 tint (afwdebug 1; audit 0619 note 5 / guide 14.2): green own image, red A, magenta A's background, cyan own static, yellow A at infinity; resolve 1's pixels keep resolve 1's tint
-    "  return po((which & 1u) != 0u ? lin(c) : c, dd); }\n"
+    "  return po(afwDisplay(c), dd); }\n"
 #include "xrafw3.inc"   /* 0.18.53 N-AFW-2 resolve 3 (seedvs, seedps, ps3) */
     ;   // 0.18.36 a hole (stretch / B unwarped) marked for the background pyramid (afwpy)   // an sRGB target: hand it linear (the images hold gamma-encoded bytes); 0.18.12 rubric 3.3: any other format (10-bit UNORM) as it is
 typedef HRESULT (WINAPI *FnCompileA)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
@@ -689,9 +694,10 @@ static void run(ID3D12GraphicsCommandList *c, int e, D3D12_GPU_VIRTUAL_ADDRESS c
 // 0.18.66 audit 0214 FIX 4b: AFW's own targets in MB (the allocation sizes of what the warp created; the readback / constant buffers and the textures the DLL shares are not in it)
 static double vramMB(int *nOut = nullptr) { if (!dev) return 0.0; ID3D12Resource *L[] = {compT[0], compT[1], emT, mapT, cnt, outT[0], outT[1], outD[0], outD[1], outN, mtT, miT, tfT, r3::seed[0], r3::seed[1], r3::dsT, afwpy::aaS, afwpy::q0, afwpy::q1};
     u64 b = 0; int n = 0; for (ID3D12Resource *r : L) if (r) { const D3D12_RESOURCE_DESC d = r->GetDesc(); b += dev->GetResourceAllocationInfo(0, 1, &d).SizeInBytes; n++; } if (nOut) *nOut = n; return (double)b / 1048576.0; }
-static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, const Src &b, const GvPose &dst, const float *dfov, ID3D12Resource *img, u32 W, u32 H, float agree, int mode, bool self = false, const HSrc *hsrc = nullptr) {   /* 0.18.43 hsrc: eye B's native hero layer (nh) */   /* 0.18.8 self: the native eye reprojected from its own image (late warp) - no fringe rejection (its fringe moves with its own tiny pose change) */
+static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, const Src &b, const GvPose &dst, const float *dfov, ID3D12Resource *img, u32 W, u32 H, float agree, int mode, bool self = false, const HSrc *hsrc = nullptr, float hdrPaperWhite = 0.0f) {   /* 0.18.43 hsrc: eye B's native hero layer (nh) */   /* 0.18.8 self: the native eye reprojected from its own image (late warp) - no fringe rejection (its fringe moves with its own tiny pose change) */
     if(e>=0 && e<2){trace[e]=WarpTrace{};auto& t=trace[e];t.called=true;t.a=a;t.b=b;t.dst=dst;memcpy(t.dfov,dfov,16);t.requested=self?1:g_afwResolve;}
     if (!ready || !psoR || !psoClr || !psoSplat || !psoEm || slot < 0 || slot > 2 || e < 0 || e > 1 || !img || a.tex < 0 || a.tex >= GV_TEXCOUNT || !a.colour || !a.depth || !a.cam.dW || !a.cam.dH || !targets(a.cam.dW, a.cam.dH, W, H)) return false;
+    if (hdrPaperWhite!=0 && (!(hdrPaperWhite>=40 && hdrPaperWhite<=1000) || !srgbTarget(psoFmt))) return false;
     const bool hasB = b.tex >= 0 && b.tex < GV_TEXCOUNT && b.tex != a.tex && b.colour && b.depth && b.cam.dW && b.cam.dH;
     const int wk = self ? 1 : 0; const UINT q0 = (UINT)((slot * 2 + wk) * kTs); collect(slot, wk);
     { int bk = wk; if (self) { if (a.fence != lateFence) bk = 2; lateFence = a.fence; } phBucket[slot][wk] = bk; }   // 0.18.16 which late warps run right after their image arrived (before the game renders the next)
@@ -699,7 +705,7 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
     // Fences identify pixels, not their current camera interpretation or policy.
     auto &ki = key.inputs; ki.camera(a.cam); ki.add(a.tex); ki.add(a.colour); ki.add(a.depth);
     ki.add(hasB); if (hasB) { ki.camera(b.cam); ki.add(b.tex); ki.add(b.colour); ki.add(b.depth); ki.add(b.mv); ki.add(b.tfwd); }
-    for (int i=0;i<4;i++) ki.add(dfov[i]); ki.add(W); ki.add(H); ki.add(katanaHeld);
+    for (int i=0;i<4;i++) ki.add(dfov[i]); ki.add(W); ki.add(H); ki.add(katanaHeld); ki.add(hdrPaperWhite);
     const bool haveHero = hsrc && hsrc->tex; ki.add(haveHero);
     if (haveHero) { ki.add(hsrc->tex); ki.camera(hsrc->cam); }
     ki.add(grips.still); ki.add(grips.mask); ki.add(grips.q); ki.add(grips.a); ki.add(grips.b);
@@ -755,6 +761,7 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
         if (qh && tsPtr[slot]) c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0);
         const bool plain = self || g_afwPlain;   // 0.18.21 afw_plain: the other eye's warp with the late warp's rules (below)
         float k[kConsts]; constants(k, a.cam, hasB ? &b.cam : nullptr, dst, dfov, W, H, agree, mode, 128, plain ? 0.0f : g_afwHistBlend, self ? 0.0f : g_afwPlain ? g_afwPlainEdge : g_afwEdge,   /* 0.18.23 the other eye's plain warp: edge dilation (afw_plain_edge_dilate) */ plain ? -g_afwReject : g_afwReject, (self ? false : g_afwPlain ? (g_afwPlainTrans != 0 && g_afwTrans) : g_afwTrans) ? 1.0f : 0.0f   /* 0.18.24 the other eye's plain warp: real transparents (fire, sparks) from this eye's own image again (afw_plain_trans) */, g_afwTrans && g_afwAttach ? 1.0f : 0.0f, katanaHeld ? 1.0f : 0.0f, (float)g_afwSpeck, (float)g_afwFill, 1.1f);
+        k[7] = hdrPaperWhite;
         k[82] = !self && g_afwPlain && g_afwPlainFringe ? g_afwReject : 0.0f;
         k[83] = (float)g_afwTransSrc; k[84] = g_afwTransMin; k[85] = g_afwTransMargin; k[86] = g_afwTransLift; k[87] = g_afwTransRing;   /* 0.18.26 afw_trans_src / _min / _margin / _lift / _ring (afwmath transGate) */
         if (g_afwSpeck == 0) k[79] = 9.0f;   /* 0.18.26 afw_speck_isolation 0 = the speck rule off */   /* 0.18.25 prm4.z afw_plain_fringe: the other eye's plain warp takes the fringe rule from A alone */   /* 0.18.22 afw_splat_fill: the surface fill */   /* 0.18.12 B-lite: the attach (also for the late warp: the native eye's own fire stays on its blade) */   // 0.18.7 afw_edge_dilate   // 0.18.5 afw_history_blend   // 0.18.5 the hole search reaches 128 texels (a hand at 0.4 m against 2.5 m needs ~110)

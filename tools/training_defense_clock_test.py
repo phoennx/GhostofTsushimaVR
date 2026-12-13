@@ -75,7 +75,9 @@ static combat_contact::AttackBook observedAttacks;
 static void acceptedAttack(u8*,u64,int,u64){}
 static u8 enemy[8],other[8];static u8*reg[1]={enemy};static constexpr int NR=1;
 namespace fp{static std::atomic<int>rigKind{634};static std::atomic<u64>rigEpoch{1};static u8*heroPtr(){return other;}static void heightDefended(int){}}
-namespace vrin{static std::atomic<u64>nForced{0};}
+namespace vrin{static std::atomic<u64>nForced{0};static bool manualThird(){return false;}}
+static std::atomic<u64> g_mode16At{0};static std::atomic<int>g_ghOn{0},g_mythNoHits{0};
+static int ppOpenMs=2000,ripMinMs=250;
 namespace trainingNative{static int lock;static training_contact::Gate contactGate;static std::atomic<u64>recognizedStroke{0};
 @TOUCH@
 }

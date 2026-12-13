@@ -1,5 +1,5 @@
 // flame.h - GoTVR 0.22.65: Way of the Flame in VR - the left hand drags along the drawn blade to light it. Pure, self-tested.
-// docs/WAY_OF_THE_FLAME_BRIEF.md §2 / §4; the game's side from the flat research of 0.22.65 (docs/research/way-of-the-flame-r0-r1.md):
+// docs/WAY_OF_THE_FLAME_BRIEF.md Ã‚Â§2 / Ã‚Â§4; the game's side from the flat research of 0.22.65 (docs/research/way-of-the-flame-r0-r1.md):
 //  - Way of the Flame is quick-fire kind 21 (the global 0x1CE2D44; the game's wheel: hold RT, D-pad right); its oil is inventory item 18
 //    (capacity Jin+0x40D8[18]); the quick-fire press (RB) launches Jin's ignite action 0xF936B79680F1D22C (input path), the script pays one oil
 //    (0xCF8000 item 18, -1) and starts the fire on the sword entity (class 24, on joint 637) at +656 ms; the action stops at ~1330 ms
@@ -8,6 +8,7 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 
 namespace flm {
 typedef unsigned long long u64;
@@ -21,24 +22,46 @@ struct In {
     float hand[3] = {0, 0, 0}; float grip = 0.0f; bool handOk = false;   // the left controller's grip point (cm) and squeeze
     float guard[3] = {0, 0, 0}, tip[3] = {0, 0, 0};                       // the drawn blade (cm)
     bool drawnInRight = false, twoHand = false, onSheathRail = false, onWipeRail = false, riding = false, lit = false, available = false; u64 t = 0; };
-struct Out { bool onRail = false, ignite = false, released = false, refused = false, bladeHeld = false;   /* bladeHeld (0.22.67): the left grip closed on the blade (on the rail or not) - no stance moves */ float p = 0.0f, perp = 0.0f, along = 0.0f; float railPos[3] = {0, 0, 0}; float pulseL = 0.0f, pulseR = 0.0f; const char *ev = ""; };
+// The insertion probe is intentionally shorter than the visible blade.
+// Use the same guard-to-tip length as the tutorial, in controller centimetres.
+static inline void bladeTip(float *tip, const float *guard, const float *towardHilt, float bladeCm) {
+    for (int i = 0; i < 3; ++i) tip[i] = guard[i] - towardHilt[i] * bladeCm;
+}
+struct Out { bool reserve = false; bool onRail = false, ignite = false, released = false, refused = false, bladeHeld = false;   /* bladeHeld (0.22.67): the left grip closed on the blade (on the rail or not) - no stance moves */ float p = 0.0f, perp = 0.0f, along = 0.0f; float railPos[3] = {0, 0, 0}; float pulseL = 0.0f, pulseR = 0.0f; const char *ev = ""; };
 struct Sys {
     int st = 0; float s0 = 0.0f, p = 0.0f; u64 t0 = 0; bool gripWas = false;
+    u64 requestUntil = 0;
+    void cancel() { *this = Sys{}; gripWas = true; }
     void step(const In &in, const Cfg &c, Out &o) {
-        o = Out{}; const bool gripNow = in.handOk && in.grip > (gripWas ? c.gripOff : c.gripOn); const bool press = gripNow && !gripWas; gripWas = gripNow;
+        o = Out{};
+        const bool gripNow = in.handOk && in.grip > (gripWas ? c.gripOff : c.gripOn);
+        const bool press = gripNow && !gripWas;
+        gripWas = !in.handOk || gripNow; // Reacquiring tracking isn't a squeeze.
         const bool can = in.available && !in.lit && in.drawnInRight && !in.twoHand && !in.onSheathRail && !in.onWipeRail && !in.riding && in.handOk;
         float d[3] = {in.tip[0] - in.guard[0], in.tip[1] - in.guard[1], in.tip[2] - in.guard[2]}; const float L = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-        if (L < 20.0f) { if (st) { st = 0; o.released = true; o.ev = "the blade is not known - let go"; } return; }
+        if (!(L >= 20.0f)) { requestUntil = 0; if (st) { st = 0; o.released = true; o.ev = "the blade is not known - let go"; } return; }
         for (float &v : d) v /= L;
         const float h[3] = {in.hand[0] - in.guard[0], in.hand[1] - in.guard[1], in.hand[2] - in.guard[2]}; const float s = h[0] * d[0] + h[1] * d[1] + h[2] * d[2];
         const float q[3] = {h[0] - d[0] * s, h[1] - d[1] * s, h[2] - d[2] * s}; const float perp = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]); o.perp = perp; o.along = s;
         o.bladeHeld = st == 1 || (in.drawnInRight && gripNow && perp <= c.leaveCm && s >= 0.0f && s <= L);
         if (st == 0) {
-            // the grip must CLOSE on the blade itself: beyond the guard + its hysteresis (the hilt is the two-hand hold's), short of the tip
-            if (can && press && perp <= c.grabCm && s >= c.guardCm + c.hystCm && s <= L - c.tipCm) { st = 1; s0 = s; p = 0.0f; t0 = in.t; o.pulseL = 0.3f; o.ev = "the left hand took the blade"; }
-            else return; }
+            // Accept a palm near the steel, keeping the hilt and tip exclusions.
+            // A squeeze just outside it gets one short approach window. Crossing
+            // from the hilt, carrying another item or losing tracking cancels it.
+            const float grab = c.grabCm + fminf(2.f, fmaxf(0.f, c.leaveCm - c.grabCm));
+            const bool closeToBlade = can && s >= c.guardCm + c.hystCm && s <= L - c.tipCm && perp <= grab + 4.f;
+            if (!closeToBlade || !gripNow || in.t > requestUntil) requestUntil = 0;
+            if (closeToBlade && press) requestUntil = in.t + 120;
+            // During the initial squeeze, don't let either hip rail win the same input.
+            o.reserve = requestUntil != 0 || (closeToBlade && !gripWas && in.grip > c.gripOff && perp <= grab);
+            if (!requestUntil || perp > grab) return;
+            requestUntil = 0;
+            st = 1; s0 = s; p = 0.0f; t0 = in.t;
+            o.pulseL = 0.3f; o.ev = "the left hand took the blade";
+        }
         // on the rail: the hand rides the blade's line (lateral offset removed), progress either way along it
         const bool slip = !can || !gripNow || perp > c.holdCm || (c.holdMs > 0 && in.t - t0 > (u64)c.holdMs);
+        o.reserve = !slip;
         p = s - s0; o.p = p; const float sc = s < 0.0f ? 0.0f : s > L ? L : s; for (int k = 0; k < 3; k++) o.railPos[k] = in.guard[k] + d[k] * sc;
         if (!slip && fabsf(p) >= c.dragCm) { st = 0; o.ignite = true; o.released = true; o.pulseL = 0.8f; o.pulseR = 0.5f; o.ev = "dragged along the blade - lit"; return; }
         if (slip) { st = 0; o.released = true; o.refused = true; o.pulseL = 0.15f; o.ev = !can ? "the blade can not be lit now - let go" : !gripNow ? "the grip opened - let go" : perp > c.holdCm ? "the hand left the blade - let go" : "too slow - let go"; return; }

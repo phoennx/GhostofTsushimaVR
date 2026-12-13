@@ -20,7 +20,7 @@ static first_steps::Rotation bodyOrientation{};
 static XrPosef rawHead{};
 static uint32_t origin=0,bodyOrigin=0;
 static grip_relative::Trim bareBase{},bareNow{};static bool relativeItems=false;
-static char wheelNames[8][24]={"Photo mode","Call horse","Play flute"};
+static char wheelNames[8][24]={"Photo mode","Call horse","Game menu","Play flute"};
 static float bodyRightX=1,bodyRightZ=0;
 static bool tapPending=false;
 static uint64_t replayUntil=0;

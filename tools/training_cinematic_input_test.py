@@ -84,7 +84,7 @@ namespace fp {static std::atomic<int> rigKind{634};static std::atomic<u64> rigEp
 namespace shade {static bool gameplayNow(){return true;}}
 static bool g_playFlat=false;static int g_cineJin=1;
 static std::atomic<int> g_mythStandoff{0},g_jinMode{0},g_cineCur{0},g_flatRender{0},g_vrKatanaDrawn{1};
-static std::atomic<u64> g_trainingSwordEpoch{7};
+static std::atomic<u64> g_trainingSwordEpoch{7},lookTgtAt{0};
 static std::atomic<int> g_activityMode{scripted_activity::None};
 static bool ladderActive=false;static bool ladderBody(){return ladderActive;}
 static bool activityBody(){return ladderBody()||scripted_activity::nativeBody(g_activityMode);}

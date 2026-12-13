@@ -2,6 +2,13 @@
 #include <cstdint>
 
 namespace particle_color {
+// A simulated alternate eye has independent history, just like the frozen
+// alternate renderer. Never carry writer identities between the two modes.
+inline int route(bool vr,bool sameFrame,bool afw,bool fixedEye) {
+    if (!vr) return 0;
+    if (afw) return fixedEye || sameFrame ? 0 : 3;
+    return sameFrame ? 1 : 2;
+}
 struct Stamp {
     int eye = -1;
     uint32_t frame = 0;

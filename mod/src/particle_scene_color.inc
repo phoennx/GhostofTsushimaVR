@@ -11,9 +11,8 @@ static const auto readState=static_cast<D3D12_RESOURCE_STATES>(
     D3D12_RESOURCE_STATE_COPY_SOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 static int mode() {
-    if(g_cfg.xr!=4 || g_playFlat || g_flatRender.load(std::memory_order_relaxed) ||
-       g_afw.load(std::memory_order_relaxed)) return 0;
-    return sfActive()?1:2;
+    return particle_color::route(g_cfg.xr==4 && !g_playFlat && !g_flatRender.load(std::memory_order_relaxed),
+                                 sfActive(),g_afw.load(std::memory_order_relaxed)!=0,g_afwFixedEye!=0);
 }
 // The tag dies with the D3D object. A recycled COM address cannot inherit the
 // old writer, and observing a source never pins an engine texture in VRAM.
@@ -41,11 +40,13 @@ static int currentEye() {
     const int eye=g_camEye.load(std::memory_order_relaxed);
     if(!camera || (eye!=0 && eye!=1)) return -1;
     Rep packet;
-    return repFor(camera,packet) && packet.eye==eye ? eye : -1;
+    if(!repFor(camera,packet) || packet.eye!=eye) return -1;
+    if(g_afw.load(std::memory_order_relaxed) && !packet.stamp.matches(temporalSample(camera,eye))) return -1;
+    return eye;
 }
 static void writer(u8 *record,bool ownViewCopy) {
     if(!mode()) {
-        // The native target can be overwritten in flat/menu or AFW rendering.
+        // The native target can be overwritten in flat/menu or fixed-eye rendering.
         // Forget the old VR colors before a quick return to the same view.
         EnterCriticalSection(&bcs);
         if(ownership.mode) ownership={};

@@ -52,8 +52,8 @@ static native_prompt::Route currentPromptRoute(const vrprompt::Map& map) {
         const u64 now=nowMs();
         const auto offer=readAssnOffers(now);
         const bool contextual=useAnimNow(false);
-        if(contextual || (assnOn.load()&&assnX.load()&&offer.first))put(Button::X,0,Control::Primary);
-        if(contextual || (assnOn.load()&&offer.chain))put(Button::Y,0,Control::Secondary);
+        if(contextual || (assnOn.load()&&assnX.load()&&offer.first&&!offer.selecting))put(Button::X,0,Control::Primary);
+        if(contextual || (assnOn.load()&&(offer.chain||offer.selecting)))put(Button::Y,0,Control::Secondary);
     }
     return route;
 }

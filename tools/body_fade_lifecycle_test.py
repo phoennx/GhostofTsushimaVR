@@ -21,6 +21,7 @@ prelude = r'''
 #include "fade_hold.h"
 #include "scene_transition.h"
 using u64=uint64_t;using u32=uint32_t;
+namespace vrin {static bool scout=false; static bool scoutUse(){return scout;}}
 static std::atomic<int> g_jinMode{15};
 static std::atomic<u32> g_crawlReleased{0},g_mountReleased{0};
 static int g_crawlMaxMs=2200,g_horseMaxMs=2500;
@@ -88,6 +89,8 @@ int main(){
     check(!mountFadeState.busy()&&mountFadeState.applied==0,"clock rollback refuses stale mount");
     reset();crawlFadeState.begin(1100);maintainBodyFades(3299,false);
     check(crawlFadeState.wantsBlack(),"crawl deadline unchanged");
+    g_jinMode=7;check(crawlUseHolding(1300),"ordinary use still holds");
+    vrin::scout=true; check(!crawlUseHolding(1300),"survey cannot prolong a crawl fade");vrin::scout=false;g_jinMode=15;
     maintainBodyFades(3300,false);
     check(!crawlFadeState.wantsBlack()&&g_crawlReleased==1&&crawlFadeState.applied==0,
           "crawl watchdog still cancels without turn");

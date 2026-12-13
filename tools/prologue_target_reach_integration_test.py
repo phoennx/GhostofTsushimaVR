@@ -25,7 +25,7 @@ prefix = prefix.replace('static int vrBlade(', 'static int admission(', 1)+(
 # Admission now builds the same physical blade before seeding a young stroke.
 # Reuse that construction and the real sweeps, with the fixture's own actor table.
 geometry = blade[blade.index('    melee::V3 tip = melee::v3(tipW[0]'):blade.index('    if(woodenLesson || strikeKind==2 || targetingLesson)')]
-geometry += blade[blade.index('    g_bA[0] = gd.x;'):blade.index('    int res = core.tooSlow')]
+geometry += blade[blade.index('    g_bA[0] = gd.x;'):blade.index('    return judgeBlade(')]
 cap = blade[blade.index('        float hv9 = -1.0f;'):blade.index('        /* 0.19.51 (owner, v60:')]
 assert geometry.index('if (pcMode == 3)') < geometry.index('if (pcMode != 3)') < geometry.index('prologue_target_reach::extend(')
 assert 'core.step(now, gd, contactTip,' in geometry
@@ -36,6 +36,8 @@ assignment = next(n for n in tree.body if isinstance(n, ast.Assign) and any(isin
 runtime = assignment.value.func.value.value.split('int main(){', 1)[0]
 memory = (root/'tools/prologue_targeting_test.cpp').read_text().split('int main(){', 1)[0]
 runtime = runtime.replace('@MEMORY@', memory)
+runtime = runtime.replace('static int resetReq=1,g_mythStandoff=1,',
+                          'static std::atomic<int>g_mythStandoff{1};static int resetReq=1,')
 start = source.index('static bool handoffToTargeting()')
 tick = source.index('static void tick(int state, int prevState, bool onHilt', start)
 entry = source.index('const int jm = cbt::gtr::jinMode.load()', tick)
@@ -50,11 +52,20 @@ cpp = runtime+r'''
 #include <cstdlib>
 static void check(bool ok,const char*why){if(!ok){std::printf("FAIL %s\n",why);std::exit(1);}}
 static bool close(float a,float b){return std::abs(a-b)<.001f;}
-struct {float unitsPerM=100;}g_cfg;
-struct {int n=2,swings=1;u64 heavyUntil=0,swingBeganAt=0;}intent;
+#include "combat_contact_identity.h"
+struct {float unitsPerM=100;int xr=4;}g_cfg;
+static atk::Intent intent;
+static combat_contact::BladePass physicalPass;
 static std::atomic<u64>g_lastSwingAt{1000};
 static bool hitOn=true,strikeOk=true;
 static melee::Core core;static melee::Cfg mcfg;
+// Neither scripted lesson is eligible for the ordinary adult pose handoff.
+static float tipVel[3]{};static bool tipVelOk=false,twoHands=false;
+static const melee::Edge* edge=nullptr;
+template<class... Args>static bool stageBlade(const melee::Cfg& rules,Args...){
+    if(game::generation() || fp::rigKind.load()==634)check(!rules.rigidArc,"lessons never stage an adult query");
+    return false;
+}
 static void shieldNote(int,int){}
 static void reachNote(int,const float*,const float*,const melee::Target&,const melee::Target*){}   // 23 Nov: the telegraph's reach measure (onSwing; not part of this check)
 static bool shieldCapsule(int,const float*,const melee::Target&,melee::Target&){return false;}   // 23 Nov: the guarding enemy's shield shape needs a live enemy skeleton
@@ -89,7 +100,7 @@ namespace gtr::icpt {static struct {bool moving=false;u64 moveStart=0;} trk;stat
 static u8*clashAtt=nullptr;static u64 clashAt=0,clashSwing=0;static unsigned nClashes=0;static int clashMs=700;
 // The reach fixture starts with no previous hit on its target.
 static bool weaponCrossedAfterHit(int){return false;}
-namespace vrin {static void pulse(int,float,int,bool=false){}}
+namespace vrin {static bool manualThird(){return false;}static void pulse(int,float,int,bool=false){}}
 static std::atomic<u64> physicalStroke{0};
 namespace trainingNative {static training_stroke::Pass physicalIntent;}
 // No incoming enemy attack is staged in this adult targeting lesson.
@@ -104,6 +115,8 @@ static int sampleBlade(const float*guardW,const float*tipW,int strikeKind,bool w
     melee::Target tg[1];tg[0].id=1;tg[0].a=melee::v3(0,300,25);tg[0].b=melee::v3(0,300,170);tg[0].r=26;
     int idx[1]={0},nt=1,owner=-1;int *guardOwner=&owner;float guardLeadMs=60;melee::V3 sv;float hp3[3]{};
 ''' + geometry + r'''
+    if(targetingLesson || heavy || woodenLesson || g_mythStandoff.load() || g_flatRender.load() || !intent.n)
+        check(!contactRules.measuredPass,"extra travel cannot enter training, scripted or untracked samples");
     check(core.hn>0&&close(core.ht[core.hn-1].x,contactTip.x)&&close(core.ht[core.hn-1].y,contactTip.y),"actual core.step consumes offensive tip");
     delivered=contactTip;return 1;
 }
@@ -122,7 +135,11 @@ static bool contactSpeed(float candidate,float physical,float &result){
 }
 static float guard[3]={0,0,100},tip[3]={0,100,100};
 static int admit(int kind=0){float pos[3],speed;return admission(guard,tip,false,kind,pos,&speed);}
-static void freshStroke(){intent.n=2;intent.swings=1;g_lastSwingAt=now;}
+static void freshStroke(){
+    intent.n=2;intent.swings=1;g_lastSwingAt=now;
+    physicalPass.id=intent.motionAt=intent.swingBeganAt=now-48;physicalPass.recognizedPass=true;
+    intent.lastNow=now;intent.lastSpeed=4.f;
+}
 int main(){
     resetRuntime();hitOn=strikeOk=true;intent.n=intent.swings=0;g_lastSwingAt=0;
     core.hn=7;check(admit()==1&&core.hn==7,"ordinary adult light retains existing admission");

@@ -81,7 +81,8 @@ SO3 seedps(SV3 i) { SO3 o;
 // At world silhouettes finish the guide's three steps, using its existing stale
 // tolerance. Preserve the established foreground/hand early exit: continuing
 // across a hero edge can switch surface ownership and regress hand coverage.
-bool r3smooth(bool b,int2 st,float z,bool fg) {
+bool r3smooth(bool b,int2 st,float z,bool fg,out bool flatWorld) {
+ flatWorld=false;
  if(fg || !r3enabled(4194304u)) return true;
  bool smooth=true,anyFg=false;
  const bool hero=b ? (which&4096u)!=0u : (which&2048u)!=0u;
@@ -93,6 +94,7 @@ bool r3smooth(bool b,int2 st,float z,bool fg) {
    anyFg=anyFg || (hero ? (asuint(raw)&32u)!=0u : zn<R3_BAND);
    smooth=smooth && ((zn<1e29)==finite) && (!finite || abs(zn-z)<=z*R3_STALE+0.01);
  }
+ flatWorld=smooth && !anyFg;
  return anyFg || smooth;
 }
 // Refinement needs distance and foreground ownership from the same depth texel.
@@ -103,14 +105,26 @@ float r3refineSample(bool b, int2 st, out bool fg) {
   fg = hero ? (asuint(raw) & 32u) != 0u : z < R3_BAND;
   return z;
 }
-struct C3 { bool have, ok, fg; float2 su; float tz, err, sz; };
-C3 r3refine(bool b, float2 t, float2 s0, float tol) { C3 c; c.have = false; c.ok = false; c.fg = false; c.su = float2(0, 0); c.tz = 1e30; c.err = 1e9; c.sz = 1e30; float2 s = s0; int2 dsz = r3dsz(b);
+struct C3 { bool have, ok, fg, clearMask; float2 su, colorUV; float tz, err, sz; };
+C3 r3refine(bool b, float2 t, float2 s0, float tol) { C3 c; c.clearMask=false; c.have = false; c.ok = false; c.fg = false; c.su = c.colorUV = float2(0, 0); c.tz = 1e30; c.err = 1e9; c.sz = 1e30; float2 s = s0; int2 dsz = r3dsz(b);
   if (tprm3.w > 0.0) {   // 0.18.67 R3-8: tprm3.w = afw_r3_early_px - the refinement stops once a step lands within it
   [loop] for (int i = 0; i <= R3_REFINE; i++) { int2 st = clamp(int2(s * float2(dsz)), int2(0, 0), dsz - 1); bool fg; float z = r3refineSample(b, st, fg); float2 m; float tz; if (!r3map(b, s, z, fg, m, tz)) return c;
-    float2 e = (t - m) * sz.xy; c.have = true; c.su = s; c.tz = tz; c.sz = z; c.err = sqrt(dot(e, e)); c.fg = fg; if (i == R3_REFINE || (c.err <= tprm3.w && r3smooth(b,st,z,fg))) break; s = saturate(s + (t - m)); }
+    float2 e = (t - m) * sz.xy; c.have = true; c.su = c.colorUV = s; c.tz = tz; c.sz = z; c.err = sqrt(dot(e, e)); c.fg = fg; if (i == R3_REFINE) break;
+    // A converged seed may still be almost half a display pixel off. Finish
+    // the colour coordinate on a smooth world patch without moving the depth
+    // sample, visibility tests, hand mask, or ownership across a texel boundary.
+    if (c.err <= tprm3.w) {
+      bool flatWorld;
+      if (r3smooth(b,st,z,fg,flatWorld)) {
+        c.clearMask=flatWorld;
+        float2 nextUV=s + (t-m);
+        if (flatWorld && c.err<=0.5 && all(floor(nextUV*float2(dsz))==float2(st))) c.colorUV=nextUV;
+        break;
+      }
+    } s = saturate(s + (t - m)); }
   } else {   // 0.18.71 audit 0321 FIX 8c: afw_r3_early_px 0 = the guide's 3 steps in their own constant-trip loop (the 0.18.66 code, bit for bit)
   [loop] for (int i = 0; i <= R3_REFINE; i++) { int2 st = clamp(int2(s * float2(dsz)), int2(0, 0), dsz - 1); bool fg; float z = r3refineSample(b, st, fg); float2 m; float tz; if (!r3map(b, s, z, fg, m, tz)) return c;
-    float2 e = (t - m) * sz.xy; c.have = true; c.su = s; c.tz = tz; c.sz = z; c.err = sqrt(dot(e, e)); c.fg = fg; if (i == R3_REFINE) break; s = saturate(s + (t - m)); }
+    float2 e = (t - m) * sz.xy; c.have = true; c.su = c.colorUV = s; c.tz = tz; c.sz = z; c.err = sqrt(dot(e, e)); c.fg = fg; if (i == R3_REFINE) break; s = saturate(s + (t - m)); }
   }
   c.ok = c.err <= tol; return c; }
 float4 r3seed(bool b, int2 q) { int2 sw = int2(sz.xy) / 2; q = clamp(q, int2(0, 0), sw - 1); return b ? SB3.Load(int3(q, 0)) : SA3.Load(int3(q, 0)); }
@@ -171,8 +185,29 @@ C3 r3cand(bool b, int2 px, float2 t, float tol) {
         float2 uv=proj(b?bT:aT,origin+direction*distance);
         if(!(distance>0) || any(int2(floor(uv*float2(dsz)))!=center))c.have=false;
       }
-      [loop]for(int dy=-2;dy<=2;dy++)[loop]for(int dx=-2;dx<=2;dx++) {
-        int2 p=center+int2(dx,dy);if(any(p<0)||any(p>=dsz))continue;
+      // Adapted from phoennx's AFW thin-line search. The source camera and
+      // this ray span a plane. Only texels touched by its image can pass the
+      // exact projection test below. Keep the full block near an epipole,
+      // where cancellation makes the plane normal unreliable.
+      float4 bounds=b?bT:aT;
+      float3 normal=cross(origin,direction);
+      float2 slope=normal.xy*float2(bounds.y-bounds.x,bounds.w-bounds.z)/float2(dsz);
+      float intercept=dot(normal,float3(bounds.x,bounds.z,-1));
+      bool scanX=abs(slope.y)>=abs(slope.x);
+      float2 axis=scanX?slope:slope.yx;
+      int2 mid=scanX?center:center.yx;
+      bool clipped=abs(axis.y)>1e-30 &&
+        dot(normal,normal)>1e-4*dot(origin,origin)*dot(direction,direction);
+      [loop]for(int u=mid.x-2;u<=mid.x+2;u++) {
+        int first=mid.y-2,last=mid.y+2;
+        [branch]if(clipped) {
+          float2 ends=-(axis.x*float2(u,u+1)+intercept)/axis.y;
+          // Leave margin at pixel boundaries and clamp before float-to-int.
+          first=max(first,(int)floor(clamp(min(ends.x,ends.y)-0.1,mid.y-3,mid.y+3)));
+          last=min(last,(int)floor(clamp(max(ends.x,ends.y)+0.1,mid.y-3,mid.y+3)));
+        }
+        [loop]for(int v=first;v<=last;v++) {
+        int2 p=scanX?int2(u,v):int2(v,u);if(any(p<0)||any(p>=dsz))continue;
         float dep=r3d(b,p);float z=dep>1e-7?(b?bP.w:aP.w)/dep:1e30;
         bool hero=b?(which&4096u)!=0u:(which&2048u)!=0u;
         bool fg=hero?(asuint(dep)&32u)!=0u:z<R3_BAND;
@@ -184,7 +219,8 @@ C3 r3cand(bool b, int2 px, float2 t, float tol) {
         // before the four extra ridge reads (same acceptance, less edge cost).
         if(!r3thinWorld(b,p,z))continue;
         float2 mapped;float tz;if(!r3map(b,uv,z,false,mapped,tz)||(c.ok && !(tz<c.tz)))continue;
-        c.have=true;c.ok=true;c.fg=false;c.su=uv;c.sz=z;c.tz=tz;c.err=0;
+        c.have=true;c.ok=true;c.fg=false;c.clearMask=false;c.su=c.colorUV=uv;c.sz=z;c.tz=tz;c.err=0;
+        }
       }
     }
   }
@@ -197,21 +233,62 @@ float r3cover(bool b,float2 uv) {
   return lerp(lerp(a,c,f.x),lerp(d,e,f.x),f.y);
 }
 float3 r3plain(bool b, float2 su) { return b ? CB.SampleLevel(S0, su, 0).rgb : CA.SampleLevel(S0, su, 0).rgb; }
-// afw_r3_world_color_footprint (policy bit 30, default ON; CPU mirror afwseed.h worldColorFootprint): a WORLD point whose
-// bilinear colour footprint straddles a drawn-hand boundary must not import the hand's taps (capture11: the untinted hand outline).
-// Only with the image's real hero mask; foreground, unknown mask or an all-world footprint keep the guide's plain bilinear sample
-// (guide 7.5) bit for bit; no surviving weight falls back to the plain sample. Depth / mask reads are point reads.
-// Called once, after the ladder, under [branch]: when the policy is off the ladder costs exactly what it did.
+// A DLSS/TAA edge can already contain hand color on an unmarked world texel.
+// Moving that color at world parallax draws a displaced outline even with no
+// hand in the four bilinear taps. Recover only the first world cell next to
+// a nearer drawn hand, with two consistent outward world samples and a color
+// on the line between them and the hand. Never reinterpret depth or ownership.
+float3 r3worldRim(bool b,float2 uv,float2 cs,float2 ds,float3 color) {
+  int2 p=clamp(int2(uv*ds),int2(0,0),int2(ds)-1);
+  int2 v=int2(int(r3fg(b,p-int2(1,0)))-int(r3fg(b,p+int2(1,0))),
+              int(r3fg(b,p-int2(0,1)))-int(r3fg(b,p+int2(0,1))));
+  [branch] if(all(v==0) || any(cs<ds))return color;
+  // At a corner sample a verified cardinal edge, never a diagonal shortcut.
+  if(v.x!=0)v.y=0;
+  int2 at=p-v, one=p+v, two=p+2*v;
+  if(any(two<0)||any(two>=int2(ds)))return color;
+  float d=r3d(b,p), d1=r3d(b,one), d2=r3d(b,two);
+  if(((asuint(d)|asuint(d1)|asuint(d2))&32u)!=0u ||
+      r3d(b,at)<=max(d*1.15,1e-7) ||
+      max(abs(d1-d),abs(d2-d))>max(d*0.04,1e-7))return color;
+  int2 qt=int2((float2(at)+0.5)*cs/ds), q1=int2((float2(one)+0.5)*cs/ds), q2=int2((float2(two)+0.5)*cs/ds);
+  float3 hand=b?CB.Load(int3(qt,0)).rgb:CA.Load(int3(qt,0)).rgb;
+  float3 inner=b?CB.Load(int3(q1,0)).rgb:CA.Load(int3(q1,0)).rgb;
+  float3 outer=b?CB.Load(int3(q2,0)).rgb:CA.Load(int3(q2,0)).rgb;
+  float3 edge=hand-outer, gradient=inner-outer;
+  float energy=dot(edge,edge);
+  if(energy<0.0064 || dot(gradient,gradient)>min(0.0064,energy*0.08))return color;
+  float3 delta=color-outer;
+  float mix=dot(delta,edge)/energy;
+  float3 residual=delta-mix*edge;
+  if(mix<0.07 || mix>1.12 || dot(residual,residual)>min(energy*0.055,0.007))return color;
+  return 0.5*(inner+outer);
+}
+// First remove directly hand-marked taps from the world footprint, then
+// test for residual native AA blending. Both share the footprint A/B switch.
 float3 r3footprint(bool b, float2 su, float3 plain) {
   float cw, ch; if (b) CB.GetDimensions(cw, ch); else CA.GetDimensions(cw, ch);
   float2 cs = float2(cw, ch), p = su * cs - 0.5, p0 = floor(p), f = p - p0; float2 ds = float2(r3dsz(b)); int2 cm = int2(cs) - 1;
   int2 t[4]; float w[4]; bool hand[4]; bool rejected = false;
   [unroll] for (int i = 0; i < 4; i++) { int2 o = int2(i & 1, i >> 1); w[i] = (o.x != 0 ? f.x : 1.0 - f.x) * (o.y != 0 ? f.y : 1.0 - f.y);
     t[i] = clamp(int2(p0) + o, int2(0, 0), cm); hand[i] = w[i] > 0.0 && r3fg(b, int2((float2(t[i]) + 0.5) * ds / cs)); rejected = rejected || hand[i]; }
-  if (!rejected) return plain;
+  [branch] if (rejected) {
   float3 sum = float3(0, 0, 0); float wt = 0.0;
   [unroll] for (int j = 0; j < 4; j++) if (w[j] > 0.0 && !hand[j]) { sum += (b ? CB.Load(int3(t[j], 0)).rgb : CA.Load(int3(t[j], 0)).rgb) * w[j]; wt += w[j]; }
-  return wt > 1e-6 ? sum / wt : plain; }
+    if (wt>1e-6) plain=sum/wt;
+  }
+  return r3worldRim(b,su,cs,ds,plain); }
+// Row/column/diagonal fill checks the interpolated world seed, but snapping
+// it to a color center can cross into the hand at unequal depth/color sizes.
+// Preserve the original UV for r3footprint in that case. Snapping first
+// would discard the world taps and leave only the rejected hand as fallback.
+float2 r3worldFillUV(bool b, float2 uv) {
+  float cw, ch; if (b) CB.GetDimensions(cw, ch); else CA.GetDimensions(cw, ch);
+  float2 cs=float2(cw,ch), center=floor(uv*cs)+0.5;
+  [branch] if(r3enabled(1073741824u) && (b ? (which&4096u)!=0u : (which&2048u)!=0u))
+    if(r3fg(b,int2(center*float2(r3dsz(b))/cs)))return uv;
+  return center/cs;
+}
 float3 r3heldW(float2 su, float z, bool fg) { float3 P = bP.xyz + rotR(bR0, bR1, bR2, ray(bT, su)) * z; return fg ? r3grip(P) : P; }
 bool r3toA(float3 Pw, out float2 u, out float z) { float3 q = rotT(aR0, aR1, aR2, Pw - aP.xyz); u = float2(-1, -1); z = 0; if (!(-q.z > 1e-5)) return false; u = proj(aT, q); z = -q.z; return true; }
 // Reject ineligible fresh surfaces before paying for held refinement. These are
@@ -259,7 +336,7 @@ PO ps3(float4 pos : SV_Position) {
     float3 fresh=r3plain(false,cF.su);
     if ((((int)(prm.y+0.5))&1)!=0) fresh=lerp(fresh,float3(0,0.8,0),0.5);
     if(smp) InterlockedAdd(CNT[8],1u);
-    return po((which&1u)!=0u?lin(fresh):fresh,cF.tz<1e29?dP.w/cF.tz:0.0);
+    return po(afwDisplay(fresh),cF.tz<1e29?dP.w/cF.tz:0.0);
   }
   C3 cH = r3cand(true, px, ud, tol);
   bool stale = false; if (cH.have && cH.err < R3_NEARMISS && cH.sz < 1e29) { float2 uf; float mz; if (r3toA(r3heldW(cH.su, cH.sz, cH.fg), uf, mz) && all(uf >= 0.0) && all(uf < 1.0)) { int2 f = int2(uf * sz2.xy);
@@ -280,10 +357,16 @@ PO ps3(float4 pos : SV_Position) {
       if (r3enabled(2147483648u) && !cH.fg && (which & 6144u) == 6144u && r3fg(false, f) && abs(zc - mz) <= mz * 0.03 + 0.02) stale = true;
       } }
   // Camera reprojection cannot advance independently animated world pixels.
-  // Prefer a valid fresh WORLD sample only where the held image explicitly
-  // carries the game's moving mask; preserve own-eye shading everywhere else.
-  if (r3enabled(16777216u) && tprm2.w > 0.5 && cH.have && !cH.fg && cF.ok && !cF.fg &&
-      (asuint(r3d(true, int2(cH.su * sz2.zw))) & 16u) != 0u) stale = true;
+  // The held mask removes the old silhouette. Its leading edge can occupy
+  // previously static texels. Trust a fresh-only mark only when both masks
+  // are live and both world reconstructions agree on a finite surface.
+  if (r3enabled(16777216u) && tprm2.w > 0.5 && cH.have && !cH.fg && cF.ok && !cF.fg) {
+    bool moved = (asuint(r3d(true, int2(cH.su * sz2.zw))) & 16u) != 0u;
+    if (!moved && prm3.z > 0.5 && cH.ok && max(cF.tz,cH.tz) < 1e29 &&
+        abs(cF.tz-cH.tz) <= R3_STALE*min(cF.tz,cH.tz)+0.01)
+      moved = (asuint(r3d(false, int2(cF.su * sz2.xy))) & 16u) != 0u;
+    if (moved) stale = true;
+  }
   // The cover nibble marks the engine's transparent pass, not a guessed hue.
   // On agreeing world surfaces, prefer this tick's effects and erase the old
   // effect's footprint too. Do not replace a nearer held occluder or a hand.
@@ -310,9 +393,9 @@ PO ps3(float4 pos : SV_Position) {
   if (!layerOn && hprm.w < -0.5 && cF.ok && cF.fg && cH.ok && cH.fg && !stale && (hprm.w > -1.5 ? abs(cH.tz-cF.tz)<=0.03*cF.tz+0.005 : r3movingOwn(cF,cH))) { cls=4;c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg;tz=cH.tz;if(smp)InterlockedAdd(CNT[22],1u); }
   else if (!layerOn && cF.ok && cF.fg) { cls = 0; c = r3plain(false, cF.su); wb = false; wu = cF.su; wf = cF.fg; tz = cF.tz; }
   else if (hiddenHeldForeground) { cls = 4;   /* 0.18.61: anywhere on the held hands once moved by grips (guide 7 rule 2) */ c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
-  else if (cH.ok && !cH.fg && !stale && !freshNearer) { cls = 1; c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
+  else if (cH.ok && !cH.fg && !stale && !freshNearer) { cls = 1; c = r3plain(true, cH.colorUV); wb = true; wu = cH.colorUV; wf = cH.fg; tz = cH.tz; }
   else if (cH.have && !cH.ok && !cH.fg && cH.err < R3_NEARMISS && !stale && cF.ok && !cF.fg && cF.tz > cH.tz * (1.0 + R3_STALE)) { cls = 6; c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
-  else if (cF.ok && !(layerOn && cF.fg)) { cls = 2; c = r3plain(false, cF.su); wb = false; wu = cF.su; wf = cF.fg; tz = cF.tz; }
+  else if (cF.ok && !(layerOn && cF.fg)) { cls = 2; c = r3plain(false, cF.colorUV); wb = false; wu = cF.colorUV; wf = cF.fg; tz = cF.tz; }
   else if (cH.ok && !stale && !(layerOn && cH.fg)) { cls = 3; c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
   else { bool wF = cF.have && !cF.fg && cF.err < R3_NEARMISS, wH = cH.have && !cH.fg && !stale && cH.err < R3_NEARMISS;
     if (wF || wH) { bool useH = wH && (!wF || cH.err <= cF.err); cls = 6; c = useH ? r3plain(true, cH.su) : r3plain(false, cF.su); wb = useH; wu = useH ? cH.su : cF.su; wf = useH ? cH.fg : cF.fg; tz = useH ? cH.tz : cF.tz; }
@@ -347,12 +430,17 @@ PO ps3(float4 pos : SV_Position) {
             float zz=s.z<1e29?s.z:1e30;if(zz>bz){bz=zz;bs=si;bu=s.xy;}
           }
         }
-      if (bs >= 0) { float cw, ch; if (bs == 1) CB.GetDimensions(cw, ch); else CA.GetDimensions(cw, ch); float2 bq = (floor(bu * float2(cw, ch)) + 0.5) / float2(cw, ch); cls = 5; c = r3plain(bs == 1, bq); wb = bs == 1; wu = bq; wf = false; tz = bz; }
+      if (bs >= 0) { float2 bq = r3worldFillUV(bs == 1, bu); cls = 5; c = r3plain(bs == 1, bq); wb = bs == 1; wu = bq; wf = false; tz = bz; }
       else if ((cF.have && cF.err<R3_NEARMISS && (!cF.fg || r3enabled(2097152u)) && !(layerOn && cF.fg)) || (cH.have && cH.err<R3_NEARMISS && !stale && (!cH.fg || r3enabled(2097152u)) && !(layerOn && cH.fg))) { bool useH = cH.have && cH.err<R3_NEARMISS && !stale && (!cH.fg || r3enabled(2097152u)) && !(layerOn && cH.fg) && (!cF.have || cF.err>=R3_NEARMISS || (!r3enabled(2097152u) && cF.fg) || (layerOn && cF.fg) || cH.err < cF.err); cls = 7;   /* 0.18.58 R3-5 (audit 2119 note 10, 1819 6a): last resort is bounded by the same near-miss tolerance; never display an arbitrarily misplaced sample */ c = useH ? r3plain(true, cH.su) : r3plain(false, cF.su); wb = useH; wu = useH ? cH.su : cF.su; wf = useH ? cH.fg : cF.fg; tz = useH ? cH.tz : cF.tz; } } }
-  [branch] if (!wf && r3enabled(1073741824u) && (wb ? (which & 4096u) != 0u : (which & 2048u) != 0u)) c = r3footprint(wb, wu, c);   // afw_r3_world_color_footprint: world shading without hand-marked colour taps
+  // r3smooth already certified every cell of this exact 3x3 neighborhood.
+  // At equal or upscaled resolution it covers both the linear taps and rim.
+  bool clearMask=(cls==1 && cH.clearMask) || (cls==2 && cF.clearMask);
+  float cw,ch; if(wb) CB.GetDimensions(cw,ch); else CA.GetDimensions(cw,ch);
+  clearMask=clearMask && all(float2(r3dsz(wb))<=float2(cw,ch));
+  [branch] if (!wf && !clearMask && r3enabled(1073741824u) && (wb ? (which & 4096u) != 0u : (which & 2048u) != 0u)) c = r3footprint(wb, wu, c);   // afw_r3_world_color_footprint: world shading without hand-marked colour taps
   if ((((int)(prm.y + 0.5)) & 1) != 0) { float3 tc[8] = { float3(0, 0.8, 0), float3(0.5, 0.5, 0.5), float3(0.1, 0.3, 1), float3(1, 0.1, 0.1), float3(1, 1, 0), float3(1, 0, 1), float3(0, 1, 1), float3(0, 0, 0) }; if (cls != 1) c = lerp(c, tc[cls], 0.5); }   // the tint (guide 14.2): green F hands, none H world, blue F world, red H fallback, yellow H hands unseen, magenta fill, cyan near-miss, black none
   if (smp) InterlockedAdd(CNT[8u + (uint)cls], 1u);   // the beat line: 1 pixel in 256 per class
   if (smp && cls == 7 && !(cF.have && cF.err<R3_NEARMISS && (!cF.fg || r3enabled(2097152u)) && !(layerOn && cF.fg)) && !(cH.have && cH.err<R3_NEARMISS && !stale && (!cH.fg || r3enabled(2097152u)) && !(layerOn && cH.fg))) InterlockedAdd(CNT[21], 1u);   // 0.18.60 audit 2317 note 9: class 7 with no candidate at all (black) apart from the last resort
   if (((uint)(pos.x) & 15u) == 0u && ((uint)(pos.y) & 15u) == 0u && cls != 1 && cls != 0 && cH.have && !cH.fg) InterlockedAdd(CNT[!cH.ok ? 16u : stale ? 17u : 18u], 1u);   // 0.18.56 audit 2119 note 8: why the held world was not taken (none within tolerance / stale / the fresh one nearer)
-  return po((which & 1u) != 0u ? lin(c) : c, tz < 1e29 ? dP.w / tz : 0.0); }
+  return po(afwDisplay(c), tz < 1e29 ? dP.w / tz : 0.0); }
 )HLSL"

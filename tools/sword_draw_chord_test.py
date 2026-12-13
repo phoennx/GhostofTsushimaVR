@@ -30,10 +30,10 @@ turn_start = v.index('    // ---- turning:', external_start)
 camera_start = v.index('    const bool gameCam =', turn_start)
 kick_start = v.index('    bool kicking = false;', camera_start)
 block_end = v.index('    bow::In bi{};', kick_start)
-finish = v.index('    finishActionStick(g,now);', block_end)
+finish = v.index('    finishActionStick(g,now,earlyRight);', block_end)
 assert external_start < turn_start < camera_start < kick_start < block_end < finish
 external = v[external_start:turn_start]
-camera = v[camera_start:v.index('    else if (bowHeld.load())', camera_start)]
+camera = v[camera_start:v.index('    else if (bowHeld.load() && !stickBusy)', camera_start)]
 arbitration = v[kick_start:block_end]
 code = r'''
 #include <atomic>
@@ -54,6 +54,8 @@ template<class...T>static void tutorialTracePad(T&&...){}
 #include <initializer_list>
 #include "ladder_policy.h"
 #include "scripted_activity.h"
+#include "world_ui_pieces.h"
+static std::atomic<uint64_t> lookUse{1},lookTgtUse{1},lookTgtConfirm{0},lookConfirmSeq{0};
 #include "view_turn.h"
 using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;using DWORD=uint32_t;
 using WORD=uint16_t;using SHORT=int16_t;using BYTE=uint8_t;
@@ -80,7 +82,7 @@ static std::atomic<u32>extReqMask{0};static std::atomic<u64>extReqSeq{0},nExt{0}
 static u64 extSeen=0,extStart=0,extUntil=0;static u32 extMask=0;
 static std::atomic<u64>bleedUntil{0},turnSeq{0},nKicks{0},nGameCamPolls{0},nBowSteer{0},nBlocked{0};
 static std::atomic<u64>forceUntil{0},forceFrom{0},lookTgtAt{0};static std::atomic<u32>forceMask{0},blockMask{0};
-static std::atomic<int>gameYawOk{1},bowHeld{0},bowWOk{0};
+static std::atomic<int>gameYawOk{1},bowHeld{0},bowWOk{0},gwFreezeView{0};
 static std::atomic<float>gameYaw{0},bowYawW{0},bowPitchW{0},gamePitch{0},lookTgtYawW{0},lookTgtPitchW{0};
 static float bowPitchSign=1;static bool catching=false,turnArmed=false;
 static const bool lookAtNow=false;static std::atomic<int>headYawOk{0};static std::atomic<float>headYawNow{0},headPitchNow{0};static std::atomic<u64>nLookSteer{0};   // 27 Nov: the look-at mode's camera steering (not up in this check: the draw chord's stick ownership is what it holds)
@@ -111,6 +113,7 @@ static std::atomic<int>thrAllowed{1};
 static u64 lessonKunaiUntil=0;
 static float lessonKunaiX=.6f,lessonKunaiY=.8f;
 @LESSON_PRESS@
+static bool selectionY=false;
 static bool build(XINPUT_GAMEPAD&g,bool ctxFlat){
  g=physical;const u64 now=clockNow;
  // Context cancellation uses the actual helper. Native ownership and menu
@@ -121,10 +124,10 @@ static bool build(XINPUT_GAMEPAD&g,bool ctxFlat){
 @EXTERNAL@
 @CAMERA@
 @ARBITRATION@
- if(lateEnabled){g.sThumbRX=late.sThumbRX;g.sThumbRY=late.sThumbRY;g.wButtons|=late.wButtons;}
+ if(lateEnabled){g.sThumbRX=late.sThumbRX;g.sThumbRY=late.sThumbRY;g.wButtons|=late.wButtons;g.bLeftTrigger=late.bLeftTrigger;}
  const bool thrOn=true,pouchDuel=false,hv=true,stTutR2=forcedStop;
  @LESSON_OUTPUT@
- finishActionStick(g,now);
+ finishActionStick(g,now,earlyRight);
  return true;
 }
 struct XS{DWORD packet;XINPUT_GAMEPAD g;};
@@ -151,10 +154,17 @@ static void reset(){
  using namespace vrin;cancelContextActions();physical={};late={};lateEnabled=false;
  activity=ladder=cinematic=false;focused=true;g_flatRender=0;g_gameCamView=0;
  blockMask=XB_X|XB_Y|OX_RT|OX_LT|XB_BACK|XB_UP;
- viewTurn.setHold(70);gameYawOk=1;bowHeld=0;forceMask=0;forceUntil=0;
+ viewTurn.setHold(70);gameYawOk=1;bowHeld=0;gwFreezeView=0;forceMask=0;forceUntil=0;
 }
 int main(){
  using namespace vrin;
+ reset();physical.wButtons=XB_X|XB_Y|XB_UP|XB_BACK;physical.bLeftTrigger=physical.bRightTrigger=255;
+ selectionY=true;
+ const auto follow=poll(940);
+ check(follow.g.wButtons==XB_Y && !follow.g.bLeftTrigger && !follow.g.bRightTrigger,"chain selection only exempts Y through the XInput export");
+ selectionY=false;
+ const auto chainRelease=poll(958);
+ check(!chainRelease.g.wButtons && follow.packet!=chainRelease.packet,"stale mapping stays blocked and game receives release");
  reset();requestChord(XB_RIGHT|OX_RSR);physical.sThumbLX=12000;physical.sThumbLY=22000;
  for(u64 d:{0ull,30ull,119ull,120ull,200ull,419ull,420ull,449ull,450ull,500ull}){
   physical.wButtons=XB_X|XB_Y|XB_BACK|XB_UP;physical.bLeftTrigger=physical.bRightTrigger=255;
@@ -179,8 +189,24 @@ int main(){
  reset();requestChord(XB_RIGHT|OX_RSR);activity=true;poll(6000);activity=false;
  check(!(poll(6130).g.wButtons&XB_RIGHT),"native activity cancels pending swipe");
  reset();requestChord(XB_RIGHT|OX_RSR);poll(7000);check(poll(7130).g.sThumbRX==32767,"initial swipe");
- requestChord(XB_RIGHT|OX_RSR);check(poll(7140).g.sThumbRX==0,"new request restarts with neutral lead");
- check(poll(7260).g.sThumbRX==32767,"new request supplies full fresh swipe");
+ requestChord(XB_RIGHT|OX_RSR);const auto released=poll(7140);
+ check(!(released.g.wButtons&XB_RIGHT)&&!released.g.sThumbRX&&!(poll(7140).g.wButtons&XB_RIGHT),"reissue has a release edge");
+ check(poll(7141).g.wButtons&XB_RIGHT,"reissued lead");
+ check(poll(7261).g.sThumbRX==32767,"new request supplies full fresh swipe");
+ for(int at:{62,198,425}){
+  reset();requestChord(XB_RIGHT|OX_RSR);poll(9000);lateEnabled=true;
+  gwFreezeView=1;late.bLeftTrigger=255;
+  auto take=poll(9000+at);
+  check(take.g.bLeftTrigger==255&&!(take.g.wButtons&XB_RIGHT)&&!take.g.sThumbRX&&!take.g.sThumbRY,"equipment cancels pending modifier and both axes");
+  late.wButtons=XB_LEFT;const auto choose=poll(9120+at);
+  check((choose.g.wButtons&(XB_LEFT|XB_RIGHT))==XB_LEFT,"the bomb selection cannot send opposing D-pad directions");
+  gwFreezeView=0;lateEnabled=false;
+  check(!(poll(9140+at).g.wButtons&XB_RIGHT)&&!chordTurnAt&&!extUntil,"no stale action or turn kick");
+ }
+ reset();requestChord(XB_RIGHT|OX_RSR);poll(10000);lateEnabled=true;
+ late.bLeftTrigger=255;late.wButtons=XB_RIGHT;
+ const auto ranged=poll(10150);
+ check(ranged.g.bLeftTrigger==255&&(ranged.g.wButtons&XB_RIGHT)&&!ranged.g.sThumbRX&&!ranged.g.sThumbRY&&!extUntil,"long bow keeps its own Right without a swipe");
  // Verify the final game-visible controller, including combat masks,
  // last action arbitration, physical pad merge and duplicated stereo read.
  reset();forcedStop=true;lessonKunaiUntil=8120;blockMask=XB_RB|OX_RT;

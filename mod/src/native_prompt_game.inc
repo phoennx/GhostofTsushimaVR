@@ -24,8 +24,30 @@ struct Scratch {
 };
 static thread_local Scratch scratch;
 static u8* build(u8* renderer,u8* native) {
-    if(!native || !renderer || !S || !vrin::cfg.enabled || !S->inActive || !vrin::vrOwnsPrompts() || scratch.busy)return native;
-    if(!S->promptSeq)return native;
+    if(!native || !renderer || !S || !vrin::cfg.enabled || !S->inActive || scratch.busy)return native;
+    const bool replaceIcons=S->promptSeq && vrin::vrOwnsPrompts();
+    const bool observeChain=vrin::assnOn.load(std::memory_order_relaxed) && !g_playFlat && !vrin::manualThird();
+    if(!replaceIcons && !observeChain)return native;
+    Layout l{};
+    if(!safeCopy(&l,native,sizeof l)||!inputBounds(l))return native;
+    // Copy through the existing guarded reader. Loose text layouts may have
+    // incomplete vector metadata while the game replaces its font resources.
+    if(!safeCopy(scratch.originalChars,l.chars,size_t(l.count)*sizeof(Character)))return native;
+    l.chars=scratch.originalChars;
+    // The label and button can be separate draws. Read the guarded original
+    // text before glyph substitution. Menus, practice and pad-only input
+    // must never arm an in-world action.
+    if(observeChain && chain_prompt::displayed(l.chars,l.count) &&
+       !vrin::cinematicInput() && !activityBody() &&
+       !vrin::padFlatCtx(g_flatRender.load(),ui::fpBlockReason())) {
+        vrin::observeChainPrompt(GetTickCount64(),c_present.load(std::memory_order_relaxed),
+                                g_jinMode.load(std::memory_order_relaxed));
+    }
+    if(!replaceIcons)return native;
+    bool icons=false;
+    for(int i=0;i<l.count;++i)if((l.chars[i].index&0x8000u)&&l.chars[i].index!=0xffffu){icons=true;break;}
+    if(!icons || !safeCopy(scratch.originalLines,l.lines,size_t(l.lineCount)*sizeof(Line)))return native;
+    l.lines=scratch.originalLines;
     if(scratch.shared!=S||scratch.generation!=S->promptSeq){
         if(!gvRead(&S->promptSeq,[&]{
             scratch.bindings=S->controllerPrompts;scratch.names=S->controllerPromptNames;
@@ -33,16 +55,6 @@ static u8* build(u8* renderer,u8* native) {
         })){scratch.generation=-1;return native;}
         scratch.shared=S;
     }
-    Layout l{};
-    if(!safeCopy(&l,native,sizeof l)||!inputBounds(l))return native;
-    // Copy through the existing guarded reader. Loose text layouts may have
-    // incomplete vector metadata while the game replaces its font resources.
-    if(!safeCopy(scratch.originalChars,l.chars,size_t(l.count)*sizeof(Character)))return native;
-    l.chars=scratch.originalChars;
-    bool icons=false;
-    for(int i=0;i<l.count;++i)if((l.chars[i].index&0x8000u)&&l.chars[i].index!=0xffffu){icons=true;break;}
-    if(!icons || !safeCopy(scratch.originalLines,l.lines,size_t(l.lineCount)*sizeof(Line)))return native;
-    l.lines=scratch.originalLines;
     void* objects[3]{};if(!safeCopy(objects,renderer,sizeof objects))return native;
     Font fonts[3]{};
     if(!font(objects[1],fonts[1]))return native;

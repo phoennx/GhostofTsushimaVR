@@ -1,0 +1,13 @@
+static const char kCs[] =
+    "cbuffer K : register(b0) { uint4 sz; float4 prm; };\n"   // sz = w, h; prm.x = the visible tolerance (relative)
+    "Texture2D<float> TA : register(t0); Texture2D<float> TB : register(t1); RWTexture2D<uint> Z : register(u0); RWTexture2D<float4> LC : register(u1);\n"
+    "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
+    "  if (id.x >= sz.x || id.y >= sz.y) return; float za = TA.Load(int3(id.xy, 0)); uint z = Z[id.xy]; float zs = asfloat(z & ~63u);\n"
+    "  bool hv = za > 1e-7 && za <= 1.0 && za >= zs * (1.0 - prm.x);\n"   // a hero texel eye A sees: twin A at least as near as the scene (an occluder in front: not hero)
+    // The hero draw uses the unjittered output view. At a silhouette its
+    // pixel can coincide with jittered *background* depth, including sky.
+    // Never publish a foreground tag with the parallax of that background.
+    // Retain coverage bits, and leave agreed samples and occluders intact.
+    "  if (hv && za * (1.0 - prm.x) > zs) z = (asuint(za) & ~63u) | (z & 31u);\n"
+    "  Z[id.xy] = (z & ~32u) | (hv ? 32u : 0u);\n"
+    "  if (sz.z != 0u) { float zb = TB.Load(int3(id.xy, 0)); LC[id.xy] = float4(zb > 1e-7 ? zb : 0.0, 0.0, 0.0, 1.0); } }\n";

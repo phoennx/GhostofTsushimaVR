@@ -82,6 +82,17 @@ int main(){
  assert(candidates(ten,{40}).empty());
  assert(candidates(ten,{DXGI_FORMAT_R16G16B16A16_FLOAT}).front()==DXGI_FORMAT_R16G16B16A16_FLOAT);
  assert(candidates(DXGI_FORMAT_R8G8B8A8_UNORM,{91,29}).front()==rgba);
+ assert(candidates(bgra,{91,29},rgba).front()==rgba);
+ assert(candidates(rgba,{29,91},bgra).front()==bgra);
+ assert(candidates(ten,{91,29,24},rgba).front()==rgba);
+ assert(candidates(ten,{91,24},rgba).front()==ten);
+ const auto fp16=DXGI_FORMAT_R16G16B16A16_FLOAT;
+ assert(candidates(fp16,{29,10},rgba).front()==fp16);
+ assert(candidates(DXGI_FORMAT_R16G16B16A16_TYPELESS,{91,10},bgra).front()==fp16);
+ assert(candidates(fp16,{29,91},bgra).front()==bgra);
+ assert(candidates(DXGI_FORMAT_UNKNOWN,{91,29},rgba).empty());
+ assert(hud_swapchain::overlayFormat(DXGI_FORMAT_B8G8R8A8_UNORM)==bgra);
+ assert(hud_swapchain::overlayFormat(ten)==rgba);
  // 10-bit native HUD with a dark red damage overlay, and bright neutral
  // glyphs over it. Validate alpha and actual full-resolution pixel values
  // under both common XR target channel orders, including effects disabled.

@@ -10,9 +10,10 @@ from pathlib import Path
 import argparse, subprocess
 root = Path(__file__).resolve().parents[1]
 p = argparse.ArgumentParser(description=__doc__); p.add_argument('--compiler', type=Path, required=True)
+p.add_argument('--output', type=Path, default=root / 'build/tests/look-at-steer')
 p.add_argument('--source', type=Path, default=root / 'mod/src/vrinput.h'); a = p.parse_args()
 v = a.source.read_text(encoding='utf-8')
-start = v.index('    const bool bowSteer = '); end = v.index('    { const u32 bm = blockMask.load();', start)
+start = v.index('    const bool bowSteer = '); end = v.index('    { const u32 bm = blockMask.load()', start)
 chain = v[start:end]
 assert 'const bool lookSteer = !bowSteer && lookAtNow' in chain and 'else if (lookSteer)' in chain, 'the look-at steering is not in the chain'
 src = r'''
@@ -21,6 +22,8 @@ src = r'''
 #include <cstdint>
 #include <cstdio>
 #include "scripted_activity.h"
+#include "world_ui_pieces.h"
+static std::atomic<uint64_t> lookUse{1},lookTgtUse{1},lookTgtConfirm{0},lookConfirmSeq{0};
 using u64 = uint64_t; using u32 = uint32_t; using SHORT = short;
 struct Pad { SHORT sThumbRX = 0, sThumbRY = 0; };
 static SHORT axis(float v) { v = v < -1 ? -1 : v > 1 ? 1 : v; return (SHORT)(v * 32767.0f); }
@@ -64,17 +67,45 @@ int main() {
     { In x; x.lookAtNow = false; catching = true; x.yawOff = -20.0f; headYawNow = 50.0f; Pad r = run(x); check(r.sThumbRX > 0 && r.sThumbRY == 0, "mode not up: the catch-up as before (yaw only, toward the view)"); catching = false; }
     { In x; x.lookAtNow = false; headYawNow = 50.0f; headPitchNow = -10.0f; Pad r = run(x); check(r.sThumbRX == 0 && r.sThumbRY == 0, "mode not up and nothing to catch up: the stick is left alone"); }
     // 29 Nov: with a target you look at, the game camera is steered onto THAT - not onto the head (the tester's run: 9 - 13 deg to go for 40 s)
-    { In x; x.lookAtNow = true; gameYaw = 20.0f; gamePitch = 0.0f; headYawNow = -40.0f; headPitchNow = 30.0f; lookTgtYawW = 50.0f; lookTgtPitchW = -10.0f; lookTgtAt = x.now - 50; bleedUntil = 0;
-      Pad r = run(x); check(r.sThumbRX < 0 && r.sThumbRY < 0, "a target 30 deg left / 10 deg down of the game camera: steered to it, though the head points the other way");
+    { In x; x.lookAtNow = true; gameYaw = 20.0f; gamePitch = 0.0f; headYawNow = 49.0f; headPitchNow = -9.0f; lookTgtYawW = 50.0f; lookTgtPitchW = -10.0f; lookTgtAt = x.now - 50; bleedUntil = 0;
+      Pad r = run(x); check(r.sThumbRX < 0 && r.sThumbRY < 0, "a target 30 deg left / 10 deg down of the game camera: steered to it with the player's head nearby");
       check(r.sThumbRX == b.sThumbRX || (r.sThumbRX < 0 && b.sThumbRX < 0), "the same sign as the bow's steering for the same error");
+      headYawNow=-40.f;headPitchNow=30.f;r=run(x);
+      check(r.sThumbRX>0 && r.sThumbRY>0,"turning away even between render frames releases the camera immediately");
+      headYawNow=20.f;headPitchNow=0.f;
       lookTgtYawW = 21.0f; lookTgtPitchW = 0.0f; r = run(x); check(r.sThumbRX <= axis(-0.25f) && r.sThumbRY == 0, "1 deg from the target: still pushed, at the game's stick dead zone at least (0.25) - it arrives");
+      ++lookConfirmSeq;r=run(x);
+      check(r.sThumbRX==0 && r.sThumbRY==0,"a delayed publication from before A cannot steer after A");
+      lookTgtConfirm=lookConfirmSeq.load();++lookUse;r=run(x);
+      check(r.sThumbRX==0 && r.sThumbRY==0,"a previous survey cannot publish over a new one");
+      lookTgtUse=lookUse.load();
       lookTgtYawW = 20.5f; r = run(x); check(r.sThumbRX == 0 && r.sThumbRY == 0, "inside 0.8 deg of the target nothing is pushed");
-      lookTgtYawW = 50.0f; lookTgtAt = x.now - 400; headYawNow = 20.2f; headPitchNow = 0.0f; r = run(x); check(r.sThumbRX == 0 && r.sThumbRY == 0, "a target not published for 300 ms is not steered to (the head's direction decides again)");
-      lookTgtAt = 0; }
+      lookTgtYawW = 25.0f; lookTgtAt = x.now - 100; headYawNow = 20.2f; headPitchNow = 0.0f; r = run(x); check(r.sThumbRX == 0 && r.sThumbRY == 0, "a target not published for 100 ms is not steered to (the head's direction decides again)");
+      lookTgtAt = 0;
+      headYawNow=22.f; headPitchNow=-2.f; r=run(x);
+      check(r.sThumbRX<=axis(-.25f) && r.sThumbRY<=axis(-.25f),"a small turn reaches the game above its stick dead zone");
+      // Sweep away from a confirmed or unconfirmed marker. No other marker
+      // needs to be visible yet. Exercise render/pad updates at different rates.
+      bool reached=true;
+      for (const int hz : {24,30,36,40,45,60,72,80,90,100,120,144}) {
+          for (int dir : {-1,1}) {
+              x.now=2000;gameYaw=0;gamePitch=0;lookTgtYawW=0;lookTgtPitchW=0;
+              for(int k=0;k<=hz*2;++k){
+                  x.now=2000+1000*k/hz; headYawNow=dir*std::fmin(52.f,60.f*k/hz); headPitchNow=dir*std::fmin(12.f,15.f*k/hz);
+                  lookTgtAt=k<hz/2 ? x.now : 0;
+                  r=run(x);
+                  if(k>hz/4 && k<hz/2)reached &= r.sThumbRX*dir<=0 && r.sThumbRY*dir>=0;
+                  gameYaw=gameYaw.load()-105.f/hz*(r.sThumbRX/32767.f);
+                  gamePitch=gamePitch.load()+90.f/hz*(r.sThumbRY/32767.f);
+              }
+              reached &= fabsf(gameYaw.load()-52*dir)<1.6f && fabsf(gamePitch.load()-12*dir)<1.6f;
+          }
+      }
+      check(reached,"pad feedback follows the gaze both ways without a pause when a stale point lingers or leaves the screen"); }
     printf("look-at steering: %d failures\n", failures); return failures ? 1 : 0;
 }
 '''
-out = root / 'build/tests/look-at-steer'; out.mkdir(parents=True, exist_ok=True); (out / 'test.cpp').write_text(src, encoding='utf-8')
+out = a.output; out.mkdir(parents=True, exist_ok=True); (out / 'test.cpp').write_text(src, encoding='utf-8')
 exe = out / 'test.exe'
 subprocess.run([str(a.compiler / 'clang++.exe'), '-std=c++17', '-O0', '-w', '-static', f'-I{root / "mod/src"}', str(out / 'test.cpp'), '-o', str(exe)], check=True)
 subprocess.run([str(exe)], check=True)

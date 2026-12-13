@@ -11,7 +11,7 @@ const app=fs.readFileSync(path.join(ui,'app.js'),'utf8').replace(/\r\n/g,'\n');
 const boot=app.indexOf('  applyConfig();\n  go();');
 assert.ok(boot>0);
 vm.runInContext(app.slice(0,boot)+`
-  window.test={decide,scheme,controls,syncHandSet,profileName,draft:()=>draft,
+  window.test={decide,scheme,play,controls,syncHandSet,profileName,draft:()=>draft,
     session:raw=>{detRaw=raw;det=decide(raw);},
     open:values=>{draft=values;iniData.gotvr={exists:true};}};
 })();`,sandbox);
@@ -28,6 +28,18 @@ assert.equal(t.decide(session('',index)),null);
 assert.equal(t.decide({...session('Meta Quest 2',index),devices:[{name:'Meta USB device',vendor:'meta'}]}).id,'quest2');
 assert.equal(t.decide({devices:[{name:'Meta USB device',vendor:'meta'}]}),null);
 assert.match(t.profileName('/interaction_profiles/meta/touch_controller_quest_2'),/Quest 2/);
+t.open({play_mode:'vr',mode:'native'});
+const initialDraft=JSON.stringify(t.draft());
+for(const choice of ['frame','auto','quest3']){
+  prefs.set('gotvr.headset',choice);
+  t.session(choice==='frame'?session('Valve Index',index):session('Steam Frame','/interaction_profiles/valve/frame_controller_valve'));
+  for(const view of [t.play,t.controls]){
+    const html=view();
+    if(choice==='quest3')assert.doesNotMatch(html,/Now Playing → VR Controller Settings/);
+    else assert.match(html,/VRIK.*Now Playing → VR Controller Settings.*Gamepad.*VR controllers.*Steam Input.*Close the SteamVR dashboard/);
+  }
+}
+assert.equal(JSON.stringify(t.draft()),initialDraft);
 prefs.set('gotvr.headset','beyond2');
 t.open(Object.assign(Object.fromEntries(keys.map((k,i)=>[k,String(i+1)])),{
   fp_hand_headset:'quest2',fp_hand_set_quest3:'11 12 13 14 15 16',fp_hand_set_index:'20 21 22 23 24 25'}));

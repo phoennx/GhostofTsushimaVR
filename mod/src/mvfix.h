@@ -314,7 +314,7 @@ static void readStats() {   // the slot written 8 passes ago (long finished): in
 // the simulator: a driver crash 15 ms after the first pass). The pass runs at the evaluate, just before DLSS - which binds its own anyway.
 static ID3D12Resource *mvCs[2] = {};
 // 0.22.74 one record per copy slot: what the pass needs about the tick that made it (AER uses the slot before this one: the left tick)
-struct Slot { float kEng[12], kOwn[12], kLR[12]; bool own = false, lr = false; int eye = -1; int cnt = 0; ID3D12Resource *aerSource = nullptr, *letterboxDepth = nullptr; unsigned letterboxRows = 0; bool letterboxVerified = false; u64 aerCamera = 0; u32 aerEpoch = 0; u64 aerCut = 0; float nearM = 0.1f; u32 seq = 0; rigid::Set rg; };   /* 0.22.77 rg: the arms' segments (rigidmv.h) */   /* 0.22.75 seq: the depth copy it goes with */
+struct Slot { float kEng[12], kOwn[12], kLR[12]; bool own = false, lr = false; int eye = -1; int cnt = 0; ID3D12Resource *aerSource = nullptr, *aerDepth = nullptr; u32 slEpoch = 0; unsigned letterboxRows = 0; bool letterboxVerified = false; u64 aerCamera = 0; u32 aerEpoch = 0; u64 aerCut = 0; float nearM = 0.1f; u32 seq = 0; rigid::Set rg; };   /* 0.22.77 rg: the arms' segments (rigidmv.h) */   /* 0.22.75 seq: the depth copy it goes with */
 static Slot slot[2]; static int cur = 0; static bool pendCopy = false;
 static std::atomic<int> &aerFix = g_mvAer;   // dlss_aer_object_fix
 // which pass: 0 AFW / as before, 1 AER left tick whose camera part is not this eye's own, 2 AER right (frozen) tick with the left tick's copy right before it
@@ -380,23 +380,40 @@ static void atVel(ID3D12GraphicsCommandList *gl, ID3D12Resource *mv, ID3D12Resou
         // Compare the native resource as an identity only. The engine owns its lifetime.
         S.aerSource = aerCapture && readable(cam + 0x7D8, sizeof(int)) && !*(const int *)(cam + 0x7D8) ? mv : nullptr;
         S.letterboxRows = letterboxRows; S.letterboxVerified = false;
-        S.letterboxDepth = letterboxRows ? dz : nullptr;
+        S.aerDepth = aerCapture ? dz : nullptr; S.slEpoch=0;
         S.aerCamera = (u64)cam; S.aerEpoch = captureEpoch; S.aerCut = captureCut;
         S.eye = eye; S.cnt = cnt; S.nearM = nearM; S.seq = seqNext; S.rg = rg ? *rg : rigid::Set{}; pendCopy = true;
     } while (0);
     LeaveCriticalSection(&cs); }
 // the parameter interface (NVSDK_NGX_Parameter, vtable in reverse overload order): Get(ID3D12Resource**) slot 9, Set(ID3D12Resource*) slot 1
 typedef int (*FnGetR)(void *, const char *, ID3D12Resource **); typedef void (*FnSetR)(void *, const char *, ID3D12Resource *);
+// Streamline binds D3D12 surfaces via NGX's void* overload, not the typed
+// overload used by the game. Always restore through the matching overload.
+static bool getImage(void *params, void **vt, const char *key, ID3D12Resource *&image, bool sl) {
+    if (!sl) return vt[9] && ((FnGetR)vt[9])(params,key,&image)==1;
+    using Get = int (*)(void *,const char *,void **);
+    void *p=nullptr;
+    if (!vt[8] || ((Get)vt[8])(params,key,&p)!=1) return false;
+    image=static_cast<ID3D12Resource *>(p);
+    return true;
+}
+static void setMotion(void *params, void **vt, ID3D12Resource *image, bool sl) {
+    if (!sl) ((FnSetR)vt[1])(params,"MotionVectors",image);
+    else {
+        using Set = void (*)(void *,const char *,void *);
+        ((Set)vt[0])(params,"MotionVectors",static_cast<void *>(image));
+    }
+}
 // Only the main full-grid evaluation can use the cinematic exception.
-static bool aerFullEvaluation(void *params, void **vt, const Slot &s, unsigned w, unsigned h) {
+static bool aerFullEvaluation(void *params, void **vt, const Slot &s, unsigned w, unsigned h, bool sl) {
     using GetU = int (*)(void *,const char *,unsigned *);
     auto number = [&](const char *name,unsigned expected) {
         unsigned value=~0u;
         return ((GetU)vt[12])(params,name,&value)==1 && value==expected;
     };
     ID3D12Resource *depth=nullptr, *color=nullptr;
-    if (((FnGetR)vt[9])(params,"Depth",&depth)!=1 || !depth || depth!=s.letterboxDepth ||
-        ((FnGetR)vt[9])(params,"Color",&color)!=1 || !color) return false;
+    if (!vt[12] || !getImage(params,vt,"Depth",depth,sl) || !depth || depth!=s.aerDepth ||
+        !getImage(params,vt,"Color",color,sl) || !color) return false;
     const auto grid=color->GetDesc();
     return grid.Width==w && grid.Height==h &&
         number("DLSS.Render.Subrect.Dimensions.Width",w) && number("DLSS.Render.Subrect.Dimensions.Height",h) &&
@@ -408,8 +425,10 @@ static bool aerFullEvaluation(void *params, void **vt, const Slot &s, unsigned w
 // vectors to put back after the evaluate (null = nothing changed)
 // mode: 0 AFW (applyOk = AFW with the eye chain), 1 AER left, 2 AER right (aerOk: alternate-eye without AFW, dlss_aer_object_fix), 3 AFW summed (0.22.75)
 static std::atomic<u32> moveSeq{0}; static std::atomic<u64> nMoveBit{0}; static ID3D12Resource *dummyZ = nullptr;   // 0.22.75 the depth copy (dep::seq) whose bit 4 was written
-static ID3D12Resource *before(void *cmd, void *params, int eye, bool applyOk, bool aerOk, ID3D12Resource *zPub = nullptr, u32 zW2 = 0, u32 zH2 = 0) {
+static ID3D12Resource *before(void *cmd, void *params, int eye, bool applyOk, bool aerOk, ID3D12Resource *zPub = nullptr, u32 zW2 = 0, u32 zH2 = 0, u32 slEpoch = 0) {
+    const bool sl = slEpoch!=0;
     if (!cmd || !params || !csReady.load() || !readable(params, 8)) return nullptr; void **vt = *(void ***)params; if (!vt || !readable(vt, 16 * 8)) return nullptr;
+    if (sl && (applyOk || !aerOk || (eye!=0 && eye!=1) || !vt[0] || !vt[8] || !vt[12])) return nullptr;
     ID3D12GraphicsCommandList *gl = (ID3D12GraphicsCommandList *)cmd; EnterCriticalSection(&cs); ID3D12Resource *ret = nullptr;
     do {
         if (!ready || !pendCopy || !mvCs[cur] || !zTs[cur]) { nSkipStash++; break; }
@@ -421,12 +440,26 @@ static ID3D12Resource *before(void *cmd, void *params, int eye, bool applyOk, bo
             }
             if (S.eye != eye) { nSkipStash++; break; }
         } else pendCopy = false;
-        ID3D12Resource *mv = nullptr; if (((FnGetR)vt[9])(params, "MotionVectors", &mv) != 1 || !mv) { nSkipFmt++; break; }
+        ID3D12Resource *mv = nullptr; if (!getImage(params,vt,"MotionVectors",mv,sl) || !mv) { nSkipFmt++; break; }
         if (aerOk) {
             // An unrelated evaluation may arrive first. Keep this copy for its owner.
             if (mv != S.aerSource) { nSkipStash++; break; }
+            const bool grid = (!sl && !S.letterboxRows) || aerFullEvaluation(params,vt,S,oW,oH,sl);
+            if (sl) {
+                // Only an evaluated, matching left can donate to Streamline.
+                // A switch of preset/resolution or a reset invalidates this pair.
+                unsigned reset=0;
+                using GetU = int (*)(void *,const char *,unsigned *);
+                if (!grid || (((GetU)vt[12])(params,"Reset",&reset)==1 && reset)) {
+                    nSkipStash++; break;
+                }
+                if (eye==1 && P.slEpoch!=slEpoch) { nAerNoPrev++; pendCopy=false; break; }
+                S.slEpoch=slEpoch;
+                // Keep the known-good left (including the engine's current
+                // per-eye velocity swap) untouched. Its native copy is the donor.
+                if (eye==0 && !S.letterboxRows) { pendCopy=false; break; }
+            }
             if (S.letterboxRows) {
-                const bool grid = aerFullEvaluation(params,vt,S,oW,oH);
                 const bool pair = eye==0 || (P.letterboxVerified && P.letterboxRows==S.letterboxRows &&
                     P.eye==0 && (u32)P.cnt+1u==(u32)S.cnt && S.own && S.lr);
                 static unsigned seen[2][3]{};
@@ -484,11 +517,13 @@ static ID3D12Resource *before(void *cmd, void *params, int eye, bool applyOk, bo
         for (int q = 0; q < 2; q++) { barrier(gl, zTs[q], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST); barrier(gl, mvCs[q], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST); }
         gl->CopyBufferRegion(rbB, (nDisp % kSlots) * kSlotBytes, stB, 0, 96); barrier(gl, stB, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COMMON);
         slotEye[nDisp % kSlots] = eye; nDisp++; nRun++; gateLive = (applyOk || (aerOk && aerFix.load())) && !warming; readStats();
-        if (apply) { ((FnSetR)vt[1])(params, "MotionVectors", ot); ID3D12Resource *chk = nullptr;
-            if (((FnGetR)vt[9])(params, "MotionVectors", &chk) == 1 && chk == ot) { ret = mv; nSwap++; } else ((FnSetR)vt[1])(params, "MotionVectors", mv); }
+        if (apply) { setMotion(params,vt,ot,sl); ID3D12Resource *chk = nullptr;
+            if (getImage(params,vt,"MotionVectors",chk,sl) && chk == ot) { ret = mv; nSwap++; } else setMotion(params,vt,mv,sl); }
     } while (0);
     LeaveCriticalSection(&cs); return ret; }
 // after the evaluate: the game's vectors back on its parameters
-static void after(void *params, ID3D12Resource *orig) { if (orig && params) { void **vt = *(void ***)params; ((FnSetR)vt[1])(params, "MotionVectors", orig); } }
+static void after(void *params, ID3D12Resource *orig, bool sl=false) {
+    if (orig && params) setMotion(params,*(void ***)params,orig,sl);
+}
 #endif
 } // namespace mvfix

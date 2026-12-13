@@ -11,7 +11,9 @@ begin=s.index('    bool fgProjection = false;',s.index('static void frame()'))
 end=s.index('    noteLayerOrder(',begin)
 selection=s[begin:end]
 assert s.index('submitCl();',s.index('static void frame()')) < begin
-assert s.index('for (int e = 0; e < 2; e++) if (acq[e]) release',s.index('static void frame()')) < begin
+released=s.index('for (int e = 0; e < 2; e++) if (acq[e]) eyeReleased[e]=release(*ch[e]);',s.index('static void frame()'))
+assert s.index('const bool headsetListQueued=submitCl();',s.index('static void frame()')) < released < begin
+assert released < s.index('if(headsetListQueued && eyeReleased[0] && eyeReleased[1] && recordedMenu.fence)',released) < begin
 assert s.index('xrEndFrame_(sess,&fe)',end) < s.index('historyRestart.submitted(fgHistoryPlan, XR_SUCCEEDED(endResult))',end)
 creation=s[s.index('    fgHistorySpace = XR_NULL_HANDLE;'):s.index('    rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;')]
 cpp=r'''

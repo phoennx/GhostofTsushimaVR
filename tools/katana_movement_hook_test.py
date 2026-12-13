@@ -60,7 +60,7 @@ static bool activityBody(){return activity;}
 namespace shade {static bool gameplayNow(){return !scene;}}
 alignas(16) static u8 hero[0x200]{},otherHero[0x200]{};
 namespace fp {static u8*heroPtr(){return hero;} static std::atomic<u64>rigEpoch{1}; static std::atomic<int>rigKind{700}; static std::atomic<bool>ridingNow{false};static int classId(u8*){return 0;}}
-namespace vrin {static bool manualThird(){return false;}static std::atomic<float>stickWorldYaw{0},stickMag{0}; static std::atomic<u64>stickSampleAt{0},stickAt{0},bowTraceUntil{0},bowTraceFrom{0},bowGestAt{0},bowGestMaskUntil{0},forceFrom{0};static float wrap180(float v){return std::remainder(v,360.f);}}
+namespace vrin {static unsigned scoutResets=0;static void resetScoutUse(){++scoutResets;}static bool manualThird(){return false;}static std::atomic<float>stickWorldYaw{0},stickMag{0}; static std::atomic<u64>stickSampleAt{0},stickAt{0},bowTraceUntil{0},bowTraceFrom{0},bowGestAt{0},bowGestMaskUntil{0},forceFrom{0};static float wrap180(float v){return std::remainder(v,360.f);}}
 static std::atomic<u64>g_dodgeAt{0};static float g_nativeUnitsPerM=100;
 namespace vrin {static std::atomic<u64>nForced{0},jumpAt{0},r3At{0};static std::atomic<bool>gameYawOk{true};}
 namespace trainingNative {
@@ -87,6 +87,8 @@ static bool refuseStow=false;
 static bool stowSkip(bool,bool,bool,bool,u64,u64,u64,const u32*,bool,u64){return refuseStow;}
 static void actPush(u8*,u64,u8*,bool){}
 static u64 flrId(u8*act){auto*def=act?*(u8**)(act+0x28):nullptr;return def?*(u64*)(def+0x18):0;}
+static u8 *stoppedReplay=nullptr;
+static void replayStopped(u8 *p){stoppedReplay=p;}
 using FnAct=void(*)(u8*);static FnAct oLaunch=nullptr,oStopH=nullptr;
 using FnSetMode=void(*)(u8*,int,u8*);static FnSetMode oSetMode=nullptr;
 static std::atomic<u8*>heroCtl{nullptr};static std::atomic<int>inOurs{0},stanceBlock{0},jinMode{1};static std::atomic<u32>nBlocked{0};static std::atomic<u64>jinModeAt{0};
@@ -119,7 +121,7 @@ int main(){
   consume(10100,.4f,0);check(std::fabs(consumedMag-.4f)<1e-6f,"stationary sheath accepts later stick");
   consume(10500,0,.9f);check(std::fabs(consumedMag-.9f)<1e-6f&&std::fabs(consumedHeading-1.5707963f)<1e-5f,"sheath changes speed and heading");
   consume(10600,0,0);check(consumedMag==0,"sheath releases to neutral");
-  hStop(otherAct);check(retainedDrawAction==act,"unrelated stop preserves owner");hStop(act);check(!retainedDrawAction&&!activeNativeDrawAction&&!retainedDrawMotion,"own stop immediately releases walking");
+  hStop(otherAct);check(stoppedReplay==otherAct,"action stop reaches replay cleanup");check(retainedDrawAction==act,"unrelated stop preserves owner");hStop(act);check(stoppedReplay==act,"own stop also reaches replay cleanup");check(!retainedDrawAction&&!activeNativeDrawAction&&!retainedDrawMotion,"own stop immediately releases walking");
   consume(10620,1,0);check(consumedMag==0,"following mode16 roll does not inherit movement");
  }
  reset(clean);hLaunch(act);consume(12250,.6f,0);check(std::fabs(consumedMag-.6f)<1e-6f,"owner-observed 2250ms sheath remains mutable");consume(12600,.8f,0);check(std::fabs(consumedMag-.8f)<1e-6f,"recorded 2600ms clean swipe remains mutable");consume(13000,1,0);check(consumedMag==0,"clean-swipe ownership bounded at3000ms");
@@ -134,6 +136,12 @@ int main(){
  reset(clean);hLaunch(act);oLaunch=[](u8*){++launches;};clockMs=10100;g_physicalSheathRequestAt=10100;hLaunch(act);check(activeNativeDrawAction==act&&activeNativeDrawAt==10100&&!retainedDrawAction&&!retainedDrawMotion,"fresh launch reusing native object needs fresh retention");
  reset(clean);oLaunch=[](u8*){++launches;clockMs+=101;fakeCaller=0xb20fe4;hSetMode(ctl,16,nullptr);};hLaunch(act);check(!retainedDrawAction&&deactivations==1,"delayed unrelated mode change cannot claim old launch");
 
+ reset(clean);vrin::scoutResets=0;
+ hSetMode(ctl,21,nullptr);hSetMode(ctl,0,nullptr);hSetMode(ctl,1,nullptr);
+ check(!vrin::scoutResets,"lookout preroll cannot admit a marker");
+ hSetMode(ctl,7,nullptr);hSetMode(ctl,7,nullptr);
+ check(vrin::scoutResets==1,"same lookout retains head steering between confirmations");
+ hSetMode(ctl,1,nullptr);check(vrin::scoutResets==2,"exit forgets lookout ownership");
  // The native clean/sheathe animation can start for other reasons. Without
  // a real physical sheath request, the mod never takes movement ownership.
  reset(clean);g_physicalSheathRequestAt=0;hLaunch(act);

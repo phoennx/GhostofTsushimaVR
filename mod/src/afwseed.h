@@ -23,10 +23,30 @@ struct GripT { uint32_t mask = 0; float reach = 0.0f; float q[2][4] = {}, a[2][3
 struct SrcCam { const Src *s; int c; int dw, dh; float nearM; bool hero; float bandM; const Mv *mv = nullptr; float f = 0.0f; const GripT *g = nullptr; };   // mv: the held image's own vectors x f (ticks / span) carry its world to this tick - the game camera's motion (walking) is not in the XR poses
 static inline float zOf(const SrcCam &S, int x, int y) { const float d = S.s->d.load(clampi(x, 0, S.dw - 1), clampi(y, 0, S.dh - 1)); return d > 1e-7f ? S.nearM / d : INFINITY; }   // metres along -Z
 static inline bool fgOf(const SrcCam &S, int x, int y) { if (S.hero) return (S.s->d.bits(clampi(x, 0, S.dw - 1), clampi(y, 0, S.dh - 1)) & 32u) != 0; return S.bandM > 0.0f && zOf(S, x, y) < S.bandM; }   // the drawn mask (nhero twin A, bit 5) when the image carries it; without it the mask is UNKNOWN and the depth band stands in (guide 9.2)
-// Capture-backed experiment: the selected point can be WORLD while bilinear
-// color straddles a drawn-hand boundary. Do not import those hand taps into a
-// world surface. Keep ordinary bilinear shading for foreground/unknown masks,
-// and exactly preserve the normal sample when all contributing taps are world.
+// Mirror r3worldRim. A color tap on the world side of the depth edge
+// may already contain a DLSS/TAA mixture of the hand and the background.
+static inline f3 worldRim(const SrcCam &S,f2 uv,f3 color) {
+    const Col& c=S.s->c;
+    if(!S.hero || c.w<S.dw || c.h<S.dh)return color;
+    const int x=clampi(int(uv.x*S.dw),0,S.dw-1),y=clampi(int(uv.y*S.dh),0,S.dh-1);
+    const int vx=int(fgOf(S,x-1,y))-int(fgOf(S,x+1,y));
+    const int vy=vx?0:int(fgOf(S,x,y-1))-int(fgOf(S,x,y+1));
+    if((!vx && !vy) || x+2*vx<0 || y+2*vy<0 || x+2*vx>=S.dw || y+2*vy>=S.dh)return color;
+    auto dep=[&](int i){return S.s->d.load(x+i*vx,y+i*vy);};
+    const float d=dep(0),d1=dep(1),d2=dep(2);
+    if(((asU(d)|asU(d1)|asU(d2))&32u) || dep(-1)<=std::max(d*1.15f,1e-7f)
+        || std::max(fabsf(d1-d),fabsf(d2-d))>std::max(d*.04f,1e-7f))return color;
+    auto col=[&](int i){return c.load(int((x+i*vx+.5f)*c.w/S.dw),int((y+i*vy+.5f)*c.h/S.dh));};
+    auto dot3=[](f3 a,f3 b){return a.x*b.x+a.y*b.y+a.z*b.z;};
+    const f3 hand=col(-1),inner=col(1),outer=col(2),edge=hand-outer,gradient=inner-outer;
+    const float energy=dot3(edge,edge);
+    if(energy<.0064f || dot3(gradient,gradient)>std::min(.0064f,energy*.08f))return color;
+    const f3 delta=color-outer;
+    const float mix=dot3(delta,edge)/energy;
+    const f3 residual=delta-edge*mix;
+    if(mix<.07f || mix>1.12f || dot3(residual,residual)>std::min(energy*.055f,.007f))return color;
+    return (inner+outer)*.5f;
+}
 static inline f3 worldColorFootprint(const SrcCam &S,f2 uv,bool foreground) {
     const Col& c=S.s->c;
     if(foreground || !S.hero)return c.sample(uv);
@@ -42,7 +62,16 @@ static inline f3 worldColorFootprint(const SrcCam &S,f2 uv,bool foreground) {
         if(fgOf(S,dx,dy)){rejected=true;continue;}
         sum=sum+c.load(cx,cy)*w;weight+=w;
     }
-    return rejected && weight>1e-6f ? sum*(1.f/weight) : c.sample(uv);
+    return worldRim(S,uv,rejected && weight>1e-6f ? sum*(1.f/weight) : c.sample(uv));
+}
+// The *interpolated* seed was checked against the depth mask. At a non-integral
+// color/depth ratio its nearest color center may belong to a different surface.
+// In that case retain the original footprint for the masked gather below.
+static inline f2 worldFillUV(const SrcCam &S,f2 uv,bool filter) {
+    const Col& c=S.s->c;
+    const float x=floorf(uv.x*c.w)+.5f,y=floorf(uv.y*c.h)+.5f;
+    if(filter && S.hero && fgOf(S,int(x*S.dw/c.w),int(y*S.dh/c.h)))return uv;
+    return {x/c.w,y/c.h};
 }
 static inline f3 qrotS(const float *q, f3 v) { const f3 u{q[0], q[1], q[2]}; const f3 t{2 * (u.y * v.z - u.z * v.y), 2 * (u.z * v.x - u.x * v.z), 2 * (u.x * v.y - u.y * v.x)};
     return {v.x + q[3] * t.x + (u.y * t.z - u.z * t.y), v.y + q[3] * t.y + (u.z * t.x - u.x * t.z), v.z + q[3] * t.z + (u.x * t.y - u.y * t.x)}; }
@@ -98,7 +127,7 @@ static void seedMap(const K &k, const SrcCam &S, int sw, int sh, const SCfg &cfg
     for (int j = 0; j + 1 < gh; j++) for (int i = 0; i + 1 < gw; i++) { const V &p00 = vs[(size_t)j * gw + i], &p10 = vs[(size_t)j * gw + i + 1], &p01 = vs[(size_t)(j + 1) * gw + i], &p11 = vs[(size_t)(j + 1) * gw + i + 1]; tri(p00, p10, p11); tri(p00, p11, p01); }
     for (const Seed &s : M) if (s.ok) { st.seeds[si]++; if (s.sheet) st.sheetSeeds++; } }
 // refine a seed: fixed-point steps toward the target uv; out: source uv, target distance, miss in target pixels, fg
-struct Cand { bool have = false, ok = false, fg = false; f2 su{0, 0}; float tz = INFINITY, err = 1e9f, sz = INFINITY; };
+struct Cand { bool have = false, ok = false, fg = false; f2 su{0, 0}, colorUV{0, 0}; float tz = INFINITY, err = 1e9f, sz = INFINITY; };
 struct StaleEvidence {
     enum Reason : unsigned { Geometry = 1u, MovingMask = 2u, Transparency = 4u, FreshHand = 8u };
     bool projected = false, centerFg = false;
@@ -125,7 +154,12 @@ struct PixelProbe {
 static Cand refine(const K &k, const SrcCam &S, f2 t, f2 s0, int W, int H, int steps, float tol, float early = 0.0f, uint64_t *nMaps = nullptr, bool edgeRefine = true) {
     Cand c; f2 s = s0; for (int i = 0; i <= steps; i++) { const int sx = clampi((int)(s.x * S.dw), 0, S.dw - 1), sy = clampi((int)(s.y * S.dh), 0, S.dh - 1); const float z = zOf(S, sx, sy); f2 m; float tz;
         const bool fg = fgOf(S, sx, sy); if (!mapTo(k, S, s, z, m, tz, fg)) return c; const float ex = (t.x - m.x) * W, ey = (t.y - m.y) * H;
-        c.have = true; c.su = s; c.tz = tz; c.sz = z; c.err = sqrtf(ex * ex + ey * ey); c.fg = fg; if (nMaps) (*nMaps)++; bool smooth=true; if(edgeRefine && !fg && c.err<=early && early>0){bool anyFg=false;for(int yy=-1;yy<=1;yy++)for(int xx=-1;xx<=1;xx++){float zn=zOf(S,sx+xx,sy+yy);anyFg=anyFg||fgOf(S,sx+xx,sy+yy);smooth=smooth && (std::isfinite(zn)==std::isfinite(z)) && (!std::isfinite(z) || fabsf(zn-z)<=z*0.015f+.01f) && fgOf(S,sx+xx,sy+yy)==fg;} if(anyFg)smooth=true;} if (i == steps || (c.err <= early && smooth)) break;
+        c.have = true; c.su = c.colorUV = s; c.tz = tz; c.sz = z; c.err = sqrtf(ex * ex + ey * ey); c.fg = fg; if (nMaps) (*nMaps)++; bool smooth=true; if(edgeRefine && !fg && c.err<=early && early>0){bool anyFg=false;for(int yy=-1;yy<=1;yy++)for(int xx=-1;xx<=1;xx++){float zn=zOf(S,sx+xx,sy+yy);anyFg=anyFg||fgOf(S,sx+xx,sy+yy);smooth=smooth && (std::isfinite(zn)==std::isfinite(z)) && (!std::isfinite(z) || fabsf(zn-z)<=z*0.015f+.01f) && fgOf(S,sx+xx,sy+yy)==fg;} if(anyFg)smooth=true;
+            else if (smooth && i<steps && c.err<=.5f) {
+                f2 uv{s.x+(t.x-m.x),s.y+(t.y-m.y)};
+                if(floorf(uv.x*S.dw)==sx && floorf(uv.y*S.dh)==sy) c.colorUV=uv;
+            }
+        } if (i == steps || (c.err <= early && smooth)) break;
         s = {sat(s.x + (t.x - m.x)), sat(s.y + (t.y - m.y))}; }
     c.ok = c.err <= tol; return c; }
 static void warpS(const float *kk, const Src &A, const Src &B, bool heroA, bool heroB, const SCfg &cfg, Out &o, SStats &st, const Mv *mvB = nullptr, float fB = 0.0f, const GripT *grips = nullptr, PixelProbe *probe = nullptr) {
@@ -166,7 +200,7 @@ static void warpS(const float *kk, const Src &A, const Src &B, bool heroA, bool 
                 // Only accept the source pixel whose projected footprint actually contains this target ray.
                 if((int)floorf(uv.x*S.dw)!=sx || (int)floorf(uv.y*S.dh)!=sy)continue;
                 f2 mapped;float tz;if(!mapTo(k,S,uv,z,mapped,tz)||(c.ok && !(tz<c.tz)))continue;
-                c.have=c.ok=true;c.fg=false;c.su=uv;c.sz=z;c.tz=tz;c.err=0;
+                c.have=c.ok=true;c.fg=false;c.su=c.colorUV=uv;c.sz=z;c.tz=tz;c.err=0;
             }
         }
         return c; };
@@ -215,9 +249,16 @@ static void warpS(const float *kk, const Src &A, const Src &B, bool heroA, bool 
                 }
             }
         }
-        if (cfg.enabled(afw_live::MovingWorld) && cfg.heldMoveBit && cH.have && !cH.fg && cF.ok && !cF.fg && (Hd.s->d.bits(clampi((int)(cH.su.x * Hd.dw),0,Hd.dw-1),clampi((int)(cH.su.y * Hd.dh),0,Hd.dh-1)) & 16u)) {
-            stale = true;
-            if (trace) visibility.reasons |= StaleEvidence::MovingMask;
+        if (cfg.enabled(afw_live::MovingWorld) && cfg.heldMoveBit && cH.have && !cH.fg && cF.ok && !cF.fg) {
+            const auto moving=[](const SrcCam &s,f2 uv) {
+                return (s.s->d.bits(clampi(int(uv.x*s.dw),0,s.dw-1),clampi(int(uv.y*s.dh),0,s.dh-1)) & 16u)!=0u;
+            };
+            const bool leading = k.prm3(2)>.5f && cH.ok && std::max(cF.tz,cH.tz)<1e29f &&
+                fabsf(cF.tz-cH.tz)<=cfg.staleTol*std::min(cF.tz,cH.tz)+.01f && moving(F,cF.su);
+            if (moving(Hd,cH.su) || leading) {
+                stale = true;
+                if (trace) visibility.reasons |= StaleEvidence::MovingMask;
+            }
         }
         if (cfg.enabled(afw_live::TransparentFresh) && g_trComp && k.prm2(3)>0 && k.prm4(3)>.5f && cF.ok && cH.ok && !cF.fg && !cH.fg &&
             ((std::isinf(cF.tz) && std::isinf(cH.tz)) || fabsf(cF.tz-cH.tz)<=cfg.staleTol*std::min(cF.tz,cH.tz)+.01f)) {
@@ -262,10 +303,10 @@ static void warpS(const float *kk, const Src &A, const Src &B, bool heroA, bool 
         if(cF.ok && cF.fg && cH.ok && cH.fg && !stale && (cfg.handsStill ? fabsf(cH.tz-cF.tz)<=0.03f*cF.tz+0.005f : movingOwn())){cls=4;col=shade(Hd,cH.su,cH.fg);tz=cH.tz;}
         else if (!(cfg.off & 2) && cF.ok && cF.fg) { cls = 0; col = shade(F, cF.su,cF.fg); tz = cF.tz; }                                                                     // 1 hands from the fresh eye
         else if (cfg.rule2 && !(cfg.off & 4) && cH.ok && cH.fg && !stale && (edgeBand || Hd.g) && freshCannotSee(cH)) { cls = 4; col = shade(Hd, cH.su,cH.fg); tz = cH.tz; }                  // 2 hand parts the fresh eye cannot see (0.18.61: anywhere on the held hands once they are moved by grips - guide 7 rule 2 / 9.7 run 23)
-        else if (cfg.freshFirst && cF.ok) { cls = 2; col = shade(F, cF.su,cF.fg); tz = cF.tz; }   // research (AFW_S_FRESHFIRST): the fresh world before the held world
-        else if (!(cfg.off & 8) && cH.ok && !cH.fg && !stale && !freshNearer) { cls = 1; col = shade(Hd, cH.su,cH.fg); tz = cH.tz; if (cfg.blend && cF.ok && !cF.fg && fabsf(cF.tz - cH.tz) <= 0.03f * cH.tz) col = (col + shade(F, cF.su,cF.fg)) * 0.5f; }   // research AFW_S_BLEND: both agree - the mean                                      // 3 the held eye's own world
+        else if (cfg.freshFirst && cF.ok) { cls = 2; col = shade(F, cF.colorUV,cF.fg); tz = cF.tz; }   // research (AFW_S_FRESHFIRST): the fresh world before the held world
+        else if (!(cfg.off & 8) && cH.ok && !cH.fg && !stale && !freshNearer) { cls = 1; col = shade(Hd, cH.colorUV,cH.fg); tz = cH.tz; if (cfg.blend && cF.ok && !cF.fg && fabsf(cF.tz - cH.tz) <= 0.03f * cH.tz) col = (col + shade(F, cF.colorUV,cF.fg)) * 0.5f; }   // research AFW_S_BLEND: both agree - the mean                                      // 3 the held eye's own world
         else if (cfg.rule4 && !(cfg.off & 16) && cH.have && !cH.ok && !cH.fg && cH.err < cfg.nearMiss && !stale && cF.ok && !cF.fg && cF.tz > cH.tz * (1.0f + cfg.staleTol)) { cls = 6; col = shade(Hd, cH.su,cH.fg); tz = cH.tz; }   // 4 silhouette near-miss
-        else if (!(cfg.off & 32) && cF.ok) { cls = 2; col = shade(F, cF.su,cF.fg); tz = cF.tz; }                                                                           // 5 fresh world
+        else if (!(cfg.off & 32) && cF.ok) { cls = 2; col = shade(F, cF.colorUV,cF.fg); tz = cF.tz; }                                                                           // 5 fresh world
         else if (!(cfg.off & 64) && cH.ok && !stale) { cls = 3; col = shade(Hd, cH.su,cH.fg); tz = cH.tz; }                                                                           // 6 held fallback
         else if (cfg.farR > 0 && [&] {   // research (AFW_S_FARR): a silhouette's background - neither source consistent; refine from the farthest world seed nearby (the guide's rescue goes to the NEAREST)
                 for (int si = 0; si < 2; si++) { const std::vector<Seed> &M = si ? MH : MF; const int qx = clampi(x / 2, 0, sw - 1), qy = clampi(y / 2, 0, sh - 1); float bz = -1.0f; f2 bu{0, 0};
@@ -315,7 +356,7 @@ static void warpS(const float *kk, const Src &A, const Src &B, bool heroA, bool 
                         float zz=s.z<1e30f?s.z:1e30f;if(zz>bz){bz=zz;bs=si;bu={s.u,s.v};}
                     }
                 }
-                if (bs >= 0) { const Col &cc = (bs ? Hd : F).s->c; const f2 bq{(floorf(bu.x * cc.w) + 0.5f) / cc.w, (floorf(bu.y * cc.h) + 0.5f) / cc.h}; cls = 5; col = shade(bs ? Hd : F, bq); tz = bz; }   // the seed's texel centre: a stretched background, not a sub-texel blend (also keeps the shader and this mirror on the same texel)
+                if (bs >= 0) { const SrcCam &src = bs ? Hd : F; cls = 5; col = shade(src,worldFillUV(src,bu,cfg.worldColorFootprint)); tz = bz; }
                 else if (lastF || lastH) { const bool useH = lastH && (!lastF || cH.err < cF.err); cls = 7;   /* 0.18.58 the last resort: its own class (the shader's) */ col = useH ? shade(Hd, cH.su,cH.fg) : shade(F, cF.su,cF.fg); tz = useH ? cH.tz : cF.tz; } } }   // A completely hidden world row can still have no usable source.
         o.c[3 * i] = col.x; o.c[3 * i + 1] = col.y; o.c[3 * i + 2] = col.z; o.d[i] = tz < 1e29f ? dPw / tz : 0.0f; o.src[i] = (uint8_t)cls; st.cls[cls]++;
         if (trace) probe->samples.push_back({x, y, cls, sourceMask, cF, cH, {chosen[0], chosen[1]}, stale, freshNearer, visibility});

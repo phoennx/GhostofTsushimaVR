@@ -15,6 +15,17 @@ struct In {
     bool rightGrip = false;   // the katana held
     bool bloody = false;
     unsigned long long t = 0;
+    bool lowRubPose = false;
+    bool measuredArm = false, restingArm = false;
+    bool rubPose() const { return armPose || lowRubPose; }
+    // The tip-first rail retains its original pose. For a deliberate close
+    // draw across a bent elbow, a downward forearm is also natural.
+    void armAngles(float bendCos,float wristHeightCm) {
+        measuredArm=std::isfinite(bendCos) && std::fabs(bendCos)<=1.001f && std::isfinite(wristHeightCm);
+        restingArm=foreDir[2]<-.94f || bendCos>.94f || wristHeightCm<-59.f;
+        armPose=foreDir[2]>-.707107f && bendCos<.906308f && wristHeightCm>-55.f;
+        lowRubPose=!armPose && foreDir[2]>-.906308f && bendCos<.8660254f && wristHeightCm>-58.f;
+    }
 };
 struct Out { bool onRail = false, entered = false, done = false, slipped = false, letGo = false, refuse = false; float p = 0, wiped = 0; float railShift[3] = {0, 0, 0}; float scrape = 0; const char *ev = nullptr; };
 static inline float dot3(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -61,8 +72,7 @@ struct Approach {
         const float u=len3(upper),f=len3(pose.foreDir),length=len3(axis);
         if(!(f>5 && f<70 && u>5 && u<70 && length>15 && length<160))return;
         for(auto &v:pose.foreDir)v/=f;
-        pose.armPose=pose.foreDir[2]>-.707107f && dot3(pose.foreDir,upper)/u<.906308f &&
-                     (wrist[2]-shoulder[2])/unit>-55.f;
+        pose.armAngles(dot3(pose.foreDir,upper)/u,(wrist[2]-shoulder[2])/unit);
         pose.rightGrip=true;foreCm=f;
     }
 };
@@ -106,12 +116,89 @@ struct Sys {
         for (int k = 0; k < 3; k++) o.railShift[k] = lat[k];   // move the blade by this (position only) so C is on its axis
         if (p >= L - 0.5f) { st = 2; o.done = true; o.onRail = false; o.wiped = 1.0f; o.ev = "fully through - wiped"; } }
 };
+// Surface strokes independent of the tip rail and wide pose-assisted
+// window. Work in the elbow's moving frame. The contact point must actually
+// slide on the forearm or along the steel. A bare overlap, a pivot in place,
+// a perpendicular swipe and whole-body motion cannot supply that evidence.
+struct SurfaceStroke {
+    uint64_t last=0, start=0;
+    float origin[3]{}, previous[3]{}, axis[3]{}, fore[3]{};
+    float bladeAt=0, armAt=0, travel=0, gap=-1;
+    bool active=false, used=false, resting=false;
+    unsigned advances=0;
+    const char* verdict="no contact";
+    bool clear(const char* why) {
+        active=used=false; start=last=0; travel=0; verdict=why; return false;
+    }
+    bool step(const In& in,const Cfg& c,float length) {
+        gap=-1;
+        if(!in.measuredArm || !in.rightGrip || !in.t || !(length>5.f && length<70.f))
+            return clear("untracked arm");
+        if(last && in.t<=last)return false;
+        float a[3],r[3];
+        for(int i=0;i<3;++i) {
+            a[i]=in.tip[i]-in.guard[i];r[i]=in.guard[i]-in.crook[i];
+            if(!std::isfinite(r[i]))return clear("invalid grip");
+        }
+        const float blade=len3(a);
+        if(!(blade>15.f && blade<160.f && std::fabs(dot3(in.foreDir,in.foreDir)-1)<.01f))
+            return clear("invalid geometry");
+        for(float& v:a)v/=blade;
+        const float k=dot3(a,in.foreDir);
+        // Reject parallel carries, wrist-only approaches and the hilt.
+        if(std::fabs(k)>=std::fmin(.925f,std::cos(c.crossDeg*.017453293f)))return clear("parallel");
+        const float x=dot3(r,a);
+        const float foreAt=(dot3(r,in.foreDir)-k*x)/(1.f-k*k);
+        if(foreAt>length*(active?.82f:.74f))return clear("wrist");
+        const float y=std::fmax(0.f,std::fmin(length*.74f,foreAt));
+        const float b=y*k-x;
+        if(!(b>=1 && b<=blade))return clear("off steel");
+        float separation[3];
+        for(int i=0;i<3;++i)separation[i]=r[i]+a[i]*b-in.foreDir[i]*y;
+        gap=len3(separation);
+        const float enter=std::fmin(c.enterCm,8.f);
+        if(!(gap<=(active?std::fmin(c.leaveCm,enter+2.f):enter)))return clear("outside surface");
+        if(active && in.t-last>100)clear("tracking gap");
+        if(used){last=in.t;return false;}
+        auto seed=[&](const char *why) {
+            for(int i=0;i<3;++i){
+                origin[i]=previous[i]=r[i];axis[i]=a[i];fore[i]=in.foreDir[i];
+            }
+            last=in.t;start=0;travel=0;advances=0;bladeAt=b;armAt=y;resting=in.restingArm;
+            active=true; verdict=why; return false;
+        };
+        if(!active)return seed("contact");
+        float d[3],step[3];
+        for(int i=0;i<3;++i){d[i]=r[i]-origin[i];step[i]=r[i]-previous[i];previous[i]=r[i];}
+        const uint64_t prev=last;last=in.t;
+        if(len3(step)>.27f*float(in.t-prev)+.7f)return seed("fast crossing");
+        if(dot3(axis,a)<.89f || dot3(fore,in.foreDir)<.85f)return seed("pivot");
+        const float along=dot3(d,axis), up=dot3(d,fore);
+        const float steelMove=along*(bladeAt-b)>0 ? std::fmin(std::fabs(along),std::fabs(b-bladeAt)) : 0.f;
+        const float armMove=up*(y-armAt)>0 ? std::fmin(std::fabs(up),std::fabs(y-armAt)) : 0.f;
+        const float dist=len3(d);
+        const float progress=std::fmax(steelMove,armMove);
+        if(progress>travel+.035f)++advances;
+        travel=progress;
+        if(!start && travel>.65f)start=prev;
+        if(travel<.4f){start=0;advances=0;}
+        // Begin a fresh measurement if the blade first settled onto the
+        // sleeve from above, or rested there before the player started.
+        if((dist>3.f && travel<dist*.38f) || (start && in.t-start>1250))
+            return seed("settled");
+        const float need=(resting || in.restingArm)?9.f:6.f;
+        if(start && advances>=2 && in.t-start>=65 && travel>=need && travel>=.7f*dist && gap<=enter){
+            verdict=armMove>steelMove?"along forearm":"along steel";used=true;return true;
+        }
+        verdict="measuring";return false;
+    }
+};
 // Side-on cleaning uses the actual shaft crossing the proximal forearm. This
 // recognizer never moves the wrist or takes ownership of the tip-first rail.
 struct Rub {
     uint64_t last=0, movingSince=0, lastBent=0;
     uint32_t candidates=0, rejects=0;
-    bool contact=false, used=false;
+    bool contact=false, used=false, closeStart=false;
     float startS=0, startRelative[3]{}, startAxis[3]{}, lastRelative[3]{};
     float travelCm=0, gapCm=0;
     const char* reason="no sample";
@@ -135,7 +222,7 @@ struct Rub {
         last=in.t;
         // A momentary elbow-pole change cannot start or finish a rub. Keep
         // observing the contact through it, just as the tip-first path does.
-        if(in.armPose)lastBent=in.t;
+        if(in.rubPose())lastBent=in.t;
         else if(!contact || !lastBent || in.t-lastBent>uint64_t(cfg.gateMs))return leave("arm pose");
         float ax[3], relative[3];
         for(int i=0;i<3;++i) {
@@ -177,8 +264,11 @@ struct Rub {
         }
         if(gapCm>(contact?offCm:nearCm))return leave("off blade or forearm");
         if(used) return false;
+        const float closeCm=std::fmin(nearCm,10.f);
         if(!contact) {
+            if(!in.armPose && gapCm>closeCm)return leave("low arm outside elbow");
             contact=true; ++candidates; travelCm=0; movingSince=0; startS=s;
+            closeStart=gapCm<=closeCm;
             for(int i=0;i<3;++i){startAxis[i]=ax[i];startRelative[i]=lastRelative[i]=relative[i];}
             reason="touch";
             return false;
@@ -199,15 +289,25 @@ struct Rub {
         // Both the material point crossing the arm and the actual grip travel
         // must agree. Rotating in place and locomotion shared by both cannot count.
         travelCm=(s-startS)*signedStroke<=0 ? std::fmin(std::fabs(s-startS),std::fabs(signedStroke)) : 0.f;
-        if(travelCm>2.f && !movingSince) movingSince=in.t-dt;
+        // Start timing with the first coherent movement. Waiting for 2 cm
+        // here lost most of a short pull on slower simulation ticks.
+        if(travelCm>=.75f && !movingSince) movingSince=in.t-dt;
+        if(travelCm<.5f && movingSince) movingSince=0;
         if(movingSince && in.t-movingSince>1500) {
             contact=false; ++rejects; reason="no continuous stroke"; return false;
         }
-        // Short, deliberate rubs can end after only 7 cm. For those require
-        // a stable axis and a current touch, not merely the release envelope.
+        // The guard and the crossing must slide in opposite directions.
+        // Allow a little wrist roll on short pulls, with tighter proximity
+        // for a lowered forearm. Mere placement, a pivot or a swipe past the
+        // arm cannot complete this test.
         const float needed=std::fmin(11.f,std::fmax(8.f,len*.15f));
-        const bool compact=travelCm>=6.5f && gapCm<=nearCm && dot3(ax,startAxis)>.975f;
-        if(in.armPose && (travelCm>=needed || compact) && movingSince && in.t-movingSince>=65 &&
+        const bool close=closeStart && gapCm<=closeCm;
+        // A tilted blade moves its intersection along the arm as well as
+        // along the steel. Still require the full pull at the grip.
+        const bool compact=std::fabs(signedStroke)>=6.5f && travelCm>=5.5f &&
+                           gapCm<=nearCm && dot3(ax,startAxis)>.92f;
+        const bool posed=in.armPose || (in.lowRubPose && close);
+        if(posed && (travelCm>=needed || compact) && movingSince && in.t-movingSince>=65 &&
            std::fabs(signedStroke)>=len3(delta)*.75f) {
             used=true; reason="clean"; return true;
         }

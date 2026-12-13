@@ -5,8 +5,9 @@
 #include <cstring>
 
 namespace aer_jitter {
-inline int historyStride(bool mono, int sameFramePhase) {
-    return mono || sameFramePhase >= 0 ? 1 : 2;
+inline int historyStride(bool mono, int sameFramePhase, bool fixedAfw=false) {
+    // Fixed-eye AFW renders the same source every game tick.
+    return mono || sameFramePhase >= 0 || fixedAfw ? 1 : 2;
 }
 
 // Only the live 3D background of a theatre menu benefits from a smaller

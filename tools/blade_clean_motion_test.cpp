@@ -199,7 +199,75 @@ static void approachStroke(int hz){
         assert(count==(variant<3));
     }
 }
+static void testNaturalRub(int hz) {
+    const wipe::Cfg config{14,22,35,150};
+    for(int kind=0;kind<9;++kind){
+        wipe::Rub rub; int events=0;
+        for(int frame=0;frame<hz;++frame) {
+            const int t=frame*1000/hz;
+            const float progress=saturate((t-140)/145.f);
+            // Advance the grip 7.4 cm while the wrist inclines 18 degrees.
+            // The local elbow is the origin, and the shoulder and wrist
+            // reproduce the same pose on the raw and the displayed paths.
+            const float theta=(kind==2?0.f:.31416f)*progress;
+            const float slide=(kind==3?0.f:kind==4?5.f:7.4f)*progress;
+            float shoulder[]={-25.f,0.f,5.f}, elbow[]={0,0,0};
+            float wrist[]={0.f,kind==0?25.f:15.f,kind==0?0.f:-21.f};
+            if(kind==5){shoulder[0]=0;shoulder[1]=-15;shoulder[2]=21;}
+            if(kind==6)wrist[1]=2;
+            const float y=kind==7?-12.f:2.f;
+            float guard[]={-32.f+slide,y,-2.f};
+            float tip[]={guard[0]+72*std::cos(theta),y+72*std::sin(theta),-2.f};
+            wipe::Approach approach;approach.set(shoulder,elbow,wrist,guard,tip,1.f);
+            auto &in=approach.pose;in.t=t+1000;
+            if(kind==8 && t>170 && t<370)in.rightGrip=false;
+            if(kind==1)assert(in.lowRubPose&&!in.armPose);
+            if(rub.step(in,config,approach.foreCm))++events;
+            assert(!rub.step(in,config,approach.foreCm));
+        }
+        if(events!=(kind<3))std::fprintf(stderr,"short rub %d Hz case %d fired %d (%s, %.1f cm)\n",hz,kind,events,rub.reason,rub.travelCm);
+        assert(events==(kind<3));
+    }
+}
+static void testSurface(int hz,int phase){
+    for(int kind=0;kind<18;++kind){
+        wipe::Cfg config{14,22,35,150};wipe::SurfaceStroke surface;
+        int count=0;
+        for(int i=0;i<hz;++i) {
+            const int t=phase+i*1000/hz;
+            const float slide=(kind==7?4.f:kind==8?45.f:11.f)*saturate((t-165)/(kind==8?46.f:188.f));
+            const float common=(kind==9?100:6)*t*.001f;
+            const bool alongArm=(kind==1||kind==2);
+            float sh[]={common,0,26},el[]={common,0,0},w[]={common,0,-27.f};
+            if(kind==4){sh[0]-=25;sh[2]=0;w[1]=1;}
+            if(kind==5){sh[0]-=25;sh[2]=1;w[1]=26;w[2]=-4;}
+            if(kind==6){sh[0]-=25;sh[2]=1;w[1]=25;w[2]=1;}
+            const float x=(kind==2||kind==3)?-slide:slide;
+            float guard[]={common-35+(alongArm||kind==9||kind==10||kind==11?0.f:x),
+                           kind==10?slide:kind==12?11.f:kind==3?.3f:3.4f,
+                           kind==13?-26.f:kind==2?-16+slide:kind==1?-4-slide:-6.f};
+            if(kind==5||kind==6){guard[1]=6;guard[2]=2;}
+            float tip[]={guard[0]+72,guard[1],guard[2]};
+            if(kind==11){tip[0]=guard[0]+72*std::cos(slide*.036f);tip[1]+=72*std::sin(slide*.036f);}
+            if(kind==14){tip[0]=guard[0];tip[2]-=72;}
+            wipe::Approach a;
+            a.set(sh,el,w,guard,tip,1);a.pose.t=1000+t;
+            if(kind==15&&t>200&&t<330)a.pose.rightGrip=false;
+            if(kind==16&&t>200&&t<330)continue;
+            if(kind==17)a.pose.measuredArm=false;
+            if(kind<=4)assert(!a.pose.rubPose());
+            if(surface.step(a.pose,config,a.foreCm))++count;
+            assert(!surface.step(a.pose,config,a.foreCm));
+        }
+        if(count!=(kind<7))std::fprintf(stderr,"surface %d Hz phase %d case %d fired %d %s %.1fcm\n",hz,phase,kind,count,surface.verdict,surface.travel);
+        assert(count==(kind<7));
+    }
+}
 int main(){
+    for(int hz:{18,20,24,30,36,45,60,72,75,80,90,100,120,144,165})
+        for(int phase:{0,5,11,17})testSurface(hz,phase);
+    std::puts("PASS measured sleeve strokes across and along a low forearm, 15 rates and four phases, false positives rejected");
+    for(int hz:{18,20,24,30,36,45,60,72,75,80,90,100,120,144,165})testNaturalRub(hz);
     assert(wipe::selfTest() && bowg::selfTest());
     for(int hz:{30,36,45,60,72,75,80,90,100,120,144,165}) {
         approachStroke(hz);testForearmWindow(hz);testFlick(hz);testRub(hz);testArcWithDrift(hz);testShortWipe(hz);testWristSamples(hz);

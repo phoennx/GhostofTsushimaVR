@@ -79,7 +79,9 @@ bool frameY(inout float y){
 }
 float4 scenePS(Vary v):SV_Target {
     if(!frameY(v.uv.y))return float4(0,0,0,1);
-    if(view.w>.5)return sampleEye(0,eyes[0].bounds.xy+v.uv*eyes[0].bounds.zw);
+    // Flat scenes already include the game background. Swapchain alpha
+    // is unspecified and must not erase a map on a capture surface.
+    if(view.w>.5)return float4(sampleEye(0,eyes[0].bounds.xy+v.uv*eyes[0].bounds.zw).rgb,1);
     float3 ray=float3((2*v.uv.x-1)*view.x,(1-2*v.uv.y)*view.y,-1);
     Hit a=hit(ray,0);
     if(view.z<1.5)return sampleEye(0,a.valid?a.uv:a.background);
@@ -112,7 +114,23 @@ Texture2D<float4> desktopSource:register(t5);
 Vary blitVS(uint id:SV_VertexID){
     Vary v=sceneVS(id);v.uv.y=.5+(v.uv.y-.5)*clipCorners[0].x;return v;
 }
-float4 blitPS(Vary v):SV_Target{return desktopSource.SampleLevel(linearClamp,v.uv,0);}
+// This is the final desktop picture, after HUD blending.
+float4 blitPS(Vary v):SV_Target{return float4(desktopSource.SampleLevel(linearClamp,v.uv,0).rgb,1);}
+// Drawn with D3D12_COLOR_WRITE_ENABLE_ALPHA on the opaque XR theatre layer.
+float4 theatreAlphaPS():SV_Target{return float4(0,0,0,1);}
+
+// Used only for the recorder copy of a flat cinema image. Draw the same
+// game rectangle through quadVS. The host keeps the actual theatre intact.
+#ifdef GOTVR_OBS_THEATRE
+float4 theatreCopyPS(Vary v):SV_Target {
+    float4 color=desktopSource.SampleLevel(linearClamp,v.uv,0);
+    if(tint.z>0)color=eyeHDR(color,tint.z);
+    else if(tint.x>.5)
+        color.rgb=lerp(color.rgb/12.92,pow(max((color.rgb+.055)/1.055,0),2.4),step(.04045,color.rgb));
+    if(tint.y>.5)color.rgb=encodeSRGB(color.rgb);
+    return float4(color.rgb,1);
+}
+#endif
 
 Texture2D<float4> desktopOther:register(t6);
 float4 desktopWidePS(Vary v):SV_Target {

@@ -31,6 +31,7 @@ struct Capsule {
     float lengthBound=0;
     bool gripHardware=false; // hilt/guard only, never the cutting edge
     V halfWidth{}; // rounded flat strip, in world metres after publication
+    uint8_t swingForearm=0; // avatar arm mask for just the moving handle
 };
 // Return the separating vector from a finite torso axis to the flat cutting
 // panel, and the point on that axis. The minimum is at an end or an edge
@@ -122,6 +123,30 @@ struct Frame {
     unsigned sheathedGuardCount=0;
     bool copiedPresentation=false,rawPresentation=false;
     bool playerBlade=false; // only a positively identified held katana or training sword
+    bool swinging=false; // measured on the raw pose, reused on every corrected candidate
+};
+// These are uncorrected sword positions in Jin's frame, in metres. Neither
+// root travel/turn, a combat intent, nor a pinned display pose is a stroke.
+struct GripStroke {
+    uint64_t epoch=0,item=0,time=0;
+    V wrist{},tip{};bool support=false,active=false;
+    bool update(const Frame &frame,V grip,V end){
+        if(!frame.playerBlade||!frame.weapons||frame.holder>1||!frame.epoch||!frame.time||
+           !frame.hand[frame.holder].item||!finite(grip)||!finite(end)){*this={};return false;}
+        const auto key=frame.hand[frame.holder].item;
+        const bool same=epoch==frame.epoch&&key==item&&support==frame.support;
+        if(same&&time==frame.time)return active; // copied presentation
+        bool next=false;
+        if(same&&frame.time>time&&frame.time-time<=60000000ull){
+            const float dt=std::max(.004f,float(frame.time-time)*1.e-9f);
+            const float travel=length(sub(end,tip)),move=length(sub(grip,wrist));
+            // Angular strokes can have a near-stationary wrist. Hysteresis
+            // applies to speed only. A stopped hand has no grace timer.
+            next=move<=.025f+dt*14.f && travel<=.045f+dt*37.f &&
+                (travel>dt*(active?1.65f:2.8f)||move>dt*(active?1.1f:1.85f));
+        }
+        *this={frame.epoch,key,frame.time,grip,end,frame.support,next};return next;
+    }
 };
 struct Output {
     bool valid[2]{};
@@ -198,7 +223,9 @@ struct Group {
     }
     bool capsule(const Capsule &c){
         const unsigned first=count;const bool ok=capsulePoints(c);
-        for(unsigned i=first;i<count;++i)points[i].gripHardware=c.gripHardware;
+        for(unsigned i=first;i<count;++i){
+            points[i].gripHardware=c.gripHardware;points[i].swingForearm=c.swingForearm;
+        }
         return ok;
     }
     bool capsulePoints(const Capsule &c){
@@ -1203,7 +1230,7 @@ class Resolver {
             if(!same(a.shape.pads[i].offset,b.shape.pads[i].offset)||a.shape.pads[i].radius!=b.shape.pads[i].radius||a.shape.pads[i].parent!=b.shape.pads[i].parent)return false;
         for(unsigned i=0;i<a.weapons;++i)if(!same(a.weapon[i].a,b.weapon[i].a)||
             !same(a.weapon[i].b,b.weapon[i].b)||a.weapon[i].radius!=b.weapon[i].radius||
-            a.weapon[i].lengthBound!=b.weapon[i].lengthBound||a.weapon[i].gripHardware!=b.weapon[i].gripHardware||
+            a.weapon[i].lengthBound!=b.weapon[i].lengthBound||a.weapon[i].gripHardware!=b.weapon[i].gripHardware||a.weapon[i].swingForearm!=b.weapon[i].swingForearm||
             !same(a.weapon[i].halfWidth,b.weapon[i].halfWidth))return false;
         return true;
     }

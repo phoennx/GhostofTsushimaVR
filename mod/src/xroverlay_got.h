@@ -47,6 +47,14 @@ static void gpIcon(Gdiplus::Graphics &g, const char *name, float x, float y, boo
     if (strstr(n, "heal")) { g.DrawEllipse(&pen, 13, 20, 22, 22); g.DrawEllipse(&pen, 19, 9, 10, 10); g.DrawLine(&pen, 20, 9, 28, 9); }
     else if (strstr(n, "photo")) { g.DrawRectangle(&pen, 6, 14, 36, 24); g.DrawEllipse(&pen, 17, 19, 14, 14); Gdiplus::PointF t[4] = {{17, 14}, {20, 9}, {28, 9}, {31, 14}}; g.DrawLines(&pen, t, 4); }
     else if (strstr(n, "horse")) { g.DrawArc(&pen, 8, 10, 32, 32, 120, 300); for (int i = 0; i < 4; i++) { const float a = (150.0f + i * 80.0f) * 0.0174533f; g.FillEllipse(&dot, 24 + cosf(a) * 16 - 1.5f, 26 + sinf(a) * 16 - 1.5f, 3.0f, 3.0f); } }
+    else if (strstr(n, "menu")) {
+        for (int row=0; row<3; ++row) {
+            const int line=12+row*12;
+            Gdiplus::Point mark[4]={{9,line-3},{12,line},{9,line+3},{6,line}};
+            g.FillPolygon(&dot,mark,4);
+            g.DrawLine(&pen,17,line,41,line);
+        }
+    }
     else if (strstr(n, "flute")) { g.DrawLine(&pen, 8, 38, 38, 8); g.DrawLine(&pen, 12, 42, 42, 12); for (int i = 0; i < 3; i++) g.FillEllipse(&dot, 20.5f + i * 5, 25.5f - i * 5, 3.0f, 3.0f); }
     else if (strstr(n, "recenter")) { g.DrawEllipse(&pen, 14, 14, 20, 20); g.DrawLine(&pen, 24, 4, 24, 14); g.DrawLine(&pen, 24, 34, 24, 44); g.DrawLine(&pen, 4, 24, 14, 24); g.DrawLine(&pen, 34, 24, 44, 24); }
     else { Gdiplus::PointF d[4] = {{24, 8}, {36, 24}, {24, 40}, {12, 24}}; g.DrawPolygon(&pen, d, 4); }

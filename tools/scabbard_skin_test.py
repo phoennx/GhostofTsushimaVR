@@ -278,7 +278,8 @@ hlock = s[s.index("namespace hlock {",s.index("static bool solveArms(")):]
 local = "\n".join(function(hlock,x) for x in ["static bool finite(", "static inline void quatToR(",
     "static bool orthoCols(", "static bool parentOf(", "static bool localFits("])
 refresh = "\n".join(function(entity,x) for x in ["static bool katanaStill(", "static bool katanaUpdate(",
-    "static bool refreshCaseIfStale(", "static void refreshCarriedForView("])
+    "static bool refreshCaseIfStale(", "static void refreshCarriedForView(",
+    "static bool jointWorldOk(", "static bool refreshRecoilForView("])
 cpp = cpp.replace("@ENTITY_CASES@",cases.replace("@LOCAL@",local).replace("@REFRESH@",refresh))
 if a.reference_source:
     old=a.reference_source.read_text(encoding="utf-8")

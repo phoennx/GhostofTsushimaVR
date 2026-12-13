@@ -24,20 +24,30 @@ int main(int argc,char **argv){
  for(int i=0;i<2;i++){ID3DBlob *code=nullptr,*errors=nullptr;auto hr=D3DCompile(kSrc,sizeof kSrc-1,"parity",nullptr,nullptr,i?"ps3":"vs",i?"ps_5_0":"vs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);if(FAILED(hr)&&errors)printf("%s",(char*)errors->GetBufferPointer());check(hr);
  if(i)check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ps));else check(device->CreateVertexShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&vs));code->Release();if(errors)errors->Release();}
  int failures=0;
- for(int mode=0;mode<4;mode++)for(int axis:{0,1})for(int shift:{-2,0,2})for(int phase=0;phase<4;phase++){
+ // 4–6 move opaque silhouettes across a static surface. Verify both edges
+ // and the unmarked leading-edge fallback when either mask is unavailable.
+ for(int mode=0;mode<7;mode++)for(int axis:{0,1})for(int shift:{-2,0,2})for(int phase=0;phase<4;phase++){
   const int W=argc>1?atoi(argv[1]):64,H=argc>2?atoi(argv[2]):W/2;float constants[128]{};
   for(int c=0;c<3;c++){float *p=constants+20*c;p[3]=.1f;p[4]=p[9]=p[14]=1;p[16]=-1;p[17]=1;p[18]=1;p[19]=-1;}
-  constants[axis]=constants[20+axis]=shift*(axis?-4.0f/H:4.0f/W);for(int i=60;i<68;i++)constants[i]=(i%2)?H:W;
+  // At 8m the original translation puts a point-sampled movement bit
+  // exactly on a texel boundary, whose side varies with CPU/GPU rounding.
+  // Exercise a fractional 5/8-pixel reprojection for the movement cases.
+  const float translation=mode>=4?5.0f:4.0f;
+  constants[axis]=constants[20+axis]=shift*(axis?-translation/H:translation/W);for(int i=60;i<68;i++)constants[i]=(i%2)?H:W;
   constants[75]=mode==3?0.f:1.f;constants[83]=mode==2?0.f:2.f;constants[84]=.35f;
+  const bool moving=mode>=4;
+  constants[78]=(moving && mode!=5)?1.f:0.f;
+  constants[95]=(moving && mode!=6)?1.f:0.f;
   std::vector<u32> depth(W*H,asU(mode==1?0.f:.0125f)&~63u),heldDepth=depth;
   std::vector<float> rgb(W*H*3,.2f),rgba(W*H*4,.2f),heldRgb=rgb,heldRgba=rgba;
   for(int y=0;y<H;y++)for(int x=0;x<W;x++){
     int i=y*W+x,p=axis?y:x;
-    if(p>=16+phase&&p<20+phase){depth[i]|=15;rgb[3*i]=rgba[4*i]=1;}
-    if(p>=24+phase&&p<28+phase){heldDepth[i]|=15;heldRgb[3*i+2]=heldRgba[4*i+2]=1;}
+    if(p>=16+phase&&p<20+phase){depth[i]|=moving?16u:15u;rgb[3*i]=rgba[4*i]=1;}
+    if(p>=24+phase&&p<28+phase){heldDepth[i]|=moving?16u:15u;heldRgb[3*i+2]=heldRgba[4*i+2]=1;}
   }
   Src src{},held{};src.d={W,H,depth.data()};src.c={W,H,rgb.data()};held.d={W,H,heldDepth.data()};held.c={W,H,heldRgb.data()};
   afwseed::SCfg cfg;cfg.disabled=getenv("AFW_DISABLED")?(uint32_t)strtoul(getenv("AFW_DISABLED"),nullptr,0):0;cfg.grid=3;
+  cfg.heldMoveBit=constants[95]>.5f;
   afwseed::SrcCam cam{&src,0,W,H,.1f,true,.6f};afwseed::SStats stats;std::vector<afwseed::Seed> seeds;
   afwseed::seedMap(K{constants},cam,W/2,H/2,cfg,seeds,stats,0);
   std::vector<float> packed(seeds.size()*4);for(size_t i=0;i<seeds.size();i++){auto &s=seeds[i];packed[4*i]=s.u;packed[4*i+1]=s.v;packed[4*i+2]=std::isfinite(s.z)?s.z:1e30f;packed[4*i+3]=s.ok?float(1|(s.sheet?2:0)|(s.fg?4:0))+s.key*.999f:0;}
@@ -63,6 +73,11 @@ int main(int argc,char **argv){
   int mismatches=0,recovered=0,ghost=0;float maxError=0;
   for(int y=2;y<H-2;y++)for(int x=2;x<W-2;x++){const float *actual=(const float*)((const char*)map.pData+y*map.RowPitch)+4*x;float error=0;for(int c=0;c<3;c++)error=fmaxf(error,fabsf(actual[c]-expected.c[(y*W+x)*3+c]));maxError=fmaxf(maxError,error);mismatches+=error>1.0f/255;bool truth=(axis?y:x)==16+phase+shift;recovered+=truth&&actual[0]>.55f;ghost+=!truth&&actual[0]>.55f;}
   const int expectedCount=axis?W-4:H-4;
+  // Uniform depth, zero camera shift. Check truth independently of the CPU mirror.
+  if(moving && shift==0) {
+    const bool expectFresh=mode==4 && cfg.enabled(afw_live::MovingWorld);
+    failures+=((recovered==expectedCount)!=expectFresh || (!expectFresh && recovered!=0));
+  }
   ctx->Unmap(read,0);printf("GPU trans mode %d axis %d shift %d phase %d: CPU differences %d max %.6f\n",mode,axis,shift,phase,mismatches,maxError);failures+=mismatches!=0;
   if(argc>1) {
     for(int pass=0;pass<2;pass++) {

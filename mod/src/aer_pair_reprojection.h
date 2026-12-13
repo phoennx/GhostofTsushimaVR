@@ -48,8 +48,20 @@ template<class Pose> Motion measure(const Pose& source, const Pose& destination,
 }
 
 inline bool fullImage(const int32_t rect[4], unsigned width, unsigned height) {
-    return rect[2] <= 0 || rect[3] <= 0 ||
+    return (!rect[0] && !rect[1] && !rect[2] && !rect[3]) ||
            (!rect[0] && !rect[1] && unsigned(rect[2]) == width && unsigned(rect[3]) == height);
+}
+
+// Applies to synchronized pairs and independent AFW fallback alike. A cropped
+// native image can be submitted directly with its OpenXR imageRect. Both late
+// passes share one depth scratch allocation in the same command list. Resizing
+// it between eyes would release resources referenced by the first recorded draw.
+template<class Eye>
+inline bool compatible(const int32_t rect[4], unsigned width, unsigned height,
+                       const Eye (&eye)[2], const Motion (&motion)[2]) {
+    return fullImage(rect,width,height) &&
+        (!motion[0].available || !motion[1].available ||
+         (eye[0].dW==eye[1].dW && eye[0].dH==eye[1].dH));
 }
 
 inline void select(Motion (&eye)[2], bool synchronized, bool matchingFullPair, double mm, double degrees) {

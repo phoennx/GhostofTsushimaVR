@@ -119,7 +119,7 @@ static void captureEyes(ID3D12GraphicsCommandList* c,const Shown pick[2],const b
     if(!space)return;
     for(int e=0;e<2;++e){
         const auto &s=pick[e];
-        if(!acquired[e] || (flat&&e!=newestEye(live.preferred!=0,pick[0].valid,pick[1].valid,pick[0].fence,pick[1].fence)) || (afwA>=0&&!flat&&e!=afwA) || !s.valid || s.source.eye!=uint32_t(e) ||
+        if(!acquired[e] || (flat&&e!=newestEye(live.eye(),pick[0].valid,pick[1].valid,pick[0].fence,pick[1].fence)) || (afwA>=0&&!flat&&e!=afwA) || !s.valid || s.source.eye!=uint32_t(e) ||
            s.epoch!=live.epoch || (!flat&&s.localOrigin!=origin))continue;
         auto &dst=captures[e];EyeImage eyes[2]={sourceEye(s),{}};
         if(!eyes[0].color.tex || (!flat&&!sane(eyes[0].camera)))continue;
@@ -146,8 +146,8 @@ static void captureEyes(ID3D12GraphicsCommandList* c,const Shown pick[2],const b
         capturedRequest=demand;
     }
 }
-static bool readyExchange(){
-    if(!dev||!connection.open(g_pid,false)||!readRequest(connection.view,req)||GetTickCount64()<retryAfter)return false;
+static bool readyExchange(LONG& sequence){
+    if(!dev||!connection.open(g_pid,false)||!readRequest(connection.view,req,&sequence)||GetTickCount64()<retryAfter)return false;
     if(writtenFence)return true;
     ComPtr<ID3D12Fence> fence;wchar_t path[96];name(path,g_pid,GetCurrentProcessId(),0,-1);
     if(FAILED(dev->CreateFence(0,D3D12_FENCE_FLAG_SHARED,IID_PPV_ARGS(&fence)))||
@@ -274,8 +274,8 @@ static void paintUi(ID3D12GraphicsCommandList* c,unsigned slot,const View& camer
     });
 }
 static void publish(const Shown pick[2],int afwA,const bool transparent[2],bool flat,bool active,uint32_t origin,const Ui& u){
-    if(!active||!readyExchange()||!gameFence)return;
-    const LONG consumer=connection.view->requestSeq;if(consumer==lastConsumer)return;
+    LONG consumer=0;
+    if(!active||!readyExchange(consumer)||!gameFence||consumer==lastConsumer)return;
     const uint64_t completed=writtenFence->GetCompletedValue(),readDone=gameFence->GetCompletedValue();
     // At most one optional desktop command list can be in flight. A late consumer, slow GPU, or disabled
     // window never leads to a queue wait or multiple frames of optional work ahead of the headset.
@@ -289,7 +289,7 @@ static void publish(const Shown pick[2],int afwA,const bool transparent[2],bool 
         if(!pipeline.prepare(dev,(DXGI_FORMAT)req.format)){retryAfter=GetTickCount64()+2000;return;}
     }
     const DWORD host=GetCurrentProcessId();const bool fixed=S->afwOn && (g_afwFixedEye || (S->afwDebug&16));
-    const int pref=fixed?0:req.preferred!=0;
+    const int pref=fixed?0:req.eye();
     int anchor=afwA>=0?afwA:spectator::newestEye(pref,pick[0].valid,pick[1].valid,pick[0].fence,pick[1].fence);
     if(!pick[anchor].valid||req.epoch!=pick[anchor].epoch||(!flat&&req.origin!=origin))return;
     const auto& fresh=pick[anchor];EyeImage im[2]={native(pick[0]),native(pick[1])};
@@ -306,7 +306,7 @@ static void publish(const Shown pick[2],int afwA,const bool transparent[2],bool 
             pair=im[afwA].color.tex&&im[afwA].depth.tex;
         }
     }
-    pair=pair&&sane(im[0].camera)&&sane(im[1].camera);
+    pair=pair&&!req.single()&&sane(im[0].camera)&&sane(im[1].camera);
     if(pair&&(!im[0].depth.tex||!im[1].depth.tex)){
         // Apply the same rotation-only projection on both sides of the seam.
         for(auto& eye:im){eye.depth={};eye.camera.dw=eye.camera.dh=0;eye.camera.nearM=0;}
@@ -318,10 +318,15 @@ static void publish(const Shown pick[2],int afwA,const bool transparent[2],bool 
             // Leave an already-completed midpoint on screen through one missed
             // pair. Never alternate a right-only image with a recent left fallback.
             const bool readyPreferred=pick[pref].valid&&pick[pref].epoch==fresh.epoch&&pick[pref].localOrigin==fresh.localOrigin&&pick[pref].guideCutSerial==fresh.guideCutSerial&&unsigned(fresh.imgFrame-pick[pref].imgFrame)<=3&&native(pick[pref]).color.tex;
-            anchor=singleEye(anchor,pref,readyPreferred,lastStereo.recent(fresh.epoch,origin,fresh.imgFrame,fresh.guideCutSerial,now,2,50),lastPreferred[pref].recent(fresh.epoch,origin,fresh.imgFrame,fresh.guideCutSerial,now,12,160));
+            anchor=req.single()?(readyPreferred?pref:-1):singleEye(anchor,pref,readyPreferred,lastStereo.recent(fresh.epoch,origin,fresh.imgFrame,fresh.guideCutSerial,now,2,50),lastPreferred[pref].recent(fresh.epoch,origin,fresh.imgFrame,fresh.guideCutSerial,now,12,160));
             if(anchor<0||anchor!=pref)return;
         }
         im[0]=native(pick[anchor]);im[1]={};
+        // The camera is already at the requested eye. No depth reconstruction
+        // or opposite-eye coverage is needed, even for a narrow foreground edge.
+        if(req.single()&&!flat){
+            im[0].depth={};im[0].camera.dw=im[0].camera.dh=0;im[0].camera.nearM=0;
+        }
     }
     const auto& ref=pick[anchor];if(!im[0].color.tex||(!flat&&!sane(im[0].camera)))return;
     const uint64_t uiFence=u.haveUi&&u.image?u.image->fence:0;
@@ -344,7 +349,7 @@ static void publish(const Shown pick[2],int afwA,const bool transparent[2],bool 
     if(flat){cb.view[3]=1;cb.eye[0].bounds[2]=cb.eye[0].bounds[3]=1;
         if(ref.imgFlags&GV_SLOT_CROP169){const auto d=im[0].color.tex->GetDesc();float h=(float(d.Width)/d.Height)/(16.f/9.f);
             h=std::min(1.f,h);cb.eye[0].bounds[1]=.5f*(1-h);cb.eye[0].bounds[3]=h;}}
-    else{const bool knownCenter=!pair&&anchor==pref&&sane(otherCamera)&&pick[1-pref].epoch==ref.epoch&&pick[1-pref].localOrigin==ref.localOrigin&&pick[1-pref].imgFrame==ref.imgFrame;
+    else{const bool knownCenter=!req.single()&&!pair&&anchor==pref&&sane(otherCamera)&&pick[1-pref].epoch==ref.epoch&&pick[1-pref].localOrigin==ref.localOrigin&&pick[1-pref].imgFrame==ref.imgFrame;
         center=camera(im[0].camera,pair?&im[1].camera:knownCenter?&otherCamera:nullptr);cb.view[0]=center.tx;cb.view[1]=center.ty;cb.view[2]=pair?(pref?3.f:2.f):1.f;
         cb.eye[0]=pack(center,im[0].camera);if(pair)cb.eye[1]=pack(center,im[1].camera);}
     framePicture(cb,req.bars,flat?nullptr:&center,flat?nullptr:&im[pair?pref:0].camera);

@@ -14,6 +14,11 @@ int main(int argc,char **argv){
     Scene box{{{0,1,-1},{1,2,-1},{2,3,-1},{3,4,-1},{4,5,-1},{5,-1,-1}},
         {{{1,0,0},1},{{-1,0,0},1},{{0,1,0},1},{{0,-1,0},1},{{0,0,1},1},{{0,0,-1},1}}};
     contact_bsp::Result r;
+    for(float x:{-1.001f,-1.f,-.999f,0.f,.999f,1.f,1.001f}) {
+        const V at{x,0,0};
+        check(candidate(read,&box,0,at,at,0,r)==ResultCode::Ok&&r.startsInside==(std::fabs(x)<=1.f)&&
+              r.touching==r.startsInside,"point classification keeps exact face ownership");
+    }
     check(candidate(read,&box,0,{-2,0,0},{2,0,0},0,r)==ResultCode::Ok&&r.touching&&near(r.touch.fraction,.25f)&&near(r.touch.normal.x,-1),"native-style box segment");
     check(candidate(read,&box,0,{-2,0,0},{2,0,0},.1f,r)==ResultCode::Ok&&r.touching&&near(r.touch.fraction,.225f),"radius expands negative halfspace");
     check(candidate(read,&box,0,{2,0,0},{-2,0,0},.1f,r)==ResultCode::Ok&&r.touching&&near(r.touch.fraction,.225f)&&near(r.touch.normal.x,1),"opposite side");

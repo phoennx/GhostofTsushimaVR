@@ -20,6 +20,7 @@ static AfwView afwView;
 static AfwView nativeView[2];   // 0.22.234 native stereo: each eye's own projection (companion afw2), kept per eye - both eyes are evaluated in one tick
 static std::atomic<uint64_t> nNativeBegun{0}, nNativeRefused{0}, nNativeNoView{0};
 static SRWLOCK afwViewLock=SRWLOCK_INIT;
+static std::atomic<uint64_t> afwPerViewAt{0};
 static void noteAfwView(uint32_t frame,uint32_t epoch,int eye,int phase,const float (&fovs)[2][4],const float *projection,bool native=false) {
     AfwView view; view.data.frame=frame; view.data.epoch=epoch; view.data.eye=eye; view.phase=phase; view.noted=GetTickCount64();
     view.valid=eye>=0 && eye<2 && epoch!=0;
@@ -31,7 +32,9 @@ static void noteAfwView(uint32_t frame,uint32_t epoch,int eye,int phase,const fl
         for(int i=0;i<16;i++)if(!std::isfinite(m[i]))view.valid=false;
     }
     if(native)view.data.flags=CHEEKY_HOST_AFW_NATIVE_STEREO;
-    AcquireSRWLockExclusive(&afwViewLock); if(!native)afwView=view; else if(eye>=0 && eye<2)nativeView[eye]=view; ReleaseSRWLockExclusive(&afwViewLock);
+    // Native and AER select the history slot by phase, even when the two
+    // physical eyes are swapped. The companion indexes projection[] by eye.
+    AcquireSRWLockExclusive(&afwViewLock); if(!native)afwView=view; else if(phase>=0 && phase<2)nativeView[phase]=view; ReleaseSRWLockExclusive(&afwViewLock);
 }
 struct AfwEvaluationScope {
     uint64_t token=0;
@@ -42,13 +45,18 @@ struct AfwEvaluationScope {
         if((!enabled && !native) || !ready.load(std::memory_order_acquire) || !beginHostAfw || !endHostAfw)return;
         AfwView view; AcquireSRWLockShared(&afwViewLock); view=native && !enabled ? nativeView[nativeEye] : afwView; ReleaseSRWLockShared(&afwViewLock);
         const uint64_t now=GetTickCount64();
-        if(native && !enabled) { if(!view.valid || view.data.eye!=(uint32_t)nativeEye || now<view.noted || now-view.noted>250) { nNativeNoView.fetch_add(1,std::memory_order_relaxed); return; } }
+        if(native && !enabled) { if(!view.valid || view.phase!=nativeEye || view.data.eye>=2 || now<view.noted || now-view.noted>250) { nNativeNoView.fetch_add(1,std::memory_order_relaxed); return; } }
         else
         if(!view.valid || view.phase!=phase || view.data.frame!=frame || view.data.epoch!=epoch || now<view.noted || now-view.noted>250)return;
         view.data.command=cmd; view.data.handle=handle; view.data.parameters=params; view.data.width=width; view.data.height=height;
         bool packed=false;
-        token=cheeky_motion::begin(beginHostAfw,view.data,packCenter && native && !enabled,packed);
-        if(packCenter && token){
+        // Only the exact matched AFW packet may request native-source
+        // packing. Never substitute the 250 ms native-eye cache for AFW.
+        const auto at=afwPerViewAt.load(std::memory_order_relaxed);
+        const bool plainAfw=enabled && !native && at && now>=at && now-at<=15000;
+        const bool request=packCenter && (plainAfw || (native && !enabled));
+        token=cheeky_motion::begin(beginHostAfw,view.data,request,packed,plainAfw);
+        if(request && token){
             static std::atomic<bool> noted{false};
             if(!noted.exchange(true))logf("ADDONS: Cheeky center-motion request: %s",packed?"accepted; see private SR creates for actual packing":"legacy companion, projection only");
         }
@@ -115,7 +123,9 @@ static void tick() {
             sent ? "accepted" : "not ready");
     } else {
         char state[32768] = {};
-        if (snapshot(state, sizeof state)) {
+        const bool ok=snapshot(state, sizeof state);
+        afwPerViewAt.store(ok && cheeky_motion::perViewAfw(state) ? now : 0,std::memory_order_relaxed);
+        if (ok) {
             // Record the actual snapshot for diagnosis; acceptance alone is not evidence of DLSS interception.
             wchar_t path[MAX_PATH]; swprintf(path, MAX_PATH, L"%ls\\cheeky-status.json", g_dir);
             if (FILE *f = _wfopen(path, L"wb")) { fwrite(state, 1, strlen(state), f); fclose(f); }

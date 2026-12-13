@@ -96,8 +96,15 @@ struct GestureReport {
     }
 };
 static GestureReport flickReport;
+static float roomHipCm=1e9f;
+static bool roomHold=false;
 static void sampleMotion(const render_tracking::Sample& frame){
     const auto now=GetTickCount64();
+    // Use the untouched head and left grip from this simulated eye, before
+    // arm smoothing, controller calibration or game-space composition.
+    roomHipCm=frame.valid && frame.inputsValid && frame.active && frame.inputTime>0 &&
+        frame.inputTime==frame.time && g_sheathOwnHip
+        ? sheath_own_hip::MovingHip{g_sheathHipBackCm,cfg.grabCm}.distanceCm(frame.head,frame.hand[0]) : 1e9f;
     const auto& raw=frame.hand[0].grip;
     const V physical{raw.p[0],raw.p[1],raw.p[2]},head{frame.head.p[0],frame.head.p[1],frame.head.p[2]};
     const V up=scabbard_slide::gripUp(raw.q);
@@ -139,6 +146,7 @@ static void sampleMotion(const render_tracking::Sample& frame){
 }
 
 static void reset() {
+    vrin::movingSheath.clear();roomHold=false;
     slideHap.clear();passiveSample=passiveFlick=false;
     caseWeight.clear();
     pullBound=grabbedDuringGap=false;
@@ -153,6 +161,7 @@ static void reset() {
     returnSocket=false;vrin::sheathTriggerReserved=false;
 }
 static void pause() {
+    vrin::movingSheath.clear();
     caseWeight.clear();
     pullBound=grabbedDuringGap=false;
     pickup={};pickupRest={};motion={};flickUntil=0;slide.pauseRail();slide.pauseCatch();suspended=true;vrin::sheathTriggerReserved=false;
@@ -234,9 +243,23 @@ static void stepVisibleHilt(sword::In& in,sword::Out& effects){
     if(!sys.onHilt){sys.state=sword::S_DRAWING;sys.s=pending;}
 }
 static void stepSword(sword::In& in,sword::Out& effects){
+    // The turned rail still works at rest. During movement also admit a
+    // physical reach independent of the running pose, including when only
+    // the extra hip bones are unavailable. Keep that hold through a stop.
+    const bool worn=!held && !slide.loose && allowed() && !in.noSword && !in.leftBusy;
+    const bool moving=worn && g_sheathOwnHip && fp::speedMs.load()>.3f;
+    const bool room=moving || (worn && g_sheathOwnHip && roomHold && sys.onSheath);
+    in.ownHipGrab=worn && (in.alt || room);
+    in.roomHipCm=room ? roomHipCm : 1e9f;
+    if(moving && in.valid[0] && in.valid[1] && !sys.requireGripRelease && !sys.trackingPaused)
+        vrin::movingSheath.offer({g_sheathHipBackCm,cfg.grabCm},GetTickCount64());
+    else vrin::movingSheath.clear();
     if(!held || slide.loose){
         pullBound=grabbedDuringGap=false;
-        stepVisibleHilt(in,effects);return;
+        stepVisibleHilt(in,effects);
+        roomHold=room && sys.onSheath && in.roomHipCm<cfg.grabCm*cfg.leaveMul;
+        if(sys.onSheath)vrin::thrLeftFree=0; // do not publish a free hand for this grip
+        return;
     }
     // Acquire and reinsert at the visible socket. Once both grips are locked,
     // measure pull from the two *tracked* grips. Comparing the raw right hand

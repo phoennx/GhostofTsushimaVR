@@ -25,10 +25,12 @@ struct State {
     float ladderSecPer180 = 0.25f, ladderSettle = 0.05f;   /* 23 Nov ladder_turn_ms_per_180 (250) */
     Kind kind = None; bool pending = false, turning = false; float settle = 0, lastYaw = 0, remaining = 0, elapsed = 0, lastK = 0, duration = 0.65f, turned = 0; uint64_t since = 0; uint32_t entries = 0, turns = 0;
     // one game tick. Returns the degrees to add to the view's turn this tick (0 = nothing).
-    float step(uint64_t now, Kind k, float jinYawDeg, bool headOk, float headYawDeg, float dt, float faceDeg) {
+    float step(uint64_t now, Kind k, float jinYawDeg, bool headOk, float headYawDeg, float dt, float faceDeg, bool scouting=false) {
         if (!(dt > 0.0f) || !std::isfinite(dt)) dt = 0.0f; if (dt > 0.05f) dt = 0.05f;
         if (k != kind) { kind = k; turning = false; pending = k != None; settle = 0; lastYaw = jinYawDeg; since = now; turned = 0; if (k != None) entries++; }
-        if (kind == None) { pending = false; turning = false; return 0.0f; }
+        // Mode 7 can reveal its investigation marker after the first frame.
+        // Cancel even an in-progress crawl turn while retaining the native pose.
+        if (kind == None || (kind == Crawl && scouting)) { pending = false; turning = false; return 0.0f; }
         if (pending) {
             const float rate = dt > 0.0f ? std::fabs(wrap180(jinYawDeg - lastYaw)) / dt : 0.0f; lastYaw = jinYawDeg;
             settle = rate < 40.0f ? settle + dt : 0.0f;
@@ -62,5 +64,16 @@ inline bool selfTest() {
         State c; t = 0; sum = 0; for (int i = 0; i < 30; i++) { t += 11; sum += c.step(t, Climb, 90.0f, true, 0.0f, 0.011f, 20.0f); } const float part = sum; for (int i = 0; i < 100; i++) { t += 11; sum += c.step(t, None, 90.0f, true, 0.0f, 0.011f, 20.0f); }
         ok &= part > 0.5f && part < 89.0f && sum == part;
         State d; t = 0; sum = 0; for (int i = 0; i < 100; i++) { t += 11; sum += d.step(t, Climb, 90.0f, false, 0.0f, 0.011f, 20.0f); } ok &= sum == 0.0f; }
+    {
+        State s;
+        for(int i=0;i<20;++i)s.step(1000+11*i,Crawl,80.f,true,5.f,.011f,20.f);
+        ok &= s.turning && s.turned>0;
+        const float first=s.turned;
+        for(int i=20;i<200;++i)ok &= s.step(1000+11*i,Crawl,80.f,true,5.f,.011f,20.f,true)==0;
+        ok &= s.kind==Crawl && !s.pending && !s.turning && first==s.turned;
+        s.step(3200,None,0,true,0,.011f,20.f);
+        for(int i=0;i<200;++i)s.step(3211+11*i,Crawl,80.f,true,5.f,.011f,20.f);
+        ok &= std::fabs(s.turned-75.f)<.001f;
+    }
     return ok; }
 }

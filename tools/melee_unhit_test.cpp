@@ -14,7 +14,58 @@ static int at(melee::Core &core,uint64_t &now,float x,bool swing,uint64_t swingA
 }
 // a slash from x0 forward in `step` cm a sample (7.2 = about 2.7 m/s at 27 ms a sample; 18 = 6.7 m/s)
 static int slashFrom(melee::Core &core,uint64_t &now,float x0,int steps,uint64_t swingAt,const melee::Cfg &c,float step=7.2f){int hits=0;for(int i=0;i<steps;++i)hits+=at(core,now,x0+step*i,true,swingAt,c);return hits;}
+// Same actor, same shapes, same elapsed times. A change in the origin of
+// the swing clock must affect neither the cooldown nor recognition of a
+// genuinely new swing after the blade has cleared the actor.
+static void contactClocks(){
+    melee::Cfg cfg;
+    cfg.oneTarget=0;
+    for(int skew : {-800,0,800}) for(int shape : {0,1}) {
+        auto replay=[&](int gap, int recognition, int stroke, bool marked=false) {
+            melee::Core core;
+            melee::Target target[2]{};
+            for(int j=0;j<2;++j) {
+                auto &t=target[j];
+                t.id=7+j;
+                t.owner=7;
+                t.a=v3(100,200.f*j,0);
+                t.b=v3(100,200.f*j,170);
+                t.reevalPass=true;
+            }
+            auto sample=[&](int dt,float x,float y,int swing,int pass) {
+                const uint64_t qpc=10000+dt;
+                for(auto &t:target){
+                    t.swingClockNow=qpc+skew;
+                    t.swingAt=10000+skew+swing;
+                    t.stroke=pass;
+                }
+                melee::Hit h[2];
+                return core.step(qpc,v3(x,y-60,120),v3(x,y+40,120),target,2,cfg,h,2);
+            };
+            check(!sample(-20,20,0,-40,11),"initially clear");
+            if(marked) core.markStruck(7,10000,10000+skew);
+            else check(sample(0,100,0,-40,11)==1,"first contact once");
+            for(int t=20;t<gap-8;t+=20)
+                check(!sample(t,20,200.f*shape,-40,11),"clear between contacts");
+            return sample(gap,100,200.f*shape,recognition,stroke);
+        };
+        check(!replay(219,150,12),"even a fresh swing waits the full cooldown");
+        check(replay(220,150,12)==1,"a fresh swing at cooldown expiry");
+        check(replay(300,180,12)==1,"a fresh swing at 300 ms");
+        check(!replay(300,0,12),"recognition on prior contact tick is not fresh");
+        check(!replay(300,-40,12),"old recognition cannot pass on a changed stroke ID");
+        check(!replay(300,180,11),"one continuous stroke cannot repeat");
+        check(!replay(460,300,11),"same physical stroke stays spent after the window");
+        check(!replay(449,-40,0),"no recognized swing before same-target expiry");
+        check(replay(450,-40,0)==1,"legacy same-target expiry unchanged");
+        if(!shape){
+            check(!replay(300,-40,12,true),"marked contact rejects prior recognition");
+            check(replay(300,180,12,true)==1,"marked contact uses the swing clock");
+        }
+    }
+}
 int main(){
+    contactClocks();
     const melee::Cfg c;
     {   // as before: the first slash is reported once; a second swing that begins inside the enemy does nothing
         melee::Core core;uint64_t now=1000;check(slashFrom(core,now,20,9,1,c)==1,"the first slash is reported once");

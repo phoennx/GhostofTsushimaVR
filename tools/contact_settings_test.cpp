@@ -35,6 +35,7 @@ static std::atomic<float> bladeVolume{1};
 static void start(HMODULE){}
 static void geometryReady(){}
 }
+#include "contact_native_scenery_fixture.h"
 #include "../mod/src/contact_native.h"
 static std::string contents(const wchar_t *path){
     FILE *f=_wfopen(path,L"rb");assert(f);std::string result;char text[128];size_t n;
@@ -73,8 +74,13 @@ int main(){
     memcpy(g_base+0x594f80,ray,sizeof ray);
     run("hand_collisions=1\r\nweapon_collisions=0\r\n",true,true,true,3); // shared broad phase still mismatches
     memcpy(g_base+0x5950e7,sharedQuery,sizeof sharedQuery);
-    run("hand_collisions=0\r\nweapon_collisions=0\r\n",false,false,false,3);
+    // Loose scabbard recovery also consumes the ray. It installs once when
+    // supported, even with both environment switches off, and remains idle
+    // until requested. No extra hook is installed when collisions turn on.
+    run("hand_collisions=0\r\nweapon_collisions=0\r\n",false,false,false,4);
+    assert(contact_native::originalWorldRay && !scabbard_scene_link::link.neededNow());
     run("hand_collisions=0\r\nweapon_collisions=1\r\n",true,true,true,4);
     run("hand_collisions=1\r\nweapon_collisions=0\r\n",true,true,true,4); // ordinary world ray reused too
+    assert(DeleteFileW(ini)&&RemoveDirectoryW(g_dir));
     puts("contact settings: fresh collisions on, single setting and older split profiles, shared hook, mode/signature/failure gates and byte-preserved INI PASS");
 }

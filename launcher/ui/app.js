@@ -76,26 +76,26 @@
     return {}; // Do not mislabel unsupported or incomplete native settings.
   }
   function restoredDesktopGraphics(s){
-    // A native frame generator plus the desktop lighting settings cannot be
-    // the result of this mod's VR Apply. Keep the explicit headset preset if
-    // a desktop profile also changed the upscaler on exit.
-    if(s.xr!=='4'||s.play_mode==='flat'||!fileOk('gotvr')||!(+s.g_FrameGen>0)||
-       !((+s.g_AmbientOcclusionQuality>0&&+s.g_AmbientOcclusionQuality!==+s.vr_ambient_occlusion)||+s.g_ScreenSpaceReflections>0))return false;
-    const native=gameUpscaling(s),up=val('gotvr','gotvr','vr_aa');
+    if(s.xr!=='4'||lc(s.play_mode)==='flat'||!fileOk('gotvr'))return false;
+    const native=gameUpscaling(s),up=lc(val('gotvr','gotvr','vr_aa'));
     if(!up||!native.vr_aa)return false;
-    const key=lc(up)==='fsr'?'fsr_quality':'dlss_quality';
-    const q=val('gotvr','gotvr',key);
-    if(lc(up)===lc(native.vr_aa))
-      return (native[key]==='dlaa'||native[key]==='native')&&q&&lc(q)!=='game'&&lc(q)!==native[key];
-    return ['dlss','fsr','taa'].includes(lc(up));
+    // A game exit can reset just the upscaler. Keep an explicitly saved VR
+    // preset when the desktop changes to native AA, even with frame gen off.
+    if(['dlss','fsr'].includes(up)&&(native.dlss_quality==='dlaa'||native.fsr_quality==='native')){
+      const q=lc(val('gotvr','gotvr',up+'_quality'));
+      if(['quality','balanced','performance','ultra_performance'].includes(q))return true;
+    }
+    // Desktop frame generation and lighting together also indicate a profile reset.
+    return up!==lc(native.vr_aa)&&['dlss','fsr','taa'].includes(up)&&+s.g_FrameGen>0&&
+      ((+s.g_AmbientOcclusionQuality>0&&+s.g_AmbientOcclusionQuality!==+s.vr_ambient_occlusion)||+s.g_ScreenSpaceReflections>0);
   }
   function desktopUpscalingNote(){
-    if(!restoredDesktopGraphics(saved))return '';
+    if(!restoredDesktopGraphics({...saved,play_mode:draft.play_mode})||UPSCALING_KEYS.some(k=>!same(saved[k],draft[k])))return '';
     const choice=gameUpscaling(saved),quality=choice.dlss_quality||choice.fsr_quality;
     const native=quality==='dlaa'?'DLAA':choice.vr_aa+(quality?' '+quality.replaceAll('_',' '):'');
-    return 'The desktop profile has native frame generation enabled and uses '+native+'. Your saved VR preset is selected here.';
+    return 'The game saved '+native+'. Your VR preset is selected. Choose '+native+' here to use it in VR.';
   }
-  function buildSaved(){
+  function buildSaved(displayMode){
     inherited=new Set();const s={};
     for(const def of schema)s[def.id]=readSetting(def)??'';
     const g=k=>{const v=val('gotvr','gotvr',k);return v!==undefined?v:fileOk('gotvr')?'':(owner[k]??'');};
@@ -104,7 +104,7 @@
     // The original launcher and the game own these same graphics choices.
     // Show their current saved choice in BOTH graphics and Picture/Play controls.
     // Mirroring to the VR INI waits for an explicit Save or Save & play.
-    if(!restoredDesktopGraphics(s))Object.assign(s,gameUpscaling(s));
+    if(!restoredDesktopGraphics({...s,play_mode:displayMode??s.play_mode}))Object.assign(s,gameUpscaling(s));
     return s;
   }
   function applyConfig(){saved=buildSaved();draft={...saved};externalChanges.clear();}
@@ -137,7 +137,7 @@
         // A quality edit also protects its upscaler selection from an external
         // change while the user is editing. Neither half may be silently lost.
         if(UPSCALING_KEYS.some(k=>Object.hasOwn(edits,k)))for(const k of UPSCALING_KEYS)edits[k]=draft[k];
-        saved=buildSaved();draft={...saved,...edits};render();
+        saved=buildSaved(edits.play_mode);draft={...saved,...edits};render();
       }
     }catch{/* A transient read error must not replace live values with defaults. */}
     finally{settingsReading=false;}
@@ -146,13 +146,14 @@
   function patchList(reconcileNative=false){
     const out=[],linked=gameUpscaling(saved);
     const editUpscaler=UPSCALING_KEYS.some(k=>!same(saved[k],draft[k]));
-    const adoptNative=reconcileNative&&!restoredDesktopGraphics(saved);
+    const adoptNative=reconcileNative&&lc(draft.play_mode)!=='flat'&&!restoredDesktopGraphics({...saved,play_mode:draft.play_mode});
     for(const def of schema){
       const a=saved[def.id],b=draft[def.id];
       const stored=Object.hasOwn(linked,def.id)?readSetting(def):undefined;
       // Save only explicitly edited settings. On Play we can also reconcile
       // an external native edit without pinning "Use game setting" to one quality.
-      const sync=stored!==undefined&&!same(stored,b)&&(editUpscaler||(adoptNative&&lc(stored)!=='game'));
+      const sync=(editUpscaler&&def.id==='vr_aa'&&val('gotvr','gotvr','vr_aa')===undefined)||
+        stored!==undefined&&!same(stored,b)&&(editUpscaler||(adoptNative&&lc(stored)!=='game'));
       if(b===undefined||b===''||(same(a,b)&&!sync))continue;
       if(def.composite==='ofxr_triple'){for(const t of ofxrTargets())if(val(t.file,t.section,t.key)!==b)out.push({...t,value:b,id:def.id});continue;}
       if(!fileOk(def.file))continue;
@@ -168,18 +169,39 @@
   const lockOf=def=>def.locked?def.locked(ctx()):'';
 
   // ---------------------------------------------------------------- headset-dependent choices
+  // Save the chosen reference with the steps. Automatic detection can then
+  // change the offered sizes without silently reshaping the current launch.
+  function stepBasis(){
+    const match=/^(\d{3,4})x(\d{3,4})$/.exec(draft.render_step_aspect);
+    if(!match)return null;
+    const dims=[+match[1],+match[2]];
+    return dims.every(customSizeOk)&&Math.max(...dims)<=2*Math.min(...dims)?dims:null;
+  }
+  function stepLabel(side){
+    const basis=stepBasis();
+    if(!basis)return side+' × '+side;
+    const longest=Math.max(...basis);
+    return basis.map(n=>n===longest?side:Math.max(512,Math.round(side*n/(2*longest))*2)).join(' × ');
+  }
+  function resolutionField(select,disabled){
+    const basis=headset()?.lens||headset()?.panel;
+    const square=!stepBasis();
+    const lock=disabled||(!basis&&square);
+    const hint=!basis&&square?'Choose a headset to use its proportions.':'Applies to listed steps. Custom dimensions take priority.';
+    return `<div class="eye-resolution">${select}<label class="eye-shape" title="${hint}"><input type="checkbox" id="f-render_step_aspect" data-key="render_step_aspect" ${square?'checked':''} ${lock?'disabled':''}>Square per eye</label></div>`;
+  }
   function resolutionOptions(cur){
     const h=headset(),o=[['0','Use the game\'s size']];
     // Steps are a percentage of the size that is 1:1 with the panel through the lens (h.lens) where it is known; otherwise of the panel.
-    const basis=h?.lens||h?.panel;
+    const basis=stepBasis()||h?.lens||h?.panel;
     if(basis){const base=Math.max(...basis),seen=new Set();
-      for(const pct of [50,60,70,80,90,100,110,120,130,140,150,175,200]){let v=Math.round(base*pct/100/32)*32;if(v>4096)v=4096;if(v<512||seen.has(v))continue;seen.add(v);
-        o.push([String(v),`${v} × ${v} · ${Math.round(v*100/base)}%${pct===100?' · '+h.name+(h.lens?' native through the lens':' panel'):''}${v===4096&&pct>100?' · the mod\'s maximum':''}`]);}}
+      for(const pct of [50,60,70,80,90,100,110,120,130,140,150,175,200,null]){let v=pct===null?4096:Math.round(base*pct/100/32)*32;if(v>4096)v=4096;if(v<512||seen.has(v))continue;seen.add(v);
+        o.push([String(v),`${stepLabel(v)} · ${Math.round(v*100/base)}%${pct===100&&basis.join('x')===(h?.lens||h?.panel)?.join('x')?' · '+h.name+(h.lens?' native through the lens':' panel'):''}${v===4096?' · largest preset':''}`]);}}
     else for(const v of [1536,2048,2304,2560,2816,3072,3584,4096])o.push([String(v),`${v} × ${v}`]);
-    if(cur&&!o.some(([v])=>v===cur)){const base=basis?Math.max(...basis):0;o.push([cur,`${cur} × ${cur}${base&&+cur?` · ${Math.round(+cur*100/base)}%`:''} · from your INI`]);o.sort((a,b)=>+a[0]-+b[0]);}
+    if(cur&&!o.some(([v])=>v===cur)){const base=basis?Math.max(...basis):0;o.push([cur,`${stepLabel(cur)}${base&&+cur?` · ${Math.round(+cur*100/base)}%`:''} · from your INI`]);o.sort((a,b)=>+a[0]-+b[0]);}
     // Custom: any width and height, entered in a box (customSizeBox). While one is in use it is the selected entry, with a second entry to change it.
     if(customSizeOn(draft)){o.push(['custom',`Custom · ${+draft.render_width} × ${+draft.render_height}`]);o.push(['custom-edit','Change the custom size…']);}
-    else o.push(['custom','Custom · any width and height…']);
+    else o.push(['custom','Custom · 512–8192 per side…']);
     return o;
   }
   function refreshOptions(cur){
@@ -235,6 +257,7 @@
   function field(id,label,items,value,help='',disabled=false){return `<div class="field"><label for="f-${id}">${label}</label>${sel(id,items,value,disabled)}${help?`<small>${help}</small>`:''}</div>`;}
   function input(def,extraDisabled=false){
     const lock=lockOf(def),shown=lock&&def.showsWhenLocked?def.showsWhenLocked(ctx()):null,v=def.id==='render_size'&&customSizeOn(draft)?'custom':shown??draft[def.id]??'',dis=!!busy||!!lock||extraDisabled||(def.file&&!fileOk(def.file)&&!def.composite)||(def.composite&&!ofxrTargets().length);
+    if(def.id==='render_size')return resolutionField(sel(def.id,optionsOf(def),v,dis),dis);
     if(def.type==='select')return sel(def.id,optionsOf(def),v,dis);
     if(def.type==='display')return `<span class="num"><input type="text" id="f-${def.id}" value="${esc(shownValue(def,v))}" disabled></span>`;   // shown only, never written
     if(def.type==='toggle')return `<input type="checkbox" id="f-${def.id}" data-key="${def.id}" ${v==='1'?'checked':''} ${dis?'disabled':''}>`;
@@ -717,12 +740,17 @@
   }
   function headsetItems(){return [['auto',`Auto-detect · ${det?HS[det.id].name:'nothing detected yet'}`],...HS_ORDER.map(k=>[k,HS[k].name])];}
   function headsetField(help){return field('headset','Headset',headsetItems(),headsetChoice(),help);}
+  function steamFrameWarning(){
+    if(headsetId()!=='frame')return '';
+    return '<p class="note warn" role="status"><strong>Steam Frame hand tracking (VRIK)</strong> · In SteamVR, open <b>Now Playing → VR Controller Settings</b> and switch from <b>Gamepad</b> to <b>VR controllers</b>. You can also change this in the game’s Steam Input settings. Close the SteamVR dashboard completely to return control to the game.</p>';
+  }
   function play(){
     const d=draft, experience=String(d.play_mode||'vr').toLowerCase();
     const flat=experience==='flat', third=experience==='vr_third';
     return `
     <section class="hero" aria-label="Castle Shimura. Ghost of Tsushima concept art by Ian Jun Wei Chiew."><div class="hero-copy"><div class="eyebrow">VR MOD · DIRECTOR’S CUT</div><h1><span>GHOST OF</span>TSUSHIMA</h1><p class="subhead">${flat?'Play on your monitor.':third?'Third person, in VR.':'First person, in VR.'}</p><button class="primary play-button" data-action="launch" ${busy||inst?.gameRunning?'disabled':''}>${busy?esc(busy):inst?.gameRunning?'Game is running':dirty()?'Save & play':flat?'Play on flat screen':'Play in VR'} <span>↗</span></button><span class="play-caption">${flat?'Flat':third?'Virtual Reality (Third Person)':'Virtual Reality'} &nbsp; / &nbsp; ${flat?'Original game controls':esc(saved.mode==='custom'&&d.mode==='custom'?'Custom rendering':modes[d.mode].label)}${headset()&&!flat?' &nbsp; / &nbsp; '+esc(headset().name):''}</span></div></section>
     <div class="body-content"><div class="section-heading"><div><h2>Quick settings</h2></div><button class="link-button" data-action="settings">All settings ↗</button></div>
+    ${steamFrameWarning()}
     <div class="setup-grid"><div class="field play-mode"><label>Play mode</label>
       <div class="segmented" role="group" aria-label="Play mode">
         <button data-experience="vr" aria-pressed="${!flat&&!third}">Virtual Reality</button>
@@ -806,6 +834,7 @@
     const selector=beyond?field('beyondControllers','Paired SteamVR controllers',[['auto','Automatic (last Beyond session)'],['index','Valve Index controllers'],['vive','HTC Vive wands']],pref('beyondControllers','auto')):'';
     const sections=window.GOTVR_CONTROLS.map(sec=>`<details class="addons guide" ${sec.id==='basics'?'open':''}><summary>${esc(sec.title)} <small>${sec.items.length} ${sec.items.length===1?'move':'moves'}</small></summary>${sec.intro?`<p class="guide-intro">${esc(sec.intro)}</p>`:''}${sec.items.map(([t,d])=>{const st=/^Pause menu by button hold/.test(t)?` <span class="badge">${(draft.menu_gesture||'0')==='1'?'ON IN YOUR INI':'OFF'}</span>`:'';return `<div class="control-row guide-row"><p><b>${esc(t)}</b>${st}</p><p>${fill(d,sc)}</p></div>`;}).join('')}</details>`).join('');
     return header('','Controls','Every control, shown with the buttons of your headset.')+`<div class="page-body"><div class="toolbar">${headsetField('')}${selector}<span class="badge">${esc(sc.name.toUpperCase())}</span>${headsetChoice()==='auto'&&det?`<span class="badge" title="${esc(det.evidence)}">DETECTED</span>`:''}</div>
+      ${steamFrameWarning()}
       ${h?'':'<p class="note">No headset detected yet. Showing the Meta Touch layout; choose your headset above.</p>'}
       <p class="note">${esc(sc.note)}</p>${hostOld?'<p class="note warn">Your installed GoTVRHost predates this layout. Until the next mod build is installed, SteamVR\'s own mapping applies: the Index trackpad press does not open the menu yet, and the Steam Frame controller works through SteamVR\'s Touch emulation.</p>':''}
       ${beyond?'':`<div class="controller-layout single"><div class="controller-art"><span class="eyebrow">${esc(h?h.name.toUpperCase():'META TOUCH')}</span>${controllerDiagram(sc)}</div></div>`}
@@ -880,10 +909,19 @@
   window.addEventListener('hashchange',go);
   function applyChange(key,value){
     if(key==='beyondControllers'){setPref(key,value);syncHandSet();render();return;}
-    if(key==='headset'){setPref('headset',value);const how=syncHandSet();render();const hn=(headset()||HS.quest3).name;
+    if(key==='headset'){setPref('headset',value);const how=syncHandSet();
+      const basis=headset()?.lens||headset()?.panel;
+      if(stepBasis()&&basis)draft.render_step_aspect=basis.join('x');
+      render();const hn=(headset()||HS.quest3).name;
       const hand=how==='saved'?` Hand placement: your saved values for ${hn} are loaded.`:how==='start'?` Hand placement: starting values for ${hn} are set (from the Quest 3 calibration${(HAND_DELTA[(headset()||HS.quest3).scheme]||[]).some(x=>x)?', adjusted for these controllers':''}); adjust them in the headset with F1–F3 / Ctrl+F1–F3 and they are kept for this headset.`:'';
       if(value!=='auto'||hand)notify(`${hn}: controls and resolution steps follow it.${hand}${hand?' Saved when you press Play or Save.':''}`);return;}
     let message='';
+    if(key==='play_mode'&&!UPSCALING_KEYS.some(k=>!same(saved[k],draft[k]))){
+      // A Flat launch uses the game's current choice. Restore the saved headset
+      // preset on the way back, without treating a view change as an edit.
+      const projected=buildSaved(value);
+      for(const k of UPSCALING_KEYS)saved[k]=draft[k]=projected[k];
+    }
     if(key==='quick_dlss'){const [up,q]=value.split(':');draft.vr_aa=up==='fsr'?'FSR':up==='dlss'?'DLSS':'TAA';if(up==='dlss')draft.dlss_quality=q;if(up==='fsr')draft.fsr_quality=q;}else draft[key]=value;
     if((key==='mode'&&value!=='native')||(key==='play_mode'&&value==='flat')){if(draft.vr_frame_generation!=='0'){message='Frame generation turned off for this mode.';draft.vr_frame_generation='0';}}
     if(leavesDlss(key,value))draft.foveated_dlss='0';
@@ -897,7 +935,7 @@
   // Custom resolution per eye (owner, 29 Nov: "have it be a drop down in resolution per eye, and then when the user selects that, a pop-up opens to
   // input width and height"). Nothing is written until Save.
   function customSizeBox(note='',w0,h0){
-    const basis=headset()?.lens||headset()?.panel,side=Math.min(4096,Math.max(512,+draft.render_size||2304)),r16=x=>Math.round(x/16)*16;
+    const basis=stepBasis(),side=Math.min(4096,Math.max(512,+draft.render_size||2304)),r16=x=>Math.round(x/16)*16;
     const w=w0??(customSizeOk(draft.render_width)?+draft.render_width:basis?r16(side*basis[0]/Math.max(...basis)):side);
     const h=h0??(customSizeOk(draft.render_height)?+draft.render_height:basis?r16(side*basis[1]/Math.max(...basis)):side);
     modal('Custom resolution per eye',`<p>The width and height of each eye's image, in pixels. Each from 512 to 8192.</p>${note?`<p class="lock-note">${esc(note)}</p>`:''}
@@ -907,11 +945,17 @@
         const nw=Math.round(+$('#cs-w').value),nh=Math.round(+$('#cs-h').value);
         if(!customSizeOk(nw)||!customSizeOk(nh)){customSizeBox('Both must be numbers from 512 to 8192.',$('#cs-w').value,$('#cs-h').value);return;}
         draft.render_width=String(nw);draft.render_height=String(nh);
-        if(!(+draft.render_size>=512))draft.render_size=String(Math.min(4096,Math.max(512,Math.round(Math.max(nw,nh)/32)*32)));   // the mod uses a custom size only with a headset size chosen
+        if(!(+draft.render_size>=512&&+draft.render_size<=4096))draft.render_size=String(Math.min(4096,Math.max(512,Math.round(Math.max(nw,nh)/32)*32)));   // the mod uses a custom size only with a headset size chosen
         render();notify(`Custom resolution ${nw} × ${nh} per eye. Saved when you press Play or Save.`);
       });
   }
   function change(key,value){
+    if(key==='render_step_aspect'){
+      const basis=headset()?.lens||headset()?.panel;
+      if(value==='1'||basis)draft.render_step_aspect=value==='1'?'square':basis.join('x');
+      render();
+      return;
+    }
     const disablesFG=((key==='mode'&&value!=='native')||(key==='play_mode'&&value==='flat'))&&draft.vr_frame_generation!=='0'&&ofxrOn();
     const disablesCheeky=leavesDlss(key,value)&&draft.foveated_dlss!=='0'&&cheekyOn();
     if(key==='render_size'&&(value==='custom'||value==='custom-edit')){render();customSizeBox();return;}   // the list goes back to what is set; the box decides
@@ -982,7 +1026,7 @@
     if(action==='report-issues'){N.call('openIssues').catch(err=>failModal('GitHub not opened',err));return;}
     if(action==='settings'){location.hash='settings';return;}
     if(action==='save'){save();return;}
-    if(action==='discard'){modal('Discard changes?','<p>Return to the values in your settings files. Nothing is changed.</p>','Discard changes',()=>{draft={...saved};render();});return;}
+    if(action==='discard'){modal('Discard changes?','<p>Return to the values in your settings files. Nothing is changed.</p>','Discard changes',()=>{saved=buildSaved();draft={...saved};render();});return;}
     if(action==='review'){const p=patchList(),byFile={};for(const x of p)(byFile[x.file]??=[]).push(`[${x.section}] ${x.key}=${x.value}`);modal('Review changes',p.length?`<p>Saving changes only these lines. Every other line, comment and calibration stays exactly as it is, and each previous file is kept as a backup.</p>${Object.entries(byFile).map(([f,l])=>`<h3>${esc(FILE_LABEL[f])}</h3><pre>${esc(l.join('\n'))}</pre>`).join('')}`:'<p>No changes. Your settings files match what is shown.</p>');return;}
     if(action==='launch'){launch();return;}
   });

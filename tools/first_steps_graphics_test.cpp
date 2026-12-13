@@ -36,6 +36,18 @@ int main(int argc,char** argv){
     using namespace first_steps_host;
     static GvShared shared{};S=&shared;S->head.q[3]=1;gipa=fn;
     if(argc==2&&strcmp(argv[1],"--tutorial-haptics")==0){practice_haptic_driver::check();return 0;}
+    {
+        GvShared::Wui e[GV_WUI_N]{}; const float eye[3]={}; u32 idx[GV_WUI_N]{},cut=0;
+        for (auto &m : e) { m.size[0]=m.size[1]=0.05f; m.kind=14; }
+        demand(!wuiLook(e,GV_WUI_N),"custom marker 14 is not investigation mode");
+        e[GV_WUI_N-1].kind=GV_WUI_INVESTIGATE;
+        demand(wuiLook(e,GV_WUI_N),"detect the actual scouting prompt");
+        demand(wuiBudget(8,4,true)==1 && wuiBudget(8,4,false)==0 && wuiBudget(5,4,true)==0 && wuiBudget(16,4,true)==8,"only borrow a layer when safe");
+        for (u32 avail=0;avail<=GV_WUI_N;avail++) {
+            auto n=gvWuiPick(e,GV_WUI_N,eye,avail,idx,&cut);
+            demand(n==avail && cut==GV_WUI_N-avail && (!n || idx[n-1]==GV_WUI_N-1),"keep scouting under layer pressure");
+        }
+    }
     xrEnumerateSwapchainFormats_=formats;xrCreateSwapchain_=createFake;xrEnumerateSwapchainImages_=fakeImages;xrAcquireSwapchainImage_=fakeAcquire;
     xrWaitSwapchainImage_=fakeWait;xrReleaseSwapchainImage_=fakeRelease;g_log=stderr;
     IDXGIFactory4* factory=nullptr;IDXGIAdapter1* adapter=nullptr;
@@ -61,6 +73,28 @@ int main(int argc,char** argv){
     if(std::filesystem::is_regular_file(tutorialResources/L"fonts/ShipporiMincho-SemiBold-sub.ttf"))
         wcsncpy_s(g_dir,tutorialResources.c_str(),_TRUNCATE);
     auto invite=first_steps_panel::prepare(true);demand(invite.upload,"title invite");first_steps_panel::record(invite,cl,0);
+    // OBS Mirror beta.15 recreates the shared surface if any overlay changes
+    // channel order. This mock runtime advertises BGRA first, just as a runtime
+    // can expose both despite the projection using RGBA.
+    const auto rgba=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+    demand(first_steps_panel::sc.fmt==rgba,"title prompt matches placeholder projection");
+    eyeSc[0].fmt=rgba;
+    demand(fx::init() && fx::sc.fmt==rgba && fx::swapRB,"combat flash matches projection");
+    demand(ov::init() && ov::sc.fmt==rgba && ov::swapRB,"wheel matches projection");
+    demand(gauge::init() && gauge::sc.fmt==rgba && gauge::swapRB,"wrist gauge matches projection");
+    eyeSc[0].fmt=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    Chain testBgra;
+    demand(makeOverlayChain(testBgra,256,256) && testBgra.fmt==eyeSc[0].fmt,"BGRA projection retains BGRA overlays");
+    killChain(testBgra);
+    warmWorldSparks=true;
+    prepareSparkProjection(eyeSc[0].fmt);
+    demand(world_sparks_host::ready && world_sparks_host::chains[0].fmt==eyeSc[0].fmt &&
+           world_sparks_host::chains[1].fmt==eyeSc[0].fmt,"both spark targets follow BGRA projection");
+    prepareSparkProjection(rgba);
+    demand(world_sparks_host::ready && world_sparks_host::chains[0].fmt==rgba &&
+           world_sparks_host::chains[1].fmt==rgba,"both spark targets follow changed projection");
+    world_sparks_host::stop();warmWorldSparks=false;
+    eyeSc[0].fmt=DXGI_FORMAT_UNKNOWN;
     TutorialPanelReadback invitePixels;invitePixels.copy(invite);syncTest();invitePixels.verify();first_steps_panel::release(invite);
     int glyphPixels=0;for(int k=0;k<first_steps_panel::width*first_steps_panel::inviteHeight;k++)if((first_steps_panel::pixels[k]&255)>170)++glyphPixels;
     demand(glyphPixels>200,"visible invitation glyphs");demand(!first_steps_gpu::tried,"no model work at title before entry");

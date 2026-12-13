@@ -82,17 +82,30 @@ int main(){ setvbuf(stdout,nullptr,_IONBF,0); setvbuf(stderr,nullptr,_IONBF,0); 
  inactive("expired-before-first-event",true,1300);
  eyes[1].valid=false;inactive("invalid-eye-before-first-event",true,1035);eyes[1].valid=true;
  u64 serial=0;int slot=0;
+ Chain sceneEyes[2]{};
+ world_sparks_host::DirectEyes *direct=nullptr;
+ bool depthCenter=false;
  auto run=[&](const char *label,float depthValue,bool depthOn,u64 now,bool eligible,int depthEye=-1){
-   const float clear[4]{};
-   for(auto &s:world_sparks_host::chains)if(s.rtv)cmd->ClearRenderTargetView(s.rtv->GetCPUDescriptorHandleForHeapStart(),clear,0,nullptr);
-   float zclear[4]={depthValue,0,0,0};cmd->ClearRenderTargetView(depthRtv->GetCPUDescriptorHandleForHeapStart(),zclear,0,nullptr);
+   auto &targets=direct?sceneEyes:world_sparks_host::chains;
+   const float clear[4]={0,0,direct?.001f:0.f,direct?1.f:0.f};
+   for(auto &s:targets)if(s.rtv)cmd->ClearRenderTargetView(s.rtv->GetCPUDescriptorHandleForHeapStart(),clear,0,nullptr);
+   float zclear[4]={depthValue,0,0,0};
+   const auto depthTarget=depthRtv->GetCPUDescriptorHandleForHeapStart();
+   const D3D12_RECT center{260,230,764,794};
+   const float zero[4]{};
+   if(depthCenter)cmd->ClearRenderTargetView(depthTarget,zero,0,nullptr);
+   cmd->ClearRenderTargetView(depthTarget,zclear,depthCenter?1:0,depthCenter?&center:nullptr);
    auto db=barrier(depth,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COMMON);cmd->ResourceBarrier(1,&db);
    world_sparks_host::Depth depths[2]{};
    if(depthOn)for(int eye=0;eye<2;++eye)if(depthEye<0||eye==depthEye)depths[eye]={depth,D3D12_RESOURCE_STATE_COMMON,n,n,.1f};
-   auto frame=world_sparks_host::record(cmd,eyes,depths,eligible,4,2,now,slot++%3);
-   for(int e=0;e<2;++e){auto *src=world_sparks_host::chains[e].img[0];auto b=barrier(src,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);cmd->ResourceBarrier(1,&b);
+   auto frame=world_sparks_host::record(cmd,eyes,depths,eligible,4,2,now,slot++%3,direct);
+   if(direct){
+    assert(frame.inScene==frame.recorded);
+    for(int e=0;e<2;++e)assert(!frame.acquired[e]&&!frame.views[e].subImage.swapchain);
+   }
+   for(int e=0;e<2;++e){auto *src=targets[e].img[0];auto b=barrier(src,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);cmd->ResourceBarrier(1,&b);
     D3D12_TEXTURE_COPY_LOCATION input{src,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};D3D12_TEXTURE_COPY_LOCATION output{readback[e],D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,{}};
-    output.PlacedFootprint.Footprint={world_sparks_host::chains[e].fmt,n,n,1,n*4};cmd->CopyTextureRegion(&output,0,0,0,&input,nullptr);
+    output.PlacedFootprint.Footprint={targets[e].fmt,n,n,1,n*4};cmd->CopyTextureRegion(&output,0,0,0,&input,nullptr);
     std::swap(b.Transition.StateBefore,b.Transition.StateAfter);cmd->ResourceBarrier(1,&b);}
    std::swap(db.Transition.StateBefore,db.Transition.StateAfter);cmd->ResourceBarrier(1,&db);
    ok(cmd->Close());ID3D12CommandList *lists[]={cmd};queue->ExecuteCommandLists(1,lists);ok(queue->Signal(fence,++serial));ok(fence->SetEventOnCompletion(serial,finished));
@@ -100,6 +113,7 @@ int main(){ setvbuf(stdout,nullptr,_IONBF,0); setvbuf(stderr,nullptr,_IONBF,0); 
    Measure result[2]{};
    for(int e=0;e<2;++e){unsigned char *p=nullptr;ok(readback[e]->Map(0,nullptr,(void**)&p));
     for(UINT y=0;y<n;++y)for(UINT x=0;x<n;++x){const auto i=(size_t(y)*n+x)*4;const u32 energy=p[i]+p[i+1]+p[i+2];
+     if(direct && (!x||!y||x==n-1||y==n-1))assert(!p[i]&&!p[i+1]&&p[i+2]&&p[i+3]==255);
      if(p[i]>35&&p[i]>3u*p[i+1]&&p[i]>3u*p[i+2])++result[e].red;
      if(energy){result[e].colored++;result[e].energy+=energy;result[e].cx+=double(x)*energy;result[e].cy+=double(y)*energy;}if(p[i+3])result[e].alpha++;}
     readback[e]->Unmap(0,nullptr);if(result[e].energy){result[e].cx/=result[e].energy;result[e].cy/=result[e].energy;}
@@ -218,6 +232,45 @@ int main(){ setvbuf(stdout,nullptr,_IONBF,0); setvbuf(stderr,nullptr,_IONBF,0); 
  auto recoveredDrop=run("wet gesture after transient eye allocation refusal",0,false,8035,true);
  assert(recoveredDrop[0].red>20 && recoveredDrop[1].red>20 && chainCalls==6);
  world_sparks_host::stop();
+
+ // A projection-only recorder sees the last projection. In a mirror session
+ // there must be no second scene, no extra XR acquisitions, no transparent
+ // clear, and the published eye viewports must drive the depth lookup.
+ world_sparks_host::tried=false;
+ world_sparks_host::directMode=true;
+ world_sparks_host::DirectEyes inlineEyes{};
+ direct=&inlineEyes;
+ direct->format=world_sparks_host::projectionFormat=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+ for(int e=0;e<2;++e){
+  assert(makeChain(sceneEyes[e],n,n,direct->format));
+  direct->rt[e]=sceneEyes[e].rtv->GetCPUDescriptorHandleForHeapStart();
+  direct->rect[e]={0,0,LONG(n),LONG(n)};
+ }
+ const auto calls=chainCalls;
+ auto inlineBlood=run("OBS droplets",0,false,8035,true);
+ for(auto &m:inlineBlood)assert(m.recorded&&m.red>20&&m.alpha==n*n&&m.colored==n*n);
+ shared.worldSpark=contact;shared.worldSparkSeq=2;shared.wipeDroplet={};
+ auto inlineSpark=run("OBS sparks",0,false,1035,true);
+ for(auto &m:inlineSpark)assert(m.recorded&&m.alpha==n*n&&m.colored==n*n);
+ auto held=direct->rt[1];direct->rt[1]={};
+ auto skipped=run("OBS missing right image",0,false,1035,true);
+ for(int e=0;e<2;++e){
+   assert(!skipped[e].recorded&&skipped[e].alpha==n*n&&skipped[e].colored==n*n);
+   assert(inlineSpark[e].energy>skipped[e].energy);
+ }
+ direct->rt[1]=held;
+ direct->rect[0]={12,30,328,512};direct->rect[1]={710,532,1014,1000};
+ const auto sub=run("OBS distinct eye rects",0,false,1035,true);
+ depthCenter=true;
+ const auto wall=run("OBS subrect near wall",.4f,true,1035,true);
+ for(int e=0;e<2;++e){
+   assert(wall[e].energy==skipped[e].energy&&sub[e].energy>wall[e].energy);
+   assert(!world_sparks_host::chains[e].sc);
+ }
+ assert(chainCalls==calls);
+ world_sparks_host::stop();
+ for(auto &eye:sceneEyes)killChain(eye);
+ puts("PASS OBS scene blend, no clear, no auxiliary projection, distinct subrect depth, paired ownership");
  for(auto &r:readback)r->Release();depthRtv->Release();depth->Release();cmd->Release();allocator->Release();fence->Release();queue->Release();CloseHandle(finished);dev->Release();
 }
 

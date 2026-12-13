@@ -12,11 +12,28 @@ static ID3D12RootSignature *root=nullptr;
 static ID3D12PipelineState *pipeline=nullptr;
 static ID3D12DescriptorHeap *heap=nullptr;
 static bool tried=false,ready=false;
+static DXGI_FORMAT projectionFormat=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+// OBS Mirror reads each projection as a complete scene. In a session
+// with that layer, blend into the acquired eyes, never a second projection.
+static bool directMode=false;
+struct DirectEyes {
+    D3D12_CPU_DESCRIPTOR_HANDLE rt[2]{};
+    D3D12_RECT rect[2]{};
+    DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
+    bool valid() const {
+        if(format==DXGI_FORMAT_UNKNOWN || format!=projectionFormat)return false;
+        for(int e=0;e<2;++e){
+            const auto &r=rect[e];
+            if(!rt[e].ptr||r.left<0||r.top<0||r.right<=r.left||r.bottom<=r.top)return false;
+        }
+        return true;
+    }
+};
 static bool retryEyeCreation=false;
 static u64 lastFailedWipe=0,retryAfterMs=0;
 static constexpr u32 size=1024;
 struct Depth {ID3D12Resource *image=nullptr;D3D12_RESOURCE_STATES state=D3D12_RESOURCE_STATE_COMMON;u32 w=0,h=0;float nearM=0;};
-struct Frame {bool acquired[2]{},recorded=false;u32 index[2]{},dropDraws[2]{};u64 wipeId=0;XrCompositionLayerProjectionView views[2]{};};
+struct Frame {bool acquired[2]{},recorded=false,inScene=false;u32 index[2]{},dropDraws[2]{};u64 wipeId=0;XrCompositionLayerProjectionView views[2]{};};
 struct Constants {float streak[4][4]{},look[4][2]{},flash[4]{},info[4]{},box[4]{},depth[4]{},tailDepth[4]{},occlusion[4]{};};
 static_assert(sizeof(Constants)==48*4);
 
@@ -38,20 +55,28 @@ static bool init(u64 wipeId=0,u64 now=0){
     D3D12_ROOT_SIGNATURE_DESC desc{};desc.NumParameters=2;desc.pParameters=parameters;
     if(good)good=SUCCEEDED(D3D12SerializeRootSignature(&desc,D3D_ROOT_SIGNATURE_VERSION_1,&sig,nullptr))&&
        SUCCEEDED(dev->CreateRootSignature(0,sig->GetBufferPointer(),sig->GetBufferSize(),IID_PPV_ARGS(&root)));
-    if(good){
-        good=makeChain(chains[0],size,size,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) &&
-             makeChain(chains[1],size,size,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+    if(good && !directMode){
+        auto makePair=[](DXGI_FORMAT format){
+            return makeChain(chains[0],size,size,format) && makeChain(chains[1],size,size,format) &&
+                   chains[0].fmt==chains[1].fmt;
+        };
+        good=makePair(projectionFormat);
+        // A runtime may accept BGRA at the eye resolution but reject the
+        // smaller effect surface. Keep the original RGBA path as a fallback.
+        if(!good && projectionFormat==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB){
+            for(auto &s:chains)killChain(s);
+            good=makePair(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+        }
         // A runtime can refuse an eye at startup. Release the partial pair and
         // retry on a later visible wet wipe, never on each frame of the burst.
         retryEyeCreation=!good;
-        if(good)good=chains[0].fmt==chains[1].fmt;
     }
     if(good){
         D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};p.pRootSignature=root;p.VS={worldSparksVS,sizeof(worldSparksVS)};p.PS={worldSparksPS,sizeof(worldSparksPS)};
         auto &b=p.BlendState.RenderTarget[0];b.BlendEnable=TRUE;b.SrcBlend=D3D12_BLEND_ONE;b.DestBlend=D3D12_BLEND_INV_SRC_ALPHA;b.BlendOp=D3D12_BLEND_OP_ADD;
         b.SrcBlendAlpha=D3D12_BLEND_ONE;b.DestBlendAlpha=D3D12_BLEND_INV_SRC_ALPHA;b.BlendOpAlpha=D3D12_BLEND_OP_ADD;b.RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
         p.SampleMask=UINT_MAX;p.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;p.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;p.RasterizerState.DepthClipEnable=TRUE;
-        p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;p.NumRenderTargets=1;p.RTVFormats[0]=chains[0].fmt;p.SampleDesc.Count=1;
+        p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;p.NumRenderTargets=1;p.RTVFormats[0]=directMode?projectionFormat:chains[0].fmt;p.SampleDesc.Count=1;
         good=SUCCEEDED(dev->CreateGraphicsPipelineState(&p,IID_PPV_ARGS(&pipeline)));
     }
     if(good){D3D12_DESCRIPTOR_HEAP_DESC h{};h.Type=D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;h.NumDescriptors=6;h.Flags=D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
@@ -65,8 +90,9 @@ static bool init(u64 wipeId=0,u64 now=0){
     ready=true;return true;
 }
 static Frame record(ID3D12GraphicsCommandList *cmd,const Shown (&shown)[2],const Depth (&depths)[2],
-                    bool eligible,u32 epoch,u32 origin,u64 now,int slot){
+                    bool eligible,u32 epoch,u32 origin,u64 now,int slot,const DirectEyes *direct=nullptr){
     Frame out{};
+    if(directMode!=(direct!=nullptr)||(direct&&!direct->valid()))return out;
     if(slot<0||slot>2||(!S->worldSparkSeq&&!S->wipeDropletSeq))return out;
     world_spark_event::Eye eyes[2]{};
     for(int e=0;e<2;++e)eyes[e]={shown[e].valid,shown[e].ancOk!=0,shown[e].epoch,shown[e].localOrigin,
@@ -108,12 +134,21 @@ static Frame record(ID3D12GraphicsCommandList *cmd,const Shown (&shown)[2],const
         any|=effect.active;
     }
     if(!any||(!ready&&!init(effects[1].active ? out.wipeId : 0,now)))return out;
-    for(int e=0;e<2;++e){if(chains[e].broken||!acquire(chains[e],out.index[e]))return out;out.acquired[e]=true;}
+    if(!direct)for(int e=0;e<2;++e){if(chains[e].broken||!acquire(chains[e],out.index[e]))return out;out.acquired[e]=true;}
     const u32 step=dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     for(int e=0;e<2;++e){
-        auto &sc=chains[e];auto rt=sc.rtv->GetCPUDescriptorHandleForHeapStart();rt.ptr+=SIZE_T(out.index[e])*sc.step;
-        const float clear[4]{};cmd->ClearRenderTargetView(rt,clear,0,nullptr);cmd->OMSetRenderTargets(1,&rt,FALSE,nullptr);
-        D3D12_VIEWPORT vp{0,0,float(size),float(size),0,1};D3D12_RECT rect{0,0,LONG(size),LONG(size)};cmd->RSSetViewports(1,&vp);cmd->RSSetScissorRects(1,&rect);
+        auto &sc=chains[e];
+        D3D12_CPU_DESCRIPTOR_HANDLE rt{};
+        D3D12_RECT rect{0,0,LONG(size),LONG(size)};
+        if(direct){
+            rt=direct->rt[e];rect=direct->rect[e];
+        }else{
+            rt=sc.rtv->GetCPUDescriptorHandleForHeapStart();rt.ptr+=SIZE_T(out.index[e])*sc.step;
+            const float clear[4]{};cmd->ClearRenderTargetView(rt,clear,0,nullptr);
+        }
+        cmd->OMSetRenderTargets(1,&rt,FALSE,nullptr);
+        D3D12_VIEWPORT vp{float(rect.left),float(rect.top),float(rect.right-rect.left),float(rect.bottom-rect.top),0,1};
+        cmd->RSSetViewports(1,&vp);cmd->RSSetScissorRects(1,&rect);
         const auto &z=depths[e];const bool depthOk=z.image&&z.w&&z.h&&z.nearM>0&&std::isfinite(z.nearM);
         D3D12_RESOURCE_BARRIER db{};if(depthOk){db=barrier(z.image,z.state,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);cmd->ResourceBarrier(1,&db);}
         D3D12_SHADER_RESOURCE_VIEW_DESC srv{};srv.Format=DXGI_FORMAT_R32_FLOAT;srv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;srv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;srv.Texture2D.MipLevels=1;
@@ -147,10 +182,12 @@ static Frame record(ID3D12GraphicsCommandList *cmd,const Shown (&shown)[2],const
             }
         }
         if(depthOk){std::swap(db.Transition.StateBefore,db.Transition.StateAfter);cmd->ResourceBarrier(1,&db);}
+        if(direct)continue;
         auto &view=out.views[e];view={XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};const auto &s=shown[e];
         view.pose.orientation={s.pose.q[0],s.pose.q[1],s.pose.q[2],s.pose.q[3]};view.pose.position={s.pose.p[0],s.pose.p[1],s.pose.p[2]};
         view.fov={s.fov[0],s.fov[1],s.fov[2],s.fov[3]};view.subImage.swapchain=sc.sc;view.subImage.imageRect={{0,0},{(int32_t)size,(int32_t)size}};
     }
+    if(direct){cmd->OMSetRenderTargets(0,nullptr,FALSE,nullptr);out.inScene=true;}
     out.recorded=true;return out;
 }
 static void release(Frame &f){for(int e=0;e<2;++e)if(f.acquired[e])::release(chains[e]);}

@@ -27,6 +27,7 @@ flat_state=next(l.strip() for l in flat.splitlines() if 'snap.on = false; catchi
 start=v.index('    const bool nativeActivity=activityBody()&&!ctxFlat;');end=v.index('    // Context ownership',start)
 ownership=v[start:end]
 stale=function('if (!live) {')
+inactive=function('static void inactiveController()') if 'inactiveController();' in stale else ''
 assert v.index(stale)<start,'Stale samples must return before context rearming'
 radial=function('static void radial(');axis=function('static SHORT axis(')
 rs=next(l.strip() for l in v.splitlines() if 'float ls[2], rs[2]; radial(hd[0].stick' in l)
@@ -38,6 +39,7 @@ struct MenuState{};static MenuState padMenu;
 #include <cstdlib>
 using u64=unsigned long long;using SHORT=short;
 struct {bool on=false;}snap;
+static std::atomic<u64> lookTgtAt{0};
 static bool turnArmed=true,catching=false,stickBusy=false;
 static int nGameCamPolls=0,nSnaps=0,turnSeq=0,nBowArrowType=0,bowArrowDir=0,dartItem=0,arrowItem=0;
 static u64 turnAt=0,bowArrowUntil=0,blowEventAt=0,stickMag=0,rsDriveUntil=0,lungeUntil=0;
@@ -50,7 +52,12 @@ static bool actionStickBusy(u64){return false;}
 static int bowStickButton(float x,float y){return fabsf(x)>=fabsf(y)?(x>0?XB_B:XB_X):(y>0?XB_Y:XB_A);}
 static void logf(const char*,...){}static void moveCapture(int){}
 static float turned=0;static void userTurn(float a){turned+=a;}
-static void cancelContextActions(){}static int atHeadWas=0;static void ovPublish(int,bool){}
+static void cancelContextActions(){}static bool atHeadWas[2]{};static void ovPublish(const bool*,bool){}
+static bool trigFist[2]{};static u64 trigFrom[2]{},lessonKunaiUntil=0;
+static MenuState horseCharge,mg;
+static struct{void interrupt(bool){}}standoffTrigger;
+static struct{void interrupt(){}}cameraHold;
+static struct{void reset(){}}cinematicMenu;
 struct Pad {short sThumbRX=0,sThumbRY=0;};
 static void check(bool x,const char*m){if(!x){puts(m);exit(1);}}
 
@@ -84,7 +91,7 @@ puts("PASS source-extracted snap rearm: neutral first deflection, held carry, na
 '''
 
 wrapper="static bool poll(float x,bool requestedNative=false,bool ctxFlat=false,bool live=true){Pad g;Hand hd[2]{};hd[1].stick[0]=x;u64 now=1000;float dt=.02f;const bool childCinematic=requestedNative;\n"
-code=pre+radial+'\n'+axis+'\n'+wrapper+stale+'\n'+ownership+'\n'+rs+'\n'
+code=pre+radial+'\n'+axis+'\n'+inactive+'\n'+wrapper+stale+'\n'+ownership+'\n'+rs+'\n'
 code+='if(nativeInput){'+native_state+'return true;}\nif(ctxFlat){'+flat_state+'return true;}\n'+turn+'return true;}\n'+main
 out=root/'build/snap_turn_rearm_check';out.mkdir(parents=True,exist_ok=True)
 cpp=out/'actual.cpp';exe=out/'actual.exe';cpp.write_text(code,encoding='utf-8')

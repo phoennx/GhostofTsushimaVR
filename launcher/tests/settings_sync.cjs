@@ -28,7 +28,9 @@ let pw;try{pw=require('playwright');}catch{pw=require(path.resolve(process.execP
       const get=k=>file.entries.find(e=>e.key===k)?.value;
       const put=(k,v)=>{files.game.entries.find(e=>e.key===k).value=v;};
       const up=get('vr_aa').toLowerCase(),q=get(up==='fsr'?'fsr_quality':'dlss_quality');
-      put('UpscaleMethod',up==='dlss'?'1':up==='fsr'?'2':'0');
+      const nativeAA=q==='dlaa'||q==='native';
+      put('UpscaleMethod',nativeAA?'0':up==='dlss'?'1':up==='fsr'?'2':'0');
+      put('AA',nativeAA?(up==='dlss'?'4':'5'):'3');
       const quality=['ultra_performance','performance','balanced','quality'].indexOf(q);
       if(quality>=0)put('UpscaleQuality',String(quality));
       put('VSync','0');files.game.revision=String(+files.game.revision+1);
@@ -61,6 +63,7 @@ let pw;try{pw=require('playwright');}catch{pw=require(path.resolve(process.execP
   assert.deepEqual(await page.evaluate(()=>GOTVR_SETTINGS.filter(d=>d.file==='game'&&d.category==='Graphics').flatMap(d=>{
     const e=document.querySelector('#f-'+d.id),v=files.game.entries.find(e=>e.key===d.key)?.value;
     const shown=e?.type==='checkbox'?(e.checked?'1':'0'):e?.value;
+    if (d.key==='AmbientOcclusionQuality' && d.hidden) return e ? ['duplicate raw AO control'] : [];
     return d.type!=='display'&&shown!==v?[d.key+': '+shown+' != '+v]:[];
   })),[]);
   assert.equal(await page.locator('#f-g_VSync').inputValue(),'4');
@@ -121,6 +124,31 @@ let pw;try{pw=require('playwright');}catch{pw=require(path.resolve(process.execP
   await page.evaluate(()=>location.hash='play');
   await page.waitForFunction(()=>document.querySelector('#f-quick_dlss')?.value==='fsr:ultra_performance');
   assert.equal(await page.evaluate(()=>calls.filter(c=>c.action==='saveIni').length),3);
+  // A bare reset back to DLAA at game exit must leave a previously saved
+  // Balanced preset intact, even if the launcher starts in Flat mode.
+  await page.evaluate(()=>{
+    for(const [key,value] of Object.entries({AA:'4',UpscaleMethod:'0',FrameGen:'0',ScreenSpaceReflections:'0'}))
+      files.game.entries.find(e=>e.key===key).value=value;
+    files.game.revision=String(+files.game.revision+1);window.dispatchEvent(new Event('focus'));
+  });
+  await page.waitForFunction(()=>document.querySelector('#f-quick_dlss')?.value==='dlss:dlaa');
+  await page.locator('[data-experience="vr"]').click();
+  assert.equal(await page.locator('#f-quick_dlss').inputValue(),'dlss:balanced');
+  assert.match(await page.locator('body').innerText(),/game saved DLAA/i);
+  await page.locator('#f-render_size').selectOption('4096');
+  await page.evaluate(()=>location.hash='settings');
+  await page.locator('[data-category="Picture"]').click();
+  assert.equal(await page.locator('#f-dlss_quality').inputValue(),'balanced');
+  await page.locator('[data-action="save"]').click();
+  await page.waitForFunction(()=>calls.filter(c=>c.action==='saveIni').length===4&&document.querySelector('[data-action="save"]')?.disabled);
+  assert.deepEqual(await page.evaluate(()=>calls.filter(c=>c.action==='saveIni').at(-1).args.changes.map(x=>x.key).sort()),['play_mode','render_size']);
+  await page.evaluate(()=>location.hash='play');
+  await page.locator('#f-quick_dlss').selectOption('dlss:dlaa');
+  await page.evaluate(()=>location.hash='settings');
+  await page.locator('[data-action="save"]').click();
+  await page.waitForFunction(()=>calls.filter(c=>c.action==='saveIni').length===5&&document.querySelector('[data-action="save"]')?.disabled);
+  assert.equal(await page.evaluate(()=>files.gotvr.entries.find(e=>e.key==='dlss_quality').value),'dlaa');
+  assert.equal(await page.locator('#f-dlss_quality').inputValue(),'dlaa');
   assert.deepEqual(errors,[]);
   console.log('PASS: native DLSS/DLAA/FSR and VSync reflect in Graphics/Picture/Play; editable DOF; no incidental writes; pending edits and save conflicts preserved');
  }finally{await browser.close();}

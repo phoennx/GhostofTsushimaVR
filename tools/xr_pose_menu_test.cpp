@@ -3,6 +3,40 @@
 #include "../mod/src/host.cpp"
 #undef wWinMain
 int main(){int failures=0;
+ {
+  // Head turned 90 degrees, shifted off center. Intersect each submitted
+  // frustum with the original menu to verify containment independently.
+  XrView eyes[2]{};eyes[0].pose.position={.03f,1.5f,.168f};eyes[1].pose.position={.03f,1.5f,.232f};
+  XrCompositionLayerQuad panel{XR_TYPE_COMPOSITION_LAYER_QUAD};
+  panel.space=(XrSpace)(uintptr_t)1;panel.pose.position={-3.f,1.65f,0};
+  panel.pose.orientation={0,.70710678f,0,.70710678f};panel.size={3.2f,1.8f};
+  XrSwapchainSubImage image{(XrSwapchain)(uintptr_t)2,{{0,0},{2902,3104}},0};
+  XrCompositionLayerProjectionView pair[2]{};
+  failures+=!obsPanelViews(panel,image,eyes,pair);
+  for(int e=0;e<2;++e){
+   const auto &p=pair[e];const auto &f=p.fov;
+   failures+=p.next!=nullptr || p.subImage.swapchain!=image.swapchain || p.subImage.imageRect.extent.width!=2902;
+   failures+=p.pose.position.z!=eyes[e].pose.position.z || p.pose.orientation.y!=panel.pose.orientation.y;
+   failures+=fabsf(-p.pose.position.z+3.03f*tanf(f.angleLeft)+1.344f)>.00001f;
+   failures+=fabsf(-p.pose.position.z+3.03f*tanf(f.angleRight)-1.344f)>.00001f;
+   failures+=fabsf(-.15f+3.03f*tanf(f.angleDown)+.756f)>.00001f;
+   failures+=fabsf(-.15f+3.03f*tanf(f.angleUp)-.756f)>.00001f;
+  }
+  const auto original=pair[0];eyes[1].pose.position.x=-3.2f;
+  failures+=obsPanelViews(panel,image,eyes,pair);
+  failures+=memcmp(&original,&pair[0],sizeof original)!=0;
+  eyes[1].pose.position.x=0;panel.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+  failures+=obsPanelViews(panel,image,eyes,pair);
+  panel.layerFlags=0;image.swapchain=XR_NULL_HANDLE;
+  failures+=obsPanelViews(panel,image,eyes,pair);
+  ObsScreenCopy cache{13,40,101,2,521,{}};
+  Shown s{};s.valid=true;s.tex=2;s.frame=101;s.fence=521;s.epoch=40;s.flags=GV_SLOT_FLAT|GV_SLOT_THEATER;
+  failures+=!cache.matches(s,13);failures+=cache.matches(s,12);
+  ++s.epoch;failures+=cache.matches(s,13);--s.epoch;
+  ++s.fence;failures+=cache.matches(s,13);--s.fence;
+  ++s.frame;failures+=cache.matches(s,13);--s.frame;
+  s.flags=GV_SLOT_NATIVE;failures+=cache.matches(s,13);
+ }
  for(bool native:{false,true})for(bool afw:{false,true}) {
   failures+=menuBackgroundEnabled(0,native,afw)!=(native&&!afw);
   failures+=!menuBackgroundEnabled(1,native,afw);

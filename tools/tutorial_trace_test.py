@@ -43,6 +43,9 @@ namespace ui{static std::atomic<int> downTp{0},hwTp{0};static std::atomic<int>wo
 static u32 nativeFrame=22;static u32 frameCtr(){return nativeFrame;}
 namespace fp{static u8*hero=(u8*)0x123400;static bool clearHeroOnRead=false;static unsigned heroReads=0;static u8*heroPtr(){++heroReads;auto*h=hero;if(clearHeroOnRead){hero=nullptr;clearHeroOnRead=false;}return h;}static std::atomic<u64>rigEpoch{9};static std::atomic<float>speedMs{0};}
 static bool readable(const void*p,size_t){return p!=nullptr;}static u64 flrId(u8*){return 42;}
+// Playback's weak-handle cleanup is independent of the tutorial recorder.
+static int retireNotices=0;
+static void replayStopped(u8 *act){assert(act);++retireNotices;}
 static void stopRecorder(u8*act){@STOP@}
 namespace fp{static std::atomic<int>rigKind{0};}
 namespace cbt{namespace trainingNative{static std::atomic<u64> trainingPadSerial{0};static u32 filterTap(u32 f,u64){return f;}}}
@@ -102,7 +105,7 @@ int main(){using namespace tutorial_trace;using namespace vrin;
  assert(!arm(UINT64_MAX-10,1000));assert(!arm(clockNow,-1));
  // Reload teardown may stop thousands of ownerless actions while hero is null.
  alignas(8) u8 action[0x40]{};const auto savedHero=fp::hero;fp::hero=nullptr;
- assert(arm(clockNow,1000));for(int i=0;i<6000;++i)stopRecorder(action);
+ assert(arm(clockNow,1000));for(int i=0;i<6000;++i)stopRecorder(action);assert(retireNotices==6000);
  assert(total==0&&dropped==0); // leaves room for actual post-reload evidence
  fp::hero=savedHero;stopRecorder(action);assert(total==0); // foreign/null action owner
  memcpy(action+0x38,&savedHero,sizeof savedHero);fp::clearHeroOnRead=true;

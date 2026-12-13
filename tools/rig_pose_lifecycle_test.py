@@ -24,7 +24,7 @@ using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;
 enum{JOINT_CAP=4096};static u64 epoch=1;
 static avatar_rig::Owner rigOwner(const u8 *nd,int count){return{(uintptr_t)nd,epoch,count};}
 '''
-fists=block('static avatar_rig::Owner fistOwner{};','    // A later failed solve')
+fists=block('    // Model-space centres expire with the job.', '    // A later failed solve')
 walk=block('static int pelv = -2, tFor = -1','if (tFor != cnt && legsReady.load()')
 chest=block('static int chestJ = -1, chestFor = -1','if (chestFor != cnt)')
 spine=block('static spine_follow::State sp; static spine_follow::Chain chain;','const float dts = poseDelta(spineClock);')
@@ -32,8 +32,16 @@ idle=block('static avatar_rig::Owner idleOwner{};','const u64 now = idleNow();')
 mask=block('static avatar_rig::Owner maskOwner{};','const u64 now = GetTickCount64();')
 code=pre+'\nstatic void fists(u8 *nd,int cnt,bool seed){\n'+r'''
 static bool fistLocOk[2]{},fistMOk[2]{},drawnTgtOk=false;
+static bool trainingItemPlaced=false;
+static avatar_rig::Owner previous{};
+const bool sameOwner=previous.matches(rigOwner(nd,cnt));
+const bool calibrated=fistLocOk[0]&&fistLocOk[1];
 '''+fists+r'''
-if(seed){fistLocOk[0]=fistLocOk[1]=fistMOk[0]=fistMOk[1]=drawnTgtOk=true;}
+assert(!fistMOk[0]&&!fistMOk[1]&&!drawnTgtOk&&!trainingItemPlaced);
+if(sameOwner&&calibrated)assert(fistLocOk[0]&&fistLocOk[1]);
+if(!sameOwner)assert(!fistLocOk[0]&&!fistLocOk[1]);
+previous=rigOwner(nd,cnt);
+if(seed){fistLocOk[0]=fistLocOk[1]=fistMOk[0]=fistMOk[1]=drawnTgtOk=trainingItemPlaced=true;}
 else assert(!fistLocOk[0]&&!fistLocOk[1]&&!fistMOk[0]&&!fistMOk[1]&&!drawnTgtOk);
 }
 static void walk(u8 *nd,int cnt,bool seed){
@@ -70,7 +78,7 @@ else assert(maskRefCnt==0 && maskStandCnt==0 && maskExclFor==-2 && maskExclCnt==
 int main(){
 for(auto fn:{fists,walk,chest,spine,idle,mask}){
 u8 *adult=(u8*)0x10000,*child=(u8*)0x20000;
-fn(adult,655,false);fn(adult,655,true);
+fn(adult,655,false);fn(adult,655,true);fn(adult,655,true);
 fn(child,634,false);fn(child,634,true);
 fn(adult,655,false);fn(adult,655,true);
 ++epoch;fn(adult,655,false);fn(adult,655,true); // same address/count, new incarnation

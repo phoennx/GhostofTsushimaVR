@@ -38,7 +38,7 @@ struct Shared{Clock pulseClock[2];volatile LONG hapPulseSeq[2]{};float hapPulseA
 static u64 clockMs;static float ordinary[2]{};
 static u64 nowMs(){return clockMs;}
 static void gvWriteBegin(volatile LONG*p){InterlockedIncrement(p);}
-static void gvPulseWriteEnd(volatile LONG*p,bool){InterlockedIncrement(p);}
+static void gvPulseWriteEnd(volatile LONG*p,bool,bool=false){InterlockedIncrement(p);}
 namespace vrin{
 static SRWLOCK contactFeedbackLock=SRWLOCK_INIT;
 static contact_feedback::BatchGate contactGate[2];static contact_feedback::Envelope contactPending[2],contactFloor[2],contactScrape[2];static bool contactCancel[2]{};

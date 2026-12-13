@@ -86,6 +86,25 @@ int main(){
         check(!work.retainGrasp(heldPose,grip.pose,safe,count,grip.parents,grip.arms,grip.held,1,true,grip.node,100),
               "incompatible shoulder changes cannot tear apart the support grip");
     }
+    {
+        Rig grip;std::vector<float> previous(grip.pose,grip.pose+count*16),seed;
+        // A swept, shared grip can be reachable with today's link lengths
+        // but lie just outside the maximum translation of the support wrist.
+        // E.g. Dec 13 crossover at 45 Hz: 75.17 cm on one side, 48.13 on the other.
+        for(int j:{4,5,6})previous[j*16+12]-=75.17f;
+        for(int j:{10,11,12})previous[j*16+12]-=48.13f;
+        const V freePlane{};
+        check(!work.retainWorldGrasp(seed,grip.pose,previous,count,grip.parents,grip.arms,grip.held,1,true,grip.node,grip.node,100,0),
+              "a retained world anchor cannot override the correction bound");
+        check(work.retainWorldGrasp(seed,grip.pose,previous,count,grip.parents,grip.arms,grip.held,1,true,grip.node,grip.node,100,0,&freePlane),
+              "rebase the intermediate grasp instead of pinning the blade");
+        for(int j:{4,10})check(length(sub(p(seed.data(),j),p(grip.pose,j)))<=75.f,"correction bound still enforced");
+        for(int j:{10,12})check(length(sub(sub(p(seed.data(),j),p(seed.data(),4)),sub(p(previous.data(),j),p(previous.data(),4))))<.001f,
+              "the same translation is applied to both hands and the held item");
+        for(int j:{4,5,6})previous[j*16+12]-=40.f;
+        check(!work.retainWorldGrasp(seed,grip.pose,previous,count,grip.parents,grip.arms,grip.held,1,true,grip.node,grip.node,100,0,&freePlane),
+              "tracking discontinuity beyond seed budget still rejected");
+    }
     // Actual owned geometry -> continuous contact -> actual FBIK pose application.
     Rig rig;contact_runtime::Resolver resolver;
     auto scene=std::make_shared<contact_scene::Scene>();scene->epoch=1;scene->complete=true;

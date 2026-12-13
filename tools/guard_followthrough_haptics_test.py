@@ -71,7 +71,8 @@ namespace trainingNative {static int posted;static void notePhysicalCue(unsigned
 namespace gtr::r6 {static void touchedGuard(const blade_clash::GuardKey &key,unsigned hands){
     fixture::gtr::r6::guards.delivered(key,hands);}}
 }
-static void publish(int firstFeedbackContact,float amp,bool two,bool immediateChildCue=false){
+static void publish(int firstFeedbackContact,float amp,bool two,bool immediateChildCue=false,bool feedbackTrial=false,unsigned posted=0){
+    const struct {unsigned hands;} live{posted};
 """ + record_contact + r"""
 }
 }

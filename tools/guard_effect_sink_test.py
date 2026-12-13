@@ -40,10 +40,10 @@ static u8 *g_bfxTpl=fx[0],*g_base=(u8*)0x10000000;
 static std::atomic<u64> g_defFirst{0},g_bfxOursAt{0},g_bfxGameAt{0},g_bfxNativeParryAt{0},nBfxLog{0};
 static std::atomic<u32> g_bfxOurTid{0};
 namespace fp {static std::atomic<u64> rigEpoch{15};static u8 *heroPtr(){return actor[0];}}
-static unsigned callbacks=0,requests=0,sounds=0;static const void *effectActor[8]{};
+static unsigned callbacks=0,requests=0,sounds=0,withoutPoint=0;static const void *effectActor[8]{};
 static bool engineAccept=true,createVisual=true,tickDuringNative=false;
 static void guardedFxTick(u64);
-static float soundPoint[3]{};static u8 *soundActor=nullptr;static u64 soundAt=0;
+static float soundPoint[3]{};static u8 *soundActor=nullptr;static u64 soundAt=0,soundStroke=0;
 static u8 *oInstVr(u8*,int){++callbacks;if(tickDuringNative)guardedFxTick(now);return engineAccept?actor[0]:nullptr;}
 static void logf(const char *,...){}
 static bool bfxLogOn(){return false;}static void bfxCtx(char *,size_t,u8*){}
@@ -54,21 +54,22 @@ static bool bfxOwned(u8 *t,u8 *owner){if(!bfxIsTpl(t,0))return false;auto *o=*(u
 static blade_clash::GuardKey plan{};
 static blade_clash::GuardKey plannedGuardKey(u64){return plan;}
 static bool alreadyPresented(u8 *,const void*){return false;}
-namespace ksnd{static void queueSilentClash(u8 *en,u64 at,const float *p,bool confirmed){
-    assert(confirmed&&p);++sounds;soundAt=at;soundActor=en;memcpy(soundPoint,p,sizeof soundPoint);}}
+namespace ksnd{static void queueSilentClash(u8 *en,u64 at,const float *p,bool confirmed,u64 stroke){
+    assert(confirmed&&stroke);soundStroke=stroke;if(!p){++withoutPoint;return;}
+    ++sounds;soundAt=at;soundActor=en;memcpy(soundPoint,p,sizeof soundPoint);}}
 """
 fixture += section("static blade_clash::GuardContacts guardEffects;", "static void bfxWPosSet(")
 fixture += r"""
-struct ClashFx {bool visible,made;};
+struct ClashFx {bool visible,made;};static bool restarted=false;
 static ClashFx contactFx(u64,const char*,bool learned,bool owned){
-    assert(learned&&owned);assert(requests<8);effectActor[requests++]=spawningGuard.actor;return {createVisual,createVisual};}
+    assert(learned&&owned);assert(requests<8);effectActor[requests++]=spawningGuard.actor;return {createVisual||restarted,createVisual};}
 """
 fixture += section("static blade_clash::GuardKey nativeGuardIdentity(", "static void bfxTick() {")
 fixture += r"""
 static float point[3]={-53,30,92};
 static void reset(){
     guardEffects={};guardWatchUntil=0;g_defFirst=0;g_bfxOurTid=0;engineAccept=createVisual=true;tickDuringNative=false;
-    now+=1000;requests=callbacks=sounds=0;plan={};spawningGuard={};fp::rigEpoch=15;
+    now+=1000;requests=callbacks=sounds=withoutPoint=0;plan={};spawningGuard={};fp::rigEpoch=15;
     regGen[0]=7;regGen[1]=8;g_playFlat=false;g_parryImpact=g_bfxOn=nullableScriptFx=true;
     for(int i=0;i<3;++i){*(u8**)(fx[i]+0x28)=def[i];*(u64*)(def[i]+0x18)=g_bfxGuardId;*(u8**)(fx[i]+0x38)=actor[i];}
     for(int i=0;i<2;++i)*(u8**)(weap[i]+0x38)=actor[i+1];nativeCallMade=false;
@@ -79,10 +80,13 @@ int main(){
     // A confirmed game-plan/learned block animation is not the particle sink.
     // This is the +16 decision in the retained adult capture. The fallback uses
     // that contact and its recorded world point once; no actor-global timestamp.
-    auto k=key(0,4);touchedGuard(k,3);now+=16;assert(confirmGuard(k,now,true,point)==0);
+    bool firstBlock=false;
+    auto k=key(0,4);touchedGuard(k,3);now+=16;
+    assert(confirmGuard(k,now,true,point,false,&firstBlock)==0&&firstBlock);
+    assert(confirmGuard(k,now,true,point,false,&firstBlock)==0&&!firstBlock);
     assert(!guardEffects.find(k)->native&&guardedWeaponPass(0,4));
     now=k.at+31;guardedFxTick(now);assert(requests==0);
-    now=k.at+40;guardedFxTick(now);assert(requests==1&&effectActor[0]==actor[1]&&sounds==1&&soundActor==actor[1]&&soundAt==k.at&&!memcmp(soundPoint,point,sizeof point));
+    now=k.at+40;guardedFxTick(now);assert(requests==1&&effectActor[0]==actor[1]&&sounds==1&&soundActor==actor[1]&&soundAt==k.at&&soundStroke==k.stroke&&!memcmp(soundPoint,point,sizeof point));
     now+=5;guardedFxTick(now);assert(requests==1);assert(!repeatGuard(k,fx[1],g_base+GV_RVA(0xced459)));
     assert(!repeatGuard(k,fx[0],g_base+101));assert(repeatGuard(k,fx[0],g_base+GV_RVA(0xced459)));
     assert(!repeatGuard(k,fx[0],g_base+GV_RVA(0xced459)));
@@ -125,10 +129,11 @@ int main(){
         reset();k=key(0,2);touchedGuard(k,3);confirmGuard(k,now,true,point);
         now+=38;engineAccept=accept;tickDuringNative=true;hInstVr(fx[1],0);assert(requests==0);
         now+=9;guardedFxTick(now);assert(requests==unsigned(!accept));}
-    // A known native audio plan owns its existing cadence even when its sparkle
-    // needs repair. The fallback visual must not add a second, earlier clang.
+    // A predicted guard does not prove that an audible Wwise event was accepted.
+    // Each confirmed newly made spark gets exactly one request to check the post.
     reset();k=key(0,9);touchedGuard(k,3);confirmGuard(k,now,true,point,true);
-    now+=40;guardedFxTick(now);assert(requests==1&&!sounds);
+    now+=40;guardedFxTick(now);assert(requests==1&&sounds==1&&soundActor==actor[1]&&soundAt==k.at&&soundStroke==k.stroke);
+    now+=9;guardedFxTick(now);assert(requests==1&&sounds==1);
     // Unrelated game effects and ambiguous contacts in a crowd are untouched.
     reset();k=key(0,2);touchedGuard(k,3);confirmGuard(k,now,true,point);*(u64*)(def[1]+0x18)=g_bfxParryId;
     assert(hInstVr(fx[1],0)&&!guardEffects.find(k)->native);
@@ -146,9 +151,14 @@ int main(){
     reset();k=key(0,5);touchedGuard(k,3);confirmGuard(k,now,true,point);now+=13;
     ++regGen[0];auto replacement=key(0,6);touchedGuard(replacement,3);confirmGuard(replacement,now,true,point);
     assert(!guardEffects.find(k)&&guardEffects.find(replacement));
-    assert(!confirmGuard(k,now,true,point)&&!guardEffects.find(k));
+    firstBlock=true;
+    assert(!confirmGuard(k,now,true,point,false,&firstBlock)&&!firstBlock&&!guardEffects.find(k));
     assert(hInstVr(fx[1],0)&&guardEffects.find(replacement)->native);
     now+=40;guardedFxTick(now);assert(!requests);
+    reset();k=key(0,10);firstBlock=true;
+    confirmGuard(k,now,false,point,false,&firstBlock);assert(!firstBlock);
+    now+=90;firstBlock=true;
+    assert(!confirmGuard(k,now,true,point,false,&firstBlock)&&!firstBlock);
     // Heavy guard breaks, actor replacement, a scene change, stale historical
     // results or a hitch never transfer a spark to the next position.
     for(int mode=0;mode<6;++mode){reset();k=key(0,6);touchedGuard(k,3);if(mode!=0)confirmGuard(k,now,true,point);
@@ -159,9 +169,14 @@ int main(){
     // emission may suppress a future successful engine effect or start audio.
     reset();k=key(0,4);touchedGuard(k,3);confirmGuard(k,now,true,point);createVisual=false;now+=42;guardedFxTick(now);
     assert(requests==1&&!sounds&&!guardEffects.find(k)->made);assert(hInstVr(fx[1],0));
+    // In actor-owned mode a verified learned particle restart is ours too.
+    // It has no new handle to suppress the engine's later game effects.
+    reset();k=key(0,4);confirmGuard(k,now,true,point);createVisual=false;restarted=true;
+    now+=42;guardedFxTick(now);guardedFxTick(now+5);restarted=false;
+    assert(requests==1&&sounds==1&&!guardEffects.find(k)->made);
     // Multi-target, same position is legal. Each actor gets one presentation.
     reset();k=key(0,5);other=key(1,5);touchedGuard(k,3);touchedGuard(other,3);
-    confirmGuard(k,now,true,nullptr);confirmGuard(other,now,true,point);now+=38;guardedFxTick(now);assert(requests==2&&sounds==1&&soundActor==actor[2]);
+    confirmGuard(k,now,true,nullptr);confirmGuard(other,now,true,point);now+=38;guardedFxTick(now);assert(requests==2&&withoutPoint==1&&sounds==1&&soundActor==actor[2]);
     std::puts("PASS production native particle sink: observed/refused/recycled, same-actor/multi-target, native priority, stale input, contact spatial audio");
 }
 """

@@ -146,6 +146,15 @@ inline void coverageTangents(float &horizontal, float &vertical, const float *a,
         extent = std::fmax(extent, std::tan(std::fmin(1.45f, std::fabs(f[k]) + marginDeg * 0.01745329252f)));
     }
 }
+// Re-entering a camera pass can leave GoTVR's widened half-tangents in the
+// camera. Their ratio is the union of two headset frusta, not the aspect
+// the engine uses to reconstruct horizontal coverage from its scalar FOV.
+// Match cacheIn's ownership rule without changing the projection cache here.
+inline float coverageAspect(const float *live, const float *last, const float *authored, bool frozen) {
+    const bool ours=authored && last && (frozen || (live[0]==last[0] && live[1]==last[1]));
+    const float *lens=ours ? authored : live;
+    return lens[1]>.001f ? lens[0]/lens[1] : 1.f;
+}
 inline float coverageFov(float original, const float *a, const float *b, float aspect, float marginDeg) {
     if (!a || !b || !std::isfinite(aspect) || aspect < 0.2f || aspect > 5.0f) return original;
     float horizontal = 0, vertical = 0;

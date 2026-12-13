@@ -54,10 +54,14 @@ struct GuardContacts {
         for(unsigned h=0;h<2;++h)
             if((mask&(1u<<h))&&k.at>lastHandContact[h])lastHandContact[h]=k.at;
     }
-    unsigned confirm(const GuardKey& k,Time now,bool visual){
+    unsigned confirm(const GuardKey& k,Time now,bool visual,bool *firstBlock=nullptr){
+        if(firstBlock)*firstBlock=false;
         if(!k.actor||!recent(now,k.at,maxContactAge)||!currentGeneration(k))return 0;
         auto &r=touch(k);
-        if(visual&&!r.confirmed){r.confirmed=true;r.visualPending=!r.native;}
+        if(visual&&!r.confirmed){
+            r.confirmed=true;r.visualPending=!r.native;
+            if(firstBlock)*firstBlock=true;
+        }
         unsigned missing=3u&~r.hands;
         // A delayed decision may still need a spark, but cannot shorten an
         // intervening, newer physical impact already being felt on this hand.

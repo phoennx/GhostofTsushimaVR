@@ -6,8 +6,9 @@ repo=Path(__file__).resolve().parents[1]
 ap=argparse.ArgumentParser(description=__doc__)
 ap.add_argument('--compiler',type=Path,required=True)
 ap.add_argument('--source',type=Path,default=repo/'mod/src/gotvr.cpp')
+ap.add_argument('--output',type=Path,default=repo/'build/streamline-history-check')
 args=ap.parse_args();source=args.source.read_text()
-out=repo/'build/streamline-history-check';out.mkdir(parents=True,exist_ok=True)
+out=args.output.resolve();out.mkdir(parents=True,exist_ok=True)
 start=source.index('namespace dlss {\nstruct VP')
 core=source[start+len('namespace dlss {\n'):source.index('// 0.19.50',start)]
 hooks=source[source.index('typedef int (*FnSetConst)'):source.index('typedef int (*FnGetFn)')]
@@ -29,8 +30,8 @@ static void logDlssVersion(){}
 using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;
 struct {int xr=4;} g_cfg;
 std::atomic<int> g_camEye{0},g_afw{0},g_zPhase{0};
-static bool g_playFlat=false;
-namespace ui { static bool menuRaster(){return false;} }
+static bool g_playFlat=false;static int g_afwFixedEye=0;
+namespace ui { static bool raster=false; static bool menuRaster(){return raster;} }
 static u32 frameCtr(){return 11;}static std::atomic<u64> c_engineCuts{1};
 static void resolveOptionsAfterDevice(){} static void forceStockFgOff(const void*){}
 static u64 now=10000;
@@ -174,6 +175,44 @@ int main(){
 
     v3.mode=3;v3.version=4;model(11,-1,false);v3.version=1;model(11,-1,false);
     v3.version=3;v3.id[0]=0;model(11,-1,false);
+    // A title/pause raster is mono even while the selected gameplay mode is AFW.
+    optionRight=-1;options(7);optionRight=0;
+    ngxTemporalK=true;ngxH0=(void*)1;g_afw=1;g_dlssJitPairs=0;ui::raster=true;
+    for(int i=0;i<8;i++){ table[i*4]=(i-4)*.1f;table[i*4+1]=.12f; }
+    float before[32];memcpy(before,table,sizeof before);
+    for(int i=0;i<20;i++){
+        jit::menuTick(true);++counter;
+        const auto r=jit::row(counter);
+        jit::observeAerNative(2*r[0]/size[0],2*r[1]/size[1],jit::menuNative);
+    }
+    check(jit::menuNative.active() && memcmp(before,table,sizeof table),"AFW menu calibrates mono rows");
+    jit::menuTick(false);
+    check(!jit::menuNative.started() && !memcmp(before,table,sizeof table),"AFW restores rows before gameplay");
+    ui::raster=false;jit::menuTick(true);check(!jit::menuNative.started(),"skip video/loading screen");
+    ui::raster=true;g_dlssJitPairs=3;jit::menuTick(true);check(!jit::menuNative.started(),"preserve explicit row-only mode");
+    ngxH1=(void*)2;g_dlssJitPairs=0;ui::raster=false;
+    for(unsigned offset=0;offset<8;offset++){
+        unsigned mask[2]{};
+        for(unsigned f=0;f<80;f++){
+            const int eye=f&1;
+            jit::beginAerNative(eye);++counter;
+            const float *r=jit::row((counter+offset)&7u);
+            if(!eye)jit::observeAerNative(2*r[0]/size[0],2*r[1]/size[1]);
+            if(f>=48){
+                check(jit::aerPairsApplied.load(),"AFW K calibrated");
+                const auto q=jit::row(counter);
+                check(q[0]==r[0] && q[1]==r[1],"AFW camera vs native NGX raster rows");
+                for(int j=0;j<8;j++)if(q[0]==before[4*j]*.85f && q[1]==before[4*j+1]*.85f)mask[eye]|=1u<<j;
+            }
+        }
+        check(mask[0]==255 && mask[1]==255,"AFW full eight rows each eye");
+        g_afwFixedEye=1;jit::beginAerNative(0);
+        check(!jit::aerNative.started() && !memcmp(before,table,sizeof table),"fixed eye owns all rows");
+        g_afwFixedEye=0;
+    }
+    ngxTemporalK=false;jit::beginAerNative(0);check(!jit::aerNative.started(),"legacy DLSS AFW untouched");
+    ngxTemporalK=true;g_dlssJitPairs=3;jit::beginAerNative(0);check(!jit::aerNative.started(),"manual AFW row-only untouched");
+    ngxH1=nullptr;ngxH0=nullptr;ngxTemporalK=false;
     g_cfg.xr=0;check(!perEye(),"flat mode never enables per-eye constants");
     std::puts("Production Streamline hooks/history admission: PASS");
 }

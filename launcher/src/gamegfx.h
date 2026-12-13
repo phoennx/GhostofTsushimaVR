@@ -161,26 +161,76 @@ public:
         return prepareChoice(choice,backups,err,true,headsetSize,vr_graphics_policy::parseAO(value));
     }
 
-    bool prepareText(const std::string& text,const std::wstring& backups,std::string& err){
+    // Called inside the INI transaction, including when the requested INI
+    // value already matches. Only active quality edits own the game's AA tuple.
+    bool prepareSave(const std::string& text,const json::Value& changes,const std::string& expected,
+                     const std::wstring& backups,std::string& err,std::string& code){
+        const auto section=ini::read(text);
+        const auto aa=section.keys.find("vr_aa");
+        const auto up=aa==section.keys.end()?std::string{}:ini::lower(aa->second.front().value);
+        bool explicitChoice=false,modeChanged=false;
+        for(const auto& c:changes.a){
+            if(ini::lower(c.str("section"))!="gotvr")continue;
+            const auto k=ini::lower(c.str("key"));
+            explicitChoice|=k=="vr_aa" || (up=="dlss" && k=="dlss_quality") ||
+                            (up=="fsr" && k=="fsr_quality");
+            modeChanged|=k=="xr" || k=="play_mode";
+        }
+        if(!explicitChoice&&!modeChanged)return true;
+        std::map<std::string,DWORD> current;std::wstring path;
+        if(!expected.empty() && (!readAll(current,&path) || revisionOf(current,path)!=expected)){
+            err="The game's graphics settings changed before saving. Reload the current choices.";
+            code="changed";return false;
+        }
+        if(!prepareText(text,backups,err,explicitChoice,expected)){
+            code="graphics";return false;
+        }
+        return true;
+    }
+
+    bool prepareText(const std::string& text,const std::wstring& backups,std::string& err,
+                     bool explicitChoice=false,const std::string& expected={}){
         const auto section=ini::read(text);
         auto get=[&](const char* key,const char* fallback){auto it=section.keys.find(key);return it==section.keys.end()?std::string(fallback):it->second[0].value;};
         if(get("xr","0")!="4" || !_stricmp(get("play_mode","vr").c_str(),"flat"))return true;
         const int upscaler=startup_graphics::upscalerOf(win::wide(get("vr_aa","taa")).c_str());
         const auto quality=get(upscaler==startup_graphics::kFsr?"fsr_quality":"dlss_quality",upscaler==startup_graphics::kFsr?"quality":"game");
-        return prepareChoice(startup_graphics::chooseFor(upscaler,win::wide(quality).c_str()),backups,err);
+        const auto choice=startup_graphics::chooseFor(upscaler,win::wide(quality).c_str());
+        if(explicitChoice && (choice.method<0 || (upscaler==startup_graphics::kNone &&
+            _stricmp(get("vr_aa","").c_str(),"taa")))){
+            err="Choose a supported upscaler and quality in Picture before saving.";
+            return false;
+        }
+        return prepareChoice(choice,backups,err,false,false,0,explicitChoice,expected);
     }
 
     bool prepareChoice(startup_graphics::Choice desired,const std::wstring& backups,std::string& err,
-                       bool vrLaunch=false,bool headsetSize=false,DWORD aoMode=0){
+                       bool vrLaunch=false,bool headsetSize=false,DWORD aoMode=0,
+                       bool explicitChoice=false,const std::string& expected={}){
         std::wstring path = kKey;
         HKEY read = nullptr;
         const LSTATUS opened = startup_graphics::openProfile(path, KEY_READ, read);
-        if (opened == ERROR_FILE_NOT_FOUND) return true;
+        if (opened == ERROR_FILE_NOT_FOUND && !explicitChoice && expected.empty()) return true;
         if (opened != ERROR_SUCCESS) {
             err = "Could not read the game's graphics settings before launch.";
             return false;
         }
 
+        // Preserve the legacy missing-key fallback during startup. An explicit
+        // Save cannot succeed with half an upscaler profile and then read DLAA
+        // back. Do not invent native registry values on the player's behalf.
+        if(explicitChoice){
+            DWORD value=0;
+            for(const char *name:{"UpscaleMethod","AA","UpscaleQuality"}){
+                if(!strcmp(name,"UpscaleQuality") && desired.method==0)continue;
+                if(!readDword(read,name,value)){
+                    RegCloseKey(read);
+                    err=std::string("The game has no usable ")+name+
+                        " setting. Open the game's graphics menu once, close the game and reload the launcher.";
+                    return false;
+                }
+            }
+        }
         std::vector<Edit> profile, todo;
         bool graphicsAvailable=desired.method>=0;
         for (auto field : {std::pair<const char *, int>{"UpscaleMethod", desired.method},
@@ -234,7 +284,22 @@ public:
             }
         }
         RegCloseKey(read);
-        if (todo.empty()) return true;
+        auto sameSnapshot=[&](bool after){
+            if(expected.empty()&&!explicitChoice)return true;
+            std::wstring active;std::map<std::string,DWORD> current;
+            if(readAll(current,&active)&&active==path){
+                bool match=true;
+                for(const auto& field:profile){
+                    auto it=current.find(field.name);
+                    if(it==current.end()||it->second!=(after?field.wanted:field.previous)){match=false;break;}
+                    it->second=field.previous;
+                }
+                if(match&&(expected.empty()||revisionOf(current,active)==expected))return true;
+            }
+            err="The game's active graphics profile changed during the save. Reload the current choices.";
+            return false;
+        };
+        if (todo.empty()) return sameSnapshot(false);
 
         json::Writer receipt;
         receipt.beginObject().kv("key", "HKCU\\" + win::utf8(path)).key("values").beginObject();
@@ -245,6 +310,7 @@ public:
             err = "Could not back up the game's graphics settings before launch.";
             return false;
         }
+        if(!sameSnapshot(false))return false;
         if (RegOpenKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, KEY_READ | KEY_SET_VALUE, &key) != ERROR_SUCCESS) {
             err = "Could not open the game's graphics settings before launch.";
             return false;
@@ -264,7 +330,7 @@ public:
                 return false;
             }
         }
-        return true;
+        return sameSnapshot(true);
     }
 };
 

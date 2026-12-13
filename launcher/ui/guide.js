@@ -1,10 +1,11 @@
-/* First-start walkthrough: three pages, shown once for each launcher build (first install and after every update) and again
+/* First-start walkthrough: four pages, shown once for each launcher build (first install and after every update) and again
    from "First steps" in the footer. Nothing here reads or writes a settings file; "seen" is remembered in the launcher's own
    browser storage (%LOCALAPPDATA%\GoTVR\Launcher\WebView2), keyed by the mod files this launcher carries. */
 window.GOTVR_GUIDE = (() => {
   'use strict';
   const KEY = 'gotvr.guideSeen';
-  const GUIDE_REVISION = 3;
+  const buglog = window.GOTVR_BUGLOG;
+  const GUIDE_REVISION = '4|' + (buglog?.revision || 'missing');
   const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
   const list = items => '<ul>' + items.map(i => Array.isArray(i) ? `<li>${esc(i[0])}<ul>${i.slice(1).map(x => `<li>${esc(x)}</li>`).join('')}</ul></li>` : `<li>${esc(i)}</li>`).join('') + '</ul>';
   const SETTINGS = [
@@ -51,11 +52,18 @@ window.GOTVR_GUIDE = (() => {
       "Bowing in game is done by bowing in real life.",
       "Flick your wrist to flick the blood off your blade.",
       "A is jump, B is dodge, Y is chain assassinate (IF AVAILABLE), and X is heal (REGULAR ASSASSINATE IF AVAILABLE).",
-      "Holding X will bring up a selection wheel in game. Tapping X heals.",
+      "Tap X to heal or hold X for the item wheel. To open the game menu, keep holding X, point the right stick down and let the stick return to centre.",
       "Left trigger alone is focus, or standoff when the option is available.",
     ]],
   ];
+  // The buglog is supplied by the build. Preserve text and line breaks as
+  // written, including plain URLs or markup, without treating it as HTML.
+  const buglogBody = () => '<div class="guide-buglog">' + buglog.text.split('\n').map(line => {
+    const style = /^[-*] /.test(line) ? 'item' : /:\s*$/.test(line) ? 'heading' : 'text';
+    return '<span class="' + style + '">' + esc(line) + '</span>';
+  }).join('\n') + '</div>';
   const PAGES = [
+    ...(buglog?.text ? [{title: 'Running buglog', body: buglogBody}] : []),
     {title: 'Work in progress', body: () =>
       `<p>GoTVR is an alpha. Expect bugs, crashes, and things that change from one update to the next.</p>
        <p class="guide-warn"><strong>THE YOUNG JIN VS LORD SHIMURA TRAINING SECTION IN THE INTRODUCTION IS KNOWN TO BE JANKY. I AM TRYING TO FIX IT. IT USES A DIFFERENT BACKEND COMBAT SYSTEM FROM REGULAR GAMEPLAY.</strong></p>

@@ -27,11 +27,14 @@ int main(int argc,char **argv){
    if(FAILED(hr)){fprintf(stderr,"shader failed %lx\n",hr);if(blob)blob->Release();result=4;break;}
    output+=stage?"static constexpr unsigned char worldSparksPS[] = {\n":"static constexpr unsigned char worldSparksVS[] = {\n";
    auto bytes=(const unsigned char*)blob->GetBufferPointer();
-   for(size_t i=0;i<blob->GetBufferSize();++i){if(!(i%16))output+="    ";char b[8];snprintf(b,sizeof(b),"0x%02x,",bytes[i]);output+=b;output+=(i%16==15)?"\n":" ";}
+   for(size_t i=0;i<blob->GetBufferSize();++i){if(!(i%16))output+="    ";char b[8];snprintf(b,sizeof(b),"0x%02x,",bytes[i]);output+=b;if(i%16==15)output+="\n";else if(i+1<blob->GetBufferSize())output+=" ";}
    output+="\n};\n";printf("%s bytecode: %zu bytes\n",stage?"PS":"VS",blob->GetBufferSize());blob->Release();
  }
  FreeLibrary(dll);if(result)return result;
  if(write){std::ofstream f(target,std::ios::binary);f<<output;if(!f)return 5;puts("world-sparks shader cache regenerated");}
- else {std::ifstream f(target,std::ios::binary);std::string old((std::istreambuf_iterator<char>(f)),{});if(old!=output){fprintf(stderr,"world-sparks cache stale/missing; regenerate with tools/build_world_sparks_shaders.py\n");return 6;}puts("actual world-sparks VS/PS bytecode matches canonical HLSL PASS");}
+ else {std::ifstream f(target,std::ios::binary);std::string old((std::istreambuf_iterator<char>(f)),{});// Git may check out the generated C++ array with CRLF on Windows.
+    // Normalize only that text delimiter, never the actual bytecode values.
+    for(size_t pos=0;(pos=old.find("\r\n",pos))!=std::string::npos;)old.erase(pos,1);
+    if(old!=output){fprintf(stderr,"world-sparks cache stale/missing; regenerate with tools/build_world_sparks_shaders.py\n");return 6;}puts("actual world-sparks VS/PS bytecode matches canonical HLSL PASS");}
  return 0;
 }

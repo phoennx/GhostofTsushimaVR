@@ -1,5 +1,6 @@
 // Actual production wrapper + immutable-pose cache. No native game invocation.
 #include <atomic>
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -51,7 +52,11 @@ static bool finite(const fing::Aff &a){
     for(float v:a.t)if(!std::isfinite(v))return false;
     return true;
 }
-static bool parentOf(const u8*,fing::Aff&){return false;}
+static const float *socket=nullptr;
+static bool parentOf(const u8*,fing::Aff& a){
+    if(!socket)return false;
+    a=fing::fromPose(socket);return true;
+}
 static bool localFits(const fing::Aff&,const float*,const float*,const float*,int,float){return false;}
 }
 static constexpr unsigned JOINT_CAP=700;
@@ -89,6 +94,18 @@ static void hideInPose(u8 *nd,float *pose){
     // Distinguish restoring a pristine pose from cumulative replay.
     pose[16+12]+=controller;pose[0]=pose[1]=pose[2]=0;
     worlds[638*16+12]=controller;pose[637*16+12]=controller;
+}
+// The animation producer is exercised by contact_game_test. Feed the actual
+// pre-view consumer a completed sample and a native entity that is one pose late.
+namespace defense_view{
+struct Attachment{
+    avatar_rig::Owner owner{};u64 simulation=0,impact=0,shownAt=0;u32 epoch=0;
+    int root=-1;float wristCm=0,turnDeg=0;fing::Aff raw{},shown{};
+};
+static Attachment sample;
+static bool readAttachment(Attachment &out,u64 now,u32 epoch){
+    out=sample;return out.impact&&out.epoch==epoch&&now>=out.shownAt&&now-out.shownAt<120;
+}
 }
 #include "tutorial_frozen_pose_game.inc"
 static void native(u8*s,u8*b,u8*m,unsigned char moving){
@@ -293,5 +310,31 @@ int main(){using namespace fp;using namespace fp::frozen_render_pose;
         tickStart();assert(solves==3);                                  // and it works again the moment the cause is gone
     }
     assert(reasons>0&&reasons<=12*64); // each refused lesson says why at most 8 times
-    std::puts("tutorial frozen pose: actual wrapper/cache PASS");
+    reset();attach();prologue_targeting_game::active=0;tickStart();
+    auto *socket=worlds+638*16;
+    hlock::socket=socket;
+    auto &sample=defense_view::sample;
+    sample.owner=rigOwner(actor,655);sample.simulation=g_simTicks.load();sample.root=637;
+    sample.epoch=g_renderEpoch.load();sample.impact=nowMs-67;sample.shownAt=nowMs;sample.raw=fing::fromPose(socket);
+    bladeSetLocal=[](u8 *e,const float *offset,const float *){
+        ++attachmentCalls;
+        float *w=(float*)(e+0x150);std::memcpy(w,hlock::socket,64);
+        for(int k=0;k<3;++k)for(int i=0;i<3;++i)w[12+k]+=w[i*4+k]*offset[i];
+    };
+    const unsigned prior=attachmentCalls;
+    socket[12]=-5.5f;socket[0]=socket[10]=cosf(.1658f);socket[2]=sinf(.1658f);socket[8]=-socket[2];
+    sample.shown=fing::fromPose(socket);sample.wristCm=5.5f;sample.turnDeg=9.5f;
+    syncRecoilForView();syncRecoilForView();
+    auto *mesh=(float*)(gadget+0x150);
+    assert(attachmentCalls==prior+1&&mesh[8]==socket[8]&&mesh[12]<-4);
+    // No late write into a new rig or a hidden blade. Restore using current
+    // socket on the first valid frame, even with no fresh impact.
+    socket[12]=0;socket[0]=socket[10]=1;socket[2]=socket[8]=0;
+    ++rigEpoch;syncRecoilForView();--rigEpoch;
+    swordState=sword::S_SHEATHED;syncRecoilForView();swordState=sword::S_DRAWN;
+    assert(attachmentCalls==prior+1);
+    nowMs+=15;syncRecoilForView();assert(attachmentCalls==prior+2&&mesh[12]==2&&mesh[8]==0);
+    nowMs+=150;socket[12]=50;syncRecoilForView();assert(attachmentCalls==prior+2);
+    hlock::socket=nullptr;
+    std::puts("tutorial frozen pose: actual wrapper/cache and recoil pre-view refresh PASS");
 }

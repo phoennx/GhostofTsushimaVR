@@ -4,6 +4,37 @@
 #include <string>
 using namespace render_size_startup;
 int main(){
+    const auto portrait=StepAspect::parse(L"2064x2208");
+    const auto landscape=StepAspect::parse(L"3840x3552");
+    for (const EyeSize request : {portrait.size(2208), landscape.size(3840)}) {
+        const EyeSize square{request.width,request.width};
+        assert(rectangleFits(request,request,request));
+        assert(rectangleFits(request,request,{0,0})); // unallocated, verify once published
+        assert(!rectangleFits(request,square,request));
+        assert(!rectangleFits(request,request,square));
+        assert(!rectangleFits(request,request,{request.width-1,request.height}));
+        State verification;
+        verification.arm(request.width,request.height);
+        assert(verification.poll(100,true,square.width,square.width,square.height,
+                true,true,true,true,square.height)==Action::None);
+        assert(verification.done && !verification.attempted && !verification.waitingNative);
+    }
+    assert(portrait.size(2208).width==2064 && portrait.size(2208).height==2208);
+    assert(landscape.size(3840).height==3552 && landscape.size(3840).width==3840);
+    assert(portrait.size(0).width==0 && portrait.size(0).height==0);
+    assert(portrait.size(2048,-1).width==2048);
+    assert(portrait.size(2496,2688).height==2688 && portrait.size(2496,2688).width==2496);
+    for(const auto* shape:{L"square",L"",L"0x0",L"3840x512",L"1024x1512junk"})
+        assert(StepAspect::parse(shape).size(2048).width==2048);
+    for(int side=512;side<=4096;side+=32){
+        auto p=portrait.size(side), l=landscape.size(side);
+        assert(p.height==side && l.width==side && p.width>=512 && l.height>=512);
+        assert(!(p.width%2) && !(l.height%2));
+        if(side>=576){
+            assert(std::abs(p.width*2208-side*2064)<=2208);
+            assert(std::abs(l.height*3840-side*3552)<=3840);
+        }
+    }
     const std::string prefix =
         "[100] first startup line\n[105] SAME-FRAME STEREO ON (vr_same_frame=1)\n"
         "[107] DLSS quality: startup choice = quality -> AA -1 / UpscaleMethod 1 / UpscaleQuality 3\n"

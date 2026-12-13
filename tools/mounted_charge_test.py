@@ -10,8 +10,11 @@ args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 source = (root / "mod/src/vrinput.h").read_text(encoding="utf-8")
 start = source.index("    if (ridingNow) {\n        // Use the bow's exact calibrated reach")
-end = source.index("    if (stTutR2 && !ctxFlat)", start)
-assert source.index("bowSys.step(bi, bowCfg, bo)") < start < source.index("finishActionStick(g,now);", start)
+# The following tutorial branch has changed several times. Extract the
+# complete mounted block itself rather than depending on its next sibling.
+end = source.index("\n    }", start)+len("\n    }")
+assert "horseCharge.step(" in source[start:end] and "g.wButtons|=XB_LB" in source[start:end]
+assert source.index("bowSys.step(bi, bowCfg, bo)") < start < source.index("finishActionStick(g,now,earlyRight);", start)
 assert "!ridingNow || !live || ctxFlat || childCinematic || activityBody()" in source
 assert "ridingNow ? leftGripMask & ~(u32)XB_LB : leftGripMask" in source
 test = r'''

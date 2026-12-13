@@ -13,12 +13,16 @@ const ui=path.resolve(process.argv[2]||path.join(__dirname,'../ui'));
   await page.addInitScript(()=>{
    const listeners=[];window.testCalls=[];
    const values={xr:'4',vr_same_frame:'1',vr_afw:'0',vr_frame_generation:'0',render_size:'2304',render_size_dynamic:'0',hand_collisions:'0',weapon_collisions:'1'};
+   // Keep only the fixture's committed values across a real page reload.
+   Object.assign(values,JSON.parse(sessionStorage.getItem('fixture-saved-gotvr')||'{}'));
    const config=()=>({exists:true,path:'fixture/gotvr.ini',revision:'fixture',entries:Object.entries(values).map(([key,value])=>({section:'gotvr',key,value,count:1}))});
    window.chrome={webview:{addEventListener:(_,fn)=>listeners.push(fn),postMessage:m=>{
     window.testCalls.push(m);let result={};
     if(m.action==='inspect')result={gameRunning:false,installation:{dir:'fixture',gameFound:true,modInstalled:true},candidates:[],payload:{complete:false}};
     if(m.action==='readIni')result=m.args.id==='gotvr'?config():{exists:false};
-    if(m.action==='saveIni'){for(const ch of m.args.changes)values[ch.key]=ch.value;result={file:config(),changed:m.args.changes.map(ch=>ch.key),appended:[]};}
+    if(m.action==='saveIni'){for(const ch of m.args.changes)values[ch.key]=ch.value;
+     if(m.args.id==='gotvr')sessionStorage.setItem('fixture-saved-gotvr',JSON.stringify(values));
+     result={file:config(),changed:m.args.changes.map(ch=>ch.key),appended:[]};}
     if(m.action==='companions')result={ofxr:{installed:true,version:'v994'}};
     if(m.action==='listIni')result=[];
     setTimeout(()=>listeners.forEach(fn=>fn({data:{id:m.id,ok:true,result}})),0);
@@ -36,6 +40,8 @@ const ui=path.resolve(process.argv[2]||path.join(__dirname,'../ui'));
   assert.equal(await page.locator('#f-render_size option[value="custom-edit"]').count(),0);
   assert.equal(await page.locator('#f-xr_even_pacing').isChecked(),false);
   assert.equal(await page.locator('#f-render_size_dynamic').isDisabled(),false);
+  const mirrorCap=page.locator('#f-desktop_mirror_30fps');
+  assert.equal(await mirrorCap.isChecked(),true,'missing desktop mirror setting defaults to 30 fps');
   assert.deepEqual(await saves(),[]);
   // Even pacing on: the box pops up and says when to use it and to use motion smoothing with it.
   await page.locator('#f-xr_even_pacing').evaluate(el=>el.click());
@@ -106,6 +112,57 @@ const ui=path.resolve(process.argv[2]||path.join(__dirname,'../ui'));
     await settingsSettled();
     assert.equal(await contact.isChecked(),expected==='1');
   }
+  await page.locator('[data-category="Picture"]').click();
+  assert.equal(await page.locator('#f-render_step_aspect').isDisabled(),true);
+  await page.evaluate(()=>{testCalls.length=0;localStorage.setItem('gotvr.headset','quest3')});
+  await page.locator('[data-category="Picture"]').click();
+  const shape=page.locator('#f-render_step_aspect');
+  assert.equal(await shape.isChecked(),true);
+  await shape.uncheck();
+  assert.equal(await page.locator('#f-render_size').inputValue(),'2560');
+  assert.match(await page.locator('#f-render_size option[value="2208"]').innerText(),/2064 × 2208/);
+  assert.equal(await page.locator('#f-render_size_dynamic').isDisabled(),false);
+  await shape.check();
+  assert.match(await page.locator('#f-render_size option[value="2208"]').innerText(),/2208 × 2208/);
+  assert.deepEqual(await saves(),[]);
+  await shape.uncheck();
+  await page.locator('[data-action="save"]').click();
+  await settingsSettled();
+  assert.deepEqual((await saves()).flat().map(e=>e.join('|')),['gotvr|render_step_aspect|2064x2208']);
+  assert.equal(await shape.isChecked(),false);
+  assert.match(await page.locator('#f-render_size option:checked').innerText(),/2394 × 2560/);
+  // Opening Picture and saving unrelated changes must not materialize the default.
+  assert.equal(await page.evaluate(()=>Object.hasOwn(JSON.parse(sessionStorage.getItem('fixture-saved-gotvr')),'desktop_mirror_30fps')),false);
+  await page.evaluate(()=>{testCalls.length=0;});
+  await mirrorCap.evaluate(el=>el.click());
+  assert.equal(await mirrorCap.isChecked(),false);
+  assert.deepEqual(await saves(),[]);
+  await page.locator('[data-action="save"]').click();
+  await settingsSettled();
+  assert.deepEqual((await saves()).flat(),[['gotvr','desktop_mirror_30fps','0']]);
+  await page.reload();
+  await page.waitForFunction(()=>testCalls.some(c=>c.action==='readIni'));
+  await page.locator('[data-category="Picture"]').click();
+  assert.equal(await mirrorCap.isChecked(),false,'explicit Off persists across reload');
+  assert.deepEqual(await saves(),[]);
+  console.log('PASS desktop mirror defaults to 30 fps without any writes. Explicit Off saved alone and retained on reload.');
+  await page.evaluate(()=>location.hash='play');
+  await page.locator('#f-headset').selectOption('dreamair');
+  assert.match(await page.locator('#f-render_size option[value="3840"]').innerText(),/3840 × 3552/);
+  for(const h of ['quest2','index']){
+    await page.locator('#f-headset').selectOption(h);
+    const limit=page.locator('#f-render_size option[value="4096"]');
+    assert.equal(await limit.count(),1);
+    assert.match(await limit.innerText(),/largest preset/);
+  }
+  await page.locator('#f-render_size').selectOption('4096');
+  await page.locator('#f-render_step_aspect').check();
+  await page.locator('#f-render_size').selectOption('custom');
+  assert.equal(await page.locator('#cs-w').inputValue(),'4096');
+  assert.equal(await page.locator('#cs-h').inputValue(),'4096');
+  await page.locator('#cs-w').fill('4672');await page.locator('#cs-h').fill('4864');
+  await page.locator('#dialog-confirm').click();
+  assert.match(await page.locator('#f-render_size option:checked').innerText(),/4672 × 4864/);
   assert.deepEqual(errors,[]);await page.close();
   console.log('PASS: new settings show their defaults, write nothing until saved, save exactly the changed keys in their sections; the even-pacing box pops up; Custom in the resolution list opens the width and height box, refuses a bad value, shows the chosen size, can be changed, and a listed size clears it.');
  } finally{await browser.close();}

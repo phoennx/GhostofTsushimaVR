@@ -70,7 +70,9 @@ struct HidePub{int n=0,idx[8]{},target=0;};
 constexpr int JOINT_CAP=16;
 static std::atomic<bool>armsReady{true};
 static struct{int el=0,hand=1,sh=2;}armsD[2];
-static void observeWipeArm(u8*,const float*,int,u32,u32){}
+namespace wipe{struct SteelAnchor{};}
+static int wipeCalls=0;
+static void observeWipeArm(u8*,const float*,int,u32,u32,int64_t,const wipe::SteelAnchor*){++wipeCalls;}
 static void sampleBodyWorld(body_render_trace::Sample&,const float*,const float*,int){++sampleCalls;}
 '''+gate+'\n'+world+'\n'+note+r'''
 int main(){
@@ -79,7 +81,9 @@ int main(){
  float*N=reinterpret_cast<float*>(node+0x150);N[0]=N[5]=N[10]=N[15]=1;N[12]=10;N[13]=20;N[14]=30;
  for(int j=0;j<3;j++){float*M=poses+j*16;M[0]=M[5]=M[10]=M[15]=1;M[12]=float(j+1);M[13]=2;M[14]=3;}
  HidePub hp;
- worldFromPose(node,poses,3,hp,5,7,900);
+ wipe::SteelAnchor steel;
+ worldFromPose(node,poses,3,hp,5,7,900,&steel);
+ check(wipeCalls==1,"gameplay wipe observation stays active with diagnostics disabled");
  check(sampleCalls==0&&bodyLocks==0,"disabled diagnostic does no body sampling or publication lock");
  check(worlds[16+12]==11&&worlds[32+12]==12&&worlds[48+12]==13,"all world matrices still updated");
  noteRenderedBody(5,7,900,N);check(!consumerCalls,"disabled camera diagnostic does not read body sample");
@@ -89,6 +93,7 @@ int main(){
  check(sampleCalls==2&&consumerCalls==2,"bounded height trace independently enables evidence");
  clockNow=1001;worldFromPose(node,poses,3,hp,8,7,903);noteRenderedBody(8,7,903,N);
  check(sampleCalls==2&&consumerCalls==2,"trace expiry stops diagnostics only");
+ check(wipeCalls==1,"without a steel anchor there is no wipe observation");
  std::puts("PASS actual body publication: world matrices preserved; observation lock/sampling and camera reads gated");}
 '''
 run('body',body)

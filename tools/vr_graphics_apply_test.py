@@ -51,14 +51,15 @@ static char result=1;static u8 delivered[0x148];
 static char native(u8* app,u8* settings){++calls;actualPtr=settings;actualApp=app;if(settings)memcpy(delivered,settings,sizeof delivered);return result;}
 static void check(bool good,const char* what){if(!good){printf("FAIL %s\n",what);std::exit(1);}}
 static unsigned registryWrites;
-static LONG WINAPI query(HKEY,LPCSTR,LPDWORD,LPDWORD type,LPBYTE data,LPDWORD cb){if(type)*type=REG_DWORD;if(data&&cb&&*cb>=4){DWORD v=2;memcpy(data,&v,4);*cb=4;}return ERROR_SUCCESS;}
+static LONG WINAPI query(HKEY,LPCSTR key,LPDWORD,LPDWORD type,LPBYTE data,LPDWORD cb){if(type)*type=REG_DWORD;if(data&&cb&&*cb>=4){DWORD v=key&&!strcmp(key,"AA")?4:2;memcpy(data,&v,4);*cb=4;}return ERROR_SUCCESS;}
 static LONG WINAPI write(HKEY,LPCSTR,DWORD,DWORD,const BYTE*,DWORD){++registryWrites;return ERROR_SUCCESS;}
 static int validationCalls=0;
-static bool returnInput=false;
+static bool returnInput=false,rejectMode=false;
 static u8* nativeValidate(u8*,u8* out,const u8* in) {
  ++validationCalls;
  if (!out || !in || returnInput) return const_cast<u8*>(in);
  memcpy(out,in,0x148);
+ if(rejectMode)memset(out+0xb0,0,4);
  return out;
 }
 static void startupTest() {
@@ -91,6 +92,25 @@ static void startupTest() {
  canRead=true;returnInput=true;
  check(hValidateDisplay(&app,out,input)==input && input[0]==1,"unexpected return pointer passes through");
  returnInput=false;
+ int aa=4,method=0,q=1;
+ memcpy(input+0x88,&aa,4);memcpy(input+0xb0,&method,4);memcpy(input+0xb4,&q,4);
+ startupChoice=startup_graphics::chooseFor(1,L"balanced");
+ hValidateDisplay(&app,out,input);
+ check(out[0x88]==3 && out[0xb0]==1 && out[0xb4]==2 && input[0x88]==4 && !input[0xb0] && input[0xb4]==1,"restored DLAA profile does not override VR Balanced or dirty the game profile");
+ rejectMode=true;hValidateDisplay(&app,out,input);rejectMode=false;
+ check(!out[0xb0],"native capability fallback is final");
+ returnInput=true;check(hValidateDisplay(&app,out,input)==input,"never return stack profile");returnInput=false;
+ g_graphicsApplied=true;hValidateDisplay(&app,out,input);g_graphicsApplied=false;
+ check(out[0x88]==4&&!out[0xb0]&&out[0xb4]==1,"no override after first display apply");
+ fixtureCaller++;hValidateDisplay(&app,out,input);fixtureCaller--;
+ check(!memcmp(out,input,sizeof out),"manual settings retain native validation");
+ g_playFlat=true;hValidateDisplay(&app,out,input);g_playFlat=false;
+ check(!memcmp(out,input,sizeof out),"flat mode retains saved DLAA");
+ startupChoice=startup_graphics::chooseFor(1,L"game");hValidateDisplay(&app,out,input);
+ check(out[0xb0]==1&&out[0xb4]==1,"inherited quality untouched");
+ startupChoice=startup_graphics::chooseFor(1,L"dlaa");hValidateDisplay(&app,out,input);
+ check(out[0x88]==4&&!out[0xb0],"explicit DLAA preserved");
+ startupChoice={};
 }
 int main(){
  startupTest();
@@ -130,7 +150,10 @@ int main(){
  g_playFlat=true;dlss::nativeSettings(3,0);check(dlss::mode==1,"flat observer does not alter VR mode");g_playFlat=false;
  regov::oQ=query;regov::oS=write;regov::ovMethod=1;g_graphicsApplied=false;
  DWORD value=9,bytes=4,type=0;regov::hQ(nullptr,"UpscaleMethod",nullptr,&type,(BYTE*)&value,&bytes);
- check(value==1,"startup read prepares requested upscaler");g_graphicsApplied=true;
+ check(value==1,"startup read prepares requested upscaler");
+ regov::hQ(nullptr,"AA",nullptr,&type,(BYTE*)&value,&bytes);check(value==3,"old AA=4 cannot silently select DLAA on boot");
+ g_graphicsApplied=true;
+ regov::hQ(nullptr,"AA",nullptr,&type,(BYTE*)&value,&bytes);check(value==4,"saved AA is native after startup");
  regov::hQ(nullptr,"UpscaleMethod",nullptr,&type,(BYTE*)&value,&bytes);check(value==2,"native settings edits are not overridden on later reads");
  regov::hS(nullptr,"UpscaleMethod",0,REG_DWORD,(BYTE*)&value,4);
  regov::hS(nullptr,"UpscaleQuality",0,REG_DWORD,(BYTE*)&value,4);

@@ -19,7 +19,7 @@ static std::atomic<u64> nDraws{0};
 
 static bool init() {
     if (tried) return sc.sc != XR_NULL_HANDLE; tried = true;
-    if (!makeChain(sc, W, H, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)) { logf("overlay: no swapchain -> no item wheel / gesture indicator"); return false; }
+    if (!makeOverlayChain(sc, W, H)) { logf("overlay: no swapchain -> no item wheel / gesture indicator"); return false; }
     swapRB = typeless(sc.fmt) != DXGI_FORMAT_B8G8R8A8_TYPELESS;
     D3D12_RESOURCE_DESC td = sc.img[0]->GetDesc(); u32 rows = 0; u64 rowSize = 0;
     dev->GetCopyableFootprints(&td, 0, 1, 0, &fp, &rows, &rowSize, &upSize);

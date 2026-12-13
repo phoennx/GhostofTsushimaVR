@@ -353,24 +353,12 @@ static std::string dispatch(const std::string &action, const json::Value &args, 
             return r;
         }
         std::string e, code;gamegfx::LaunchGraphics graphics;
-        bool syncGraphics=false;
-        if(args.str("id")=="gotvr" && ch && ch->type==json::Value::Array)for(const auto& c:ch->a){
-            const auto k=c.str("key");if(!_stricmp(c.str("section").c_str(),"gotvr") &&
-                (!_stricmp(k.c_str(),"vr_aa")||!_stricmp(k.c_str(),"dlss_quality")||!_stricmp(k.c_str(),"fsr_quality")||!_stricmp(k.c_str(),"xr")||!_stricmp(k.c_str(),"play_mode")))syncGraphics=true;
-        }
         inifiles::BeforeCommit prepare;
-        if(syncGraphics)prepare=[&](const std::string& proposed,std::string& error,std::string& errorCode){
-            const auto expected=args.str("graphicsRevision");
-            if(!expected.empty()) {
-                std::map<std::string,DWORD> current;std::wstring path;
-                if(!gamegfx::readAll(current,&path)||gamegfx::revisionOf(current,path)!=expected) {
-                    error="The game's graphics settings changed before saving. Reload the current choices.";
-                    errorCode="changed";return false;
-                }
-            }
-            if(graphics.prepareText(proposed,win::join(svc::stateDir(),L"backups"),error))return true;
-            errorCode="graphics";return false;
-        };
+        if(args.str("id")=="gotvr" && ch && ch->type==json::Value::Array)
+            prepare=[&](const std::string& proposed,std::string& error,std::string& errorCode){
+                return graphics.prepareSave(proposed,*ch,args.str("graphicsRevision"),
+                    win::join(svc::stateDir(),L"backups"),error,errorCode);
+            };
         std::string r = inifiles::save(g_gameDir, args.str("id"), ch ? *ch : none, args.str("revision"), e, code,prepare);
         if(e.empty()&&!r.empty())graphics.commit(); // Otherwise the registry edits roll back with the failed INI save.
         if (!e.empty()) err = {code.empty() ? "invalid" : code, e};

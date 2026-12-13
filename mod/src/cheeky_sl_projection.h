@@ -15,10 +15,29 @@ static constexpr u8 tagType[16]={0xad,0x5a,0x6a,0x4c,0x45,0xb4,0x6c,0x49,0x87,0x
 static constexpr u8 resourceType[16]={0xcf,0x70,0x9d,0x3a,0x18,0x24,0x72,0x4b,0x83,0x91,0x13,0xf8,0x72,0x1c,0x72,0x61};
 static bool bridgeAvailable() {
     return render_addons::ready.load(std::memory_order_acquire) && render_addons::cfg.foveated &&
-           g_cheekyNative && render_addons::beginHostAfw && render_addons::endHostAfw;
+           (g_cheekyNative || g_afw.load()) && render_addons::beginHostAfw && render_addons::endHostAfw;
+}
+// Streamline can drive DLSS without Cheeky. This shares the same native
+// evaluation boundary, never a second hook or an engine-owned buffer swap.
+static std::atomic<u64> motionCalls[2]{}, motionSwaps[2]{};
+static bool aerEnabled() {
+    return g_cfg.xr==4 && !g_playFlat && !g_zSF && !g_afw.load() && mode.load()==1 &&
+           mvfix::enabled.load() && mvfix::aerFix.load();
+}
+static bool aerActive() {
+    return aerEnabled() && g_zPhase.load()<0 && !g_flatRender.load() && streamlineHistory();
 }
 static bool nativeStereo() {
-    return g_cfg.xr==4 && !g_playFlat && !g_flatRender.load() && !g_afw.load() && mode.load()!=0;
+    return g_cheekyNative && g_cfg.xr==4 && !g_playFlat && !g_flatRender.load() && !g_afw.load() && mode.load()!=0;
+}
+// Streamline owns the NGX handles. Match its evaluation to the same AFW
+// packet used by the direct NGX path. Phase selects history, whereas the
+// physical eye in the saved projection can differ when eye swap is enabled.
+static bool afwPacket(int phase) {
+    return g_afw.load() && g_cfg.xr==4 && !g_playFlat && !g_flatRender.load() && mode.load()!=0 &&
+        GetCurrentThreadId()==t_tick.load() && g_cur.valid && g_cur.afwRender && !g_cur.flat &&
+        (phase==0 || phase==1) && g_cur.phase==phase && g_cur.epoch==g_renderEpoch.load() &&
+        g_cur.frame==frameCtr();
 }
 static void *taggedOutput(const void **inputs,u32 count,u32 width,u32 height) {
     if(!inputs || !count || count>=32)return nullptr;
@@ -48,12 +67,22 @@ struct Evaluation {
     Evaluation *previous;
     int eye;
     u32 epoch, width=0, height=0;
+    bool warped=false, projection=false, motion=false;
+    u32 sourceFrame=0,sourceEpoch=0;
     void *output=nullptr;
     Evaluation(int nextEye,u32 generation,const void *frame,void *cmd,const void **inputs,u32 count)
         : previous(current), eye(nextEye), epoch(generation) {
         current=this; // A nested evaluation, including an unrelated feature, masks its parent.
-        if(previous || eye<0 || !frame || !cmd || !installed.load(std::memory_order_acquire) ||
-           !bridgeAvailable() || !nativeStereo() || !optsSecond.load() || slEpoch.load()!=epoch)return;
+        if(previous || eye<0 || eye>1 || !frame || !cmd || !installed.load(std::memory_order_acquire) ||
+           !optsSecond.load() || slEpoch.load()!=epoch)return;
+        projection=bridgeAvailable() && (nativeStereo() || afwPacket(eye));
+        motion=epoch && aerActive();
+        if(!projection && !motion)return;
+        warped=projection && !nativeStereo();
+        if(warped || motion) {
+            sourceFrame=warped ? g_cur.frame : frameCtr();
+            sourceEpoch=warped ? g_cur.epoch : g_renderEpoch.load();
+        }
         const u64 key=slOptionsKey.load();
         if(!key)return;
         width=u32(key>>16)&0xffffu; height=u32(key)&0xffffu;
@@ -72,11 +101,35 @@ static bool matchesOutput(void *params,void *tagged) {
     void *output=nullptr;
     return reinterpret_cast<Get>(vt[8])(params,"Output",&output)==1u && output==tagged;
 }
+struct Motion {
+    void *params;
+    ID3D12Resource *saved=nullptr;
+    Motion(Evaluation &s,void *cmd,void *p) : params(p) {
+        if (!s.motion || !aerActive() || s.sourceFrame!=frameCtr() ||
+            s.sourceEpoch!=g_renderEpoch.load() || g_camEye.load()!=s.eye) return;
+        motionCalls[s.eye].fetch_add(1,std::memory_order_relaxed);
+        saved=mvfix::before(cmd,params,s.eye,false,true,nullptr,0,0,s.epoch);
+        if(saved) motionSwaps[s.eye].fetch_add(1,std::memory_order_relaxed);
+    }
+    ~Motion(){if(saved)mvfix::after(params,saved,true);}
+    Motion(const Motion &)=delete;
+    Motion &operator=(const Motion &)=delete;
+};
 static u32 evaluate(void *cmd,void *handle,void *params,void *callback) {
     Evaluation *scope=current;
-    if(scope && scope->output && cmd && handle && nativeStereo() && optsSecond.load() && slEpoch.load()==scope->epoch &&
+    if(scope && scope->output && cmd && handle && optsSecond.load() && slEpoch.load()==scope->epoch &&
        matchesOutput(params,scope->output)) {
         scope->output=nullptr; // Exactly one native evaluation for this tagged output.
+        if (scope->warped) {
+            if(!afwPacket(scope->eye) || g_cur.frame!=scope->sourceFrame || g_cur.epoch!=scope->sourceEpoch)
+                return original(cmd,handle,params,callback);
+            render_addons::AfwEvaluationScope afw(cmd,handle,params,scope->eye,scope->sourceFrame,scope->sourceEpoch,
+                                                  scope->width,scope->height,true,-1,
+                                                  render_addons::cfg.foveated && render_addons::cfg.autoCenterMotion && slCenterK.load());
+            return original(cmd,handle,params,callback);
+        }
+        Motion vectors(*scope,cmd,params);
+        if(!scope->projection || !nativeStereo())return original(cmd,handle,params,callback);
         render_addons::AfwEvaluationScope native(cmd,handle,params,scope->eye,0,0,scope->width,scope->height,false,scope->eye,
             render_addons::cfg.foveated && render_addons::cfg.autoCenterMotion && slCenterK.load());
         return original(cmd,handle,params,callback);
@@ -84,7 +137,7 @@ static u32 evaluate(void *cmd,void *handle,void *params,void *callback) {
     return original(cmd,handle,params,callback);
 }
 static void install() {
-    if(g_cfg.xr!=4 || g_playFlat || !bridgeAvailable())return;
+    if(g_cfg.xr!=4 || g_playFlat || (!bridgeAvailable() && !aerEnabled()))return;
     HMODULE common=nullptr, owner=nullptr;
     if(!GetModuleHandleExW(0,L"sl.common.dll",&common))return;
     void *target=reinterpret_cast<void *>(GetProcAddress(common,"NVSDK_NGX_D3D12_EvaluateFeature"));

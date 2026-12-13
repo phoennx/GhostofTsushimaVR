@@ -2,10 +2,46 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 
 // Main-thread startup controller. A configured size is not proof of an allocated
 // image. The observer supplies the real shared color texture's dimensions.
 namespace render_size_startup {
+struct EyeSize { int width, height; };
+
+// Compare the game's picture and its *computed* swapchain back buffer. The
+// desktop client, UI canvas and DLSS input may all legitimately differ. Some
+// startup calls have no buffer size yet. The actual-texture verifier owns those.
+inline bool rectangleFits(EyeSize requested, EyeSize picture, EyeSize buffer) {
+    const bool known=buffer.width>0 && buffer.height>0;
+    return picture.width==requested.width && picture.height==requested.height &&
+           (!known || (buffer.width==requested.width && buffer.height==requested.height));
+}
+
+// Presets and adaptive steps specify the longer side. Round the other
+// dimension to even pixels, just as the launcher does.
+struct StepAspect {
+    int width = 0, height = 0;
+    static StepAspect parse(const wchar_t* value) {
+        int w = 0, h = 0;
+        wchar_t extra = 0;
+        if (!value || std::swscanf(value, L"%4dx%4d%lc", &w, &h, &extra) != 2 ||
+            w < 512 || h < 512 || w > 8192 || h > 8192 || w > 2*h || h > 2*w)
+            return {};
+        return {w, h};
+    }
+    EyeSize size(int side, int explicitHeight = 0) const {
+        if (side <= 0) return {0, 0};
+        if (explicitHeight > 0) return {side, explicitHeight};
+        if (explicitHeight < 0 || width == height) return {side, side};
+        const int longer = width > height ? width : height;
+        const int shorter = width > height ? height : width;
+        const int even = 2 * ((side * shorter + longer) / (2 * longer));
+        const int other = even < 512 ? 512 : even;
+        return width > height ? EyeSize{side, other} : EyeSize{other, side};
+    }
+};
+
 // A new installation has no local crash history. Initialize native stereo
 // DLSS at the game's window size before requesting a larger headset image.
 struct DlssBoot {
@@ -130,9 +166,9 @@ struct State {
     void cancel(){done=true;}
     void applied(std::uint64_t now){if(!done&&attempted)verifyAt=now+5000;}
     Action poll(std::uint64_t now,bool vr,int wanted,unsigned width,unsigned height,
-                bool settingsReady,bool windowed,bool budget,bool nativeSized){
+                bool settingsReady,bool windowed,bool budget,bool nativeSized,int wantedH=0){
         if(done)return Action::None;
-        if(!vr||wanted!=requested){done=true;return Action::None;}
+        if(!vr||wanted!=requested||(wantedH>0 && wantedH!=requestedH)){done=true;return Action::None;}
         if(width==unsigned(requested)&&height==unsigned(requestedH)){
             done=true;return Action::Confirmed;
         }

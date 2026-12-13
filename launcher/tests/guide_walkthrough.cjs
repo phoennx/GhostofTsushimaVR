@@ -31,17 +31,25 @@ const mk = size => ({gameRunning: false, installation: {dir, source: 'steam', ga
       el.getBoundingClientRect().height > 0 && Number(getComputedStyle(el).fontWeight) >= 600 && el.textContent === expected, lessonNotice);
     let pg = await open(1000);
     check(await isOpen(pg), `${w}: first start - the walkthrough opens`);
-    check(await showsLessonNotice(pg), `${w}: the bold young Jin warning is on the first page`);
-    check((await pg.textContent('#guide-title')) === 'Work in progress' && (await pg.textContent('#guide-step')) === '1 / 3', `${w}: page 1`);
-    check(await pg.evaluate(() => document.getElementById('guide-back').hidden), `${w}: no Back on page 1`);
-    await pg.screenshot({path: `${out}/guide-${w}-1.png`});
-    await pg.click('#guide-next'); await pg.waitForTimeout(150);
-    check((await pg.textContent('#guide-title')) === 'Required game settings', `${w}: page 2`);
+    const bugPage = pg => pg.evaluate(() => {
+      const body = document.querySelector('#guide-body .guide-buglog');
+      return document.querySelector('#guide-title').textContent === 'Running buglog'
+        && document.querySelector('#guide-step').textContent === '1 / 4'
+        && body && body.textContent === window.GOTVR_BUGLOG.text && body.clientWidth >= body.scrollWidth - 1
+        && !body.querySelector('iframe,img,script') && document.getElementById('guide-back').hidden;
+    });
+    check(await bugPage(pg), w + ': page one is the complete plain-text buglog');
+    await pg.screenshot({path: out + '/guide-' + w + '-1.png'});
+    await pg.click('#guide-next'); await pg.waitForTimeout(100);
+    check((await pg.textContent('#guide-title')) === 'Work in progress' && (await pg.textContent('#guide-step')) === '2 / 4', w + ': page 2');
+    check(await showsLessonNotice(pg), w + ': the bold young Jin warning still appears');
+    await pg.click('#guide-next'); await pg.waitForTimeout(100);
+    check((await pg.textContent('#guide-title')) === 'Required game settings', `${w}: page 3`);
     check((await pg.textContent('#guide-body p.guide-warn b')) === 'ONLY CHANGE GRAPHICS SETTINGS THROUGH THE LAUNCHER. DO NOT CHANGE IN GAME.', `${w}: the bold line on the settings page`);
     check((await pg.textContent('#guide-body')).includes('DLSS/TAA/FSR'), `${w}: upscaling lists FSR`);
     await pg.screenshot({path: `${out}/guide-${w}-2.png`});
     await pg.click('#guide-next'); await pg.waitForTimeout(150);
-    check((await pg.textContent('#guide-title')) === 'TIPS AND TRICKS' && (await pg.textContent('#guide-next')) === 'Done', `${w}: page 3, the button says Done`);
+    check((await pg.textContent('#guide-title')) === 'TIPS AND TRICKS' && (await pg.textContent('#guide-next')) === 'Done', `${w}: page 4, the button says Done`);
     const tips = await pg.textContent('#guide-body');
     check(tips.includes('IN-GAME TUTORIAL') && tips.includes('double-tapping the left trigger') && tips.includes('at the right angle') && tips.includes('blood off your blade') && tips.includes('native stereo'), `${w}: final page includes the requested play tips`);
     check(!tips.includes('@everyone') && !tips.includes('Turn CheekyDLSS on.'), `${w}: final page omits the mention and superseded advice`);
@@ -50,24 +58,24 @@ const mk = size => ({gameRunning: false, installation: {dir, source: 'steam', ga
     await pg.screenshot({path: `${out}/guide-${w}-3.png`});
     await pg.evaluate(() => { const e = document.getElementById('guide-body'); e.scrollTop = e.scrollHeight / 2 - 150; }); await pg.screenshot({path: `${out}/guide-${w}-3b.png`});
     await pg.evaluate(() => { const e = document.getElementById('guide-body'); e.scrollTop = e.scrollHeight; }); await pg.screenshot({path: `${out}/guide-${w}-3c.png`});
-    await pg.click('#guide-back'); await pg.waitForTimeout(100); check((await pg.textContent('#guide-step')) === '2 / 3', `${w}: Back`);
+    await pg.click('#guide-back'); await pg.waitForTimeout(100); check((await pg.textContent('#guide-step')) === '3 / 4', `${w}: Back`);
     await pg.click('#guide-next'); await pg.click('#guide-next'); await pg.waitForTimeout(150);
     check(!(await isOpen(pg)), `${w}: Done closes it`);
     check(pg.__errors.length === 0, `${w}: no script errors ${pg.__errors.join(' | ')}`);
     await pg.close();
     pg = await open(1000); check(!(await isOpen(pg)), `${w}: second start of the same build - not shown`);
-    await pg.click('#guide-open'); await pg.waitForTimeout(150); check(await isOpen(pg) && (await pg.textContent('#guide-step')) === '1 / 3', `${w}: "First steps" in the footer opens it again`);
+    await pg.click('#guide-open'); await pg.waitForTimeout(150); check(await isOpen(pg) && (await pg.textContent('#guide-step')) === '1 / 4', `${w}: "First steps" in the footer opens it again`);
     await pg.keyboard.press('Escape'); await pg.waitForTimeout(100); check(!(await isOpen(pg)), `${w}: Escape closes it`);
     await pg.screenshot({path: `${out}/guide-${w}-footer.png`});
     await pg.close();
     pg = await open(2000); check(await isOpen(pg), `${w}: after an update (other mod files) - shown again`);
-    check(await showsLessonNotice(pg), `${w}: the updated launcher's first page shows the warning`);
+    check(await bugPage(pg), `${w}: the updated launcher opens the buglog first`);
     await pg.click('#guide-skip'); await pg.waitForTimeout(100); check(!(await isOpen(pg)), `${w}: Close`); await pg.close();
     pg = await open(2000); check(!(await isOpen(pg)), `${w}: closed early counts as seen`); await pg.close();
     pg = await open(2000);
-    await pg.evaluate(() => localStorage.setItem('gotvr.guideSeen','xinput1_4.dll:2000'));
+    await pg.evaluate(() => localStorage.setItem('gotvr.guideSeen',localStorage.getItem('gotvr.guideSeen').replace(window.GOTVR_BUGLOG.revision, 'olderbuglog')));
     await pg.close();
-    pg = await open(2000); check(await isOpen(pg) && await showsLessonNotice(pg), `${w}: existing install sees the new warning with identical mod files`);
+    pg = await open(2000); check(await isOpen(pg) && await bugPage(pg), `${w}: existing install sees the new first page with identical mod files`);
     await pg.click('#guide-skip'); await pg.close();
     pg = await open(2000); check(!(await isOpen(pg)), `${w}: identical files after the warning was seen`); await pg.close();
     pg = await open(3000, '#crash'); check(!(await isOpen(pg)), `${w}: not over the crash report page`); await pg.close();

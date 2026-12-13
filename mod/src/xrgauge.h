@@ -13,7 +13,7 @@ static HDC dc = nullptr; static HBITMAP bmp = nullptr; static u32 *px = nullptr;
 static float hp = 0, hpMax = 0, res = 0, resMax = 0, lostFrom = 0; static u64 lostAt = 0, sigDrawn = ~0ull; static bool ok = false;
 static bool init() {
     if (tried) return sc.sc != XR_NULL_HANDLE; tried = true;
-    if (!makeChain(sc, W, H, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)) { logf("wrist gauge: no swapchain -> the game's own HUD art only"); return false; }
+    if (!makeOverlayChain(sc, W, H)) { logf("wrist gauge: no swapchain -> the game's own HUD art only"); return false; }
     swapRB = typeless(sc.fmt) != DXGI_FORMAT_B8G8R8A8_TYPELESS;
     D3D12_RESOURCE_DESC td = sc.img[0]->GetDesc(); u32 rows = 0; u64 rowSize = 0; dev->GetCopyableFootprints(&td, 0, 1, 0, &fp, &rows, &rowSize, &upSize);
     D3D12_HEAP_PROPERTIES hpp{}; hpp.Type = D3D12_HEAP_TYPE_UPLOAD;

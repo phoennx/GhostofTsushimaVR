@@ -67,6 +67,7 @@ class Pair {
     // fractionally. Re-solving that eye from the raw grip can choose a wholly
     // different deflection. Permit 0.2 mm of model-space translation only on
     // corrected joints. Keep root, basis, scale and homogeneous terms exact.
+public:
     static bool matchesJoint(const float *a, const float *b) {
         if (equals(a,b)) return true;
         for (size_t i=0;i<12;++i) if (a[i]!=b[i]) return false;
@@ -75,7 +76,6 @@ class Pair {
         const float x=a[12]-b[12], y=a[13]-b[13], z=a[14]-b[14];
         return x*x+y*y+z*z<=radiusCm*radiusCm;
     }
-public:
     void clear() {
         const std::lock_guard<std::mutex> lock(guard);
         tick = {};

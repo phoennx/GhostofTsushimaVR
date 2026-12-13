@@ -82,7 +82,15 @@ inline std::string save(const std::wstring &game, const std::string &id, const j
     // graphics choice for vr_aa / dlss_quality) runs even when the INI already holds the chosen value. Before, a save that changed nothing in the
     // INI skipped it: with the game's saved choice at DLAA and gotvr.ini already at quality, choosing Quality wrote nothing anywhere and the
     // launcher, which shows the game's saved choice, showed DLAA again.
-    if(beforeCommit && !beforeCommit(out,err,code))return "";
+    if(beforeCommit){
+        if(!beforeCommit(out,err,code))return "";
+        // Preparing the native graphics backup takes time. Do not overwrite
+        // a concurrent INI edit or commit to a now-inactive mod profile.
+        std::string latest;
+        if(path(game,*f)!=p || !win::readFile(p,latest) || latest!=t){
+            code="changed";err="The settings file changed during the save. Reload the current choices.";return "";
+        }
+    }
     if (out != t) {
         std::wstring backup = p + L".launcher-" + win::backupStamp() + L".bak";
         if (!CopyFileW(p.c_str(), backup.c_str(), TRUE)) { code = "io"; err = "Could not back up the file, so nothing was saved."; return ""; }

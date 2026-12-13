@@ -376,6 +376,16 @@ static void checkOpeningWristHardware(){
     QueryContext context{&scene,1,now,true,true};context.certifyHeldPanel=true;
     Hit hit;auto sweep=path();
     check(query(&context,&sweep,1,&hit)&&hit.touching&&hit.surface==wrist.id,"ordinary clasp collision active");
+    for(unsigned part:{0u,1u,2u,5u,6u,7u}){
+        auto arm=std::make_shared<Surface>(wrist);arm->id=96+part;
+        arm->attachedHandMask=(part==1||part==2)?1u:(part==5||part==6)?2u:0u;
+        scene.surfaces[0]=arm;
+        end.swingForearm=2;
+        check(query(&context,&sweep,1,&hit)&&hit.touching==(part!=6),"swing skips primary forearm only");
+        end.swingForearm=0;
+        check(query(&context,&sweep,1,&hit)&&hit.touching,"stationary handle or separate guard still blocks");
+    }
+    scene.surfaces[0]=std::make_shared<Surface>(wrist);
     context.releasingWrist=wrist.id+1;check(query(&context,&sweep,1,&hit)&&hit.touching,"unrelated opening hand");
     context.releasingWrist=wrist.id;check(query(&context,&sweep,1,&hit)&&!hit.touching,"eligible release clears only its opening wrist");
     auto wall=std::make_shared<Surface>();wall->kind=Kind::World;wall->form=Form::Capsule;wall->id=222;
@@ -622,6 +632,21 @@ static void checkBladeLeavingNativeSolid(){
         Surface post;
         check(solid(native,{},100,post,traceOnly?emptyBounds:nullptr)&&post.solidTree&&post.traceSolid==traceOnly,
               "native post prepared with the intended geometry");
+        {
+            Sweep pinned{{.997f,.2f,0},{1.012f,.2f,0},.012f,Part::Hand,1,2};
+            Touch exact{};
+            check(post.sweep(pinned,exact)==Status::Hit,"inside a wall resolves to its outside face");
+            OriginMemo memo;
+            for(unsigned i=0;i<256;++i){
+                pinned.to.z=.001f*i;pinned.radius=.012f+.001f*(i%4);
+                Touch repeated{};
+                check(post.sweep(pinned,repeated)==Status::Hit && repeated.sourcePlane==exact.sourcePlane &&
+                      length(sub(exact.point,repeated.point))==0 &&
+                      length(sub(exact.normal,repeated.normal))==0,"pressure retries recover the same exterior face");
+            }
+            pinned.from.x=1.03f;pinned.to.x=1.05f;
+            check(post.sweep(pinned,exact)==Status::Miss,"release does not inherit a cached overlap");
+        }
         check(probe(post,touch,leave,panel,true)==Status::Miss,"a previously planted blade leaves the native face");
         check(probe(post,touch,leave,panel,false)==Status::Hit,"ordinary contact still detects the face");
         check(probe(post,touch,{.995f,.21f,0},panel,true)==Status::Hit,"an inward-moving held blade stays blocked");

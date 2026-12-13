@@ -40,7 +40,8 @@ static void checkDrawnModel(){
         fing::toPose(anchor==592?model:fing::mul(model,home),pose+16*anchor);
         Publication pub;pub.begin(true,{11,31,nj},100+j,pose,parents);assert(pub.record(1,Sword,&anchor,1));
         assert(pub.swordModel(1,anchor,model,node,100));
-        contact_runtime::Frame f;assert(pub.geometry(pose,node,100,f));assert(f.hand[1].weapons==8);
+        contact_runtime::Frame f;f.playerBlade=true;f.swinging=j%2;assert(pub.geometry(pose,node,100,f));assert(f.hand[1].weapons==8);
+        for(unsigned k=0;k<8;++k)assert(f.hand[1].weapon[k].swingForearm==(f.swinging&&k==4?2u:0u));
         contact_runtime::Frame shown;assert(sheathedModel(shown,native,node,100));
         const auto &hilt=f.hand[1].weapon[4];
         assert(length(sub(hilt.a,shown.hilt.a))<.00001f&&length(sub(hilt.b,shown.hilt.b))<.00001f);
@@ -72,8 +73,9 @@ static void checkTrainingGrip(){
         fing::toPose(held,pose+socket*16);
         Publication pub;pub.begin(true,{11,31,count},100+i,pose,parents);
         assert(pub.record(1,TrainingSword,&socket,1)&&pub.trainingSwordModel(1,socket,node,units));
-        contact_runtime::Frame f;assert(pub.geometry(pose,node,units,f));
+        contact_runtime::Frame f;f.playerBlade=true;f.swinging=i%2;assert(pub.geometry(pose,node,units,f));
         const auto &blade=f.hand[1].weapon[0],&hilt=f.hand[1].weapon[1];
+        assert(!blade.swingForearm&&hilt.swingForearm==(f.swinging?2u:0u));
         const V axis{s,0,c},origin{12/units,36/units,-58/units};
         const float rear=dot(sub(hilt.b,origin),axis)-hilt.radius;
         const float tip=dot(sub(blade.b,origin),axis)+blade.radius;

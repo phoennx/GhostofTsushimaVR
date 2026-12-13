@@ -628,6 +628,7 @@ constexpr std::uint32_t currentRva(std::uint32_t june) {
     case 0x9AF920: return 0x9AFE10;
     case 0x9B2770: return 0x9B2C60;
     case 0x9B2DD0: return 0x9B32C0;
+    case 0x9B4720: return 0x9B4C10;
     case 0x9B4970: return 0x9B4E60;
     case 0x9B49E0: return 0x9B4ED0;
     case 0x9B5180: return 0x9B5670;

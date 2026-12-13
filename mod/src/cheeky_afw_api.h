@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <cstring>
 // GoTVR companion extension, not an export in unmodified upstream Cheeky.
 // Begin/End bracket exactly one synchronous NGX evaluation on the same thread.
 // No GPU resource ownership transfers; pointers only identify the live call.
@@ -22,14 +23,27 @@ namespace cheeky_motion {
 inline bool eligible(bool enabled, bool automatic, int preset, int major) {
     return enabled && automatic && preset==11 && major>=310;
 }
+// The v3 companion only accepts packed center motion in its per-view
+// context. That context omits optional bilateral coverage. Use it for
+// a rendered AFW source only after the companion reports ordinary SR,
+// both coverage options off, and no user-selected packing. The consumer
+// still reconstructs the opposite eye from the AFW source as usual.
+inline bool perViewAfw(const char* state) {
+    return state && std::strstr(state,"\"host_afw_extension_version\":3,") &&
+        std::strstr(state,"\"AfwAutomaticCoverage\":false,") &&
+        std::strstr(state,"\"AfwManualCoverage\":false,") &&
+        std::strstr(state,"\"NrEnabled\":false,") &&
+        std::strstr(state,"\"FixMotionBlur\":false,");
+}
 // An afw2 companion rejects unknown flags before it opens any scope. Retry
 // metadata only. The actual DLSS evaluation must always run exactly once.
-inline uint64_t begin(CheekyBeginHostAfwV1 fn, CheekyHostAfwV1& view, bool requested, bool& packed) {
+inline uint64_t begin(CheekyBeginHostAfwV1 fn, CheekyHostAfwV1& view, bool requested, bool& packed, bool afwPerView=false) {
     packed=false;
-    if(requested && view.flags==CHEEKY_HOST_AFW_NATIVE_STEREO) {
-        view.flags|=CHEEKY_HOST_AFW_PACK_CENTER_MOTION;
+    if(requested && (view.flags==CHEEKY_HOST_AFW_NATIVE_STEREO || (afwPerView && view.flags==0))) {
+        const auto saved=view.flags;
+        view.flags=CHEEKY_HOST_AFW_NATIVE_STEREO|CHEEKY_HOST_AFW_PACK_CENTER_MOTION;
         const auto token=fn(&view);
-        view.flags=CHEEKY_HOST_AFW_NATIVE_STEREO;
+        view.flags=saved;
         if(token){packed=true;return token;}
     }
     return fn(&view);

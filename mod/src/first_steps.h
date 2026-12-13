@@ -21,7 +21,7 @@ struct State {
     unsigned phase=0,generation=0,successes=0,chargeMs=450,wheelMs=300;
     float chargeDrift=.35f,headRadius=.22f;
     bool challengeVisible=false;std::uint64_t challengeAt=0;Point foeAnchor{};
-    int wheelCount=3,wheelOwner=0,wheelSelected=-1,wheelChoice=-1;
+    int wheelCount=4,wheelOwner=0,wheelSelected=-1,wheelChoice=-1;
     bool wheelOpen=false;
     std::uint64_t held=0,phaseAt=0,completeAt=0,last=0,exitHeldAt=0;
     Point start{},previous{};

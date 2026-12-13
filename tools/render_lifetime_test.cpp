@@ -3,6 +3,7 @@
 #include <dxgi1_4.h>
 #include <d3d12.h>
 #include <cassert>
+#include <initializer_list>
 #include <cstdio>
 #include "../mod/src/render_lifetime.h"
 using namespace render_lifetime;
@@ -12,6 +13,42 @@ static int unwrap(void* p,void** out) {
 }
 static int fail(void*,void**) {return 1;}
 int main() {
+    // Include the terminal record in the two sizes observed in report 205356.
+    for(int total : {1124,1062,1025,1024,1023,512,1}) {
+        LightCounts used{};
+        for(int left=total-1;left>0;) {
+            int n=clip(left,407);
+            unsigned char a[512*16]{},b[512*24]{},c[3*64+4]{};
+            for(int i=0;i<n;i++) {
+                const int idx=n-1-i;
+                std::memcpy(a+i*16,&idx,2); std::memcpy(b+i*24,&idx,4);
+                a[i*16+15]=b[i*24+23]=static_cast<unsigned char>(idx);
+            }
+            for(int i=0;i<3;i++) std::memcpy(c+i*64,&i,4);
+            c[192]=0xab;
+            const auto got=fitBatch(used,{n,n,n,9},1024,512,a,b,c);
+            assert(got.lights==got.small && got.lights==got.large);
+            assert(got.inlineCount<=3-used.inlineCount && c[192]==0xab);
+            for(int i=0;i<got.lights;i++) {
+                std::uint16_t x; unsigned y;
+                std::memcpy(&x,a+i*16,2); std::memcpy(&y,b+i*24,4);
+                assert(x==y && x==got.lights-1-i && x+used.lights<1023);
+                assert(a[i*16+15]==(x&255) && b[i*24+23]==(x&255));
+            }
+            used.lights+=got.lights; used.small+=got.small;
+            used.large+=got.large; used.inlineCount+=got.inlineCount;
+            left-=n;
+        }
+        assert(used.lights==clip(total-1,1023));
+    }
+    unsigned char records[192]{};
+    const auto full=fitBatch({0,1024,1024,3},{10,1,2,3},1024,512,records,records,records);
+    assert(full.lights==10 && !full.small && !full.large && !full.inlineCount);
+    const auto small=fitBatch({1,0,0,0},{22,0,0,17},4,512,nullptr,nullptr,records);
+    assert(small.lights==2 && small.inlineCount==3);
+    const auto bad=fitBatch({1123,0,0,0},{512,10,10,10},1024,512,nullptr,nullptr,records);
+    assert(!bad.lights && !bad.small && !bad.large && !bad.inlineCount);
+    puts("Scene light batch, reference lists, terminal slot and reported overflows: PASS");
     for (auto s:sites) {
         assert(strideFor(s.after,s.destination)==s.stride);
         assert(!strideFor(s.after+1,s.destination) && !strideFor(s.after,s.destination+1));

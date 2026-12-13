@@ -109,6 +109,11 @@ public:
     bool matches(avatar_rig::Owner now,uint32_t frame,const float *pose)const{
         return active()&&owner.matches(now)&&tick==frame&&buffer==pose;
     }
+    bool ownsJoint(unsigned hand,int joint)const{
+        if(!active()||hand>=2||joint<=0)return false;
+        for(unsigned i=0;i<sizes[hand];++i)if(joints[hand][i]==joint)return true;
+        return false;
+    }
     bool has(unsigned hand,unsigned kind)const{return active()&&hand<2&&(kinds[hand]&kind)==kind;}
     void nock(const float *point){
         nockValid=active()&&point;
@@ -276,6 +281,11 @@ public:
                 const auto point=[&](V p){return contact_scene::worldPoint(contact_scene::worldPoint(p,
                     pose+size_t(s.anchor)*16,{},1),node,{},units);};
                 out={point(s.local.a),point(s.local.b),s.local.radius,s.local.lengthBound,s.local.gripHardware};
+                // All sword publishers put the handle immediately after the
+                // cutting section, before the separate guard strips.
+                if(frame.swinging&&frame.playerBlade&&h==frame.holder&&out.gripHardware&&
+                   i&&!shapes[h][i-1].local.gripHardware&&(has(h,Sword)||has(h,TrainingSword)))
+                    out.swingForearm=uint8_t(1u<<h);
                 const V w=s.local.halfWidth;
                 if(dot(w,w)>0){
                     const float *joint=pose+size_t(s.anchor)*16;

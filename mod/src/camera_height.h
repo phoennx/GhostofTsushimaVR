@@ -31,6 +31,41 @@ constexpr float playerOffsetCm(float heightCm, float worldScale = 1.f) {
 }
 
 enum class Motion { Unknown, Standing, Running, Rolling, Recovery, Defense };
+// Aimed items hold the pose while the running/idle corrections can still
+// change. Keep the corrected posture relative to the root, before player
+// offsets and tracking. A sprint can start the hold below the masked torso:
+// follow that pose back up, bounded by the standing reference at acquisition.
+// Never promote a crouched grab merely because movement starts during aim.
+struct AimHeight {
+    uint64_t rig=0;
+    uint32_t scene=0,frame=0;
+    float units=0,eye=0,ceiling=0,releaseFrom=0,release=0;
+    bool valid=false,held=false;
+    float step(uint64_t nextRig,uint32_t epoch,uint32_t tick,float scale,float dt,
+               bool aim,float posture,float runningStand,float maskedHead) {
+        if(!std::isfinite(posture) || !std::isfinite(scale) || !(scale>0)) {
+            *this={};return posture;
+        }
+        if(!valid || nextRig!=rig || epoch!=scene || scale!=units || tick-frame>8u) {
+            *this={};rig=nextRig;scene=epoch;units=scale;frame=tick;valid=true;eye=posture;
+        }
+        const float elapsed=tick!=frame && dt>0.f && std::isfinite(dt)?dt:0.f;
+        frame=tick;
+        if(aim) {
+            if(!held) {held=true;release=0;}
+            if(maskedHead>eye && ceiling>eye && std::isfinite(maskedHead))
+                eye+=(std::fmin(maskedHead,ceiling)-eye)*(-std::expm1(-elapsed/.06f));
+            return eye;
+        }
+        ceiling=runningStand;
+        if(held) {held=false;release=eye>posture?1.f:0.f;releaseFrom=eye;}
+        else release=std::fmax(0.f,release-elapsed/.15f);
+        // Let the ordinary filter catch up to the shown body after put-back.
+        // Never feed the held eye back into the animation or learned height.
+        const float weight=release*release*(3.f-2.f*release);
+        return eye=posture+weight*std::fmax(0.f,releaseFrom-posture);
+    }
+};
 // The wounded adult's upright-idle correction is not an avatar height scaler.
 // A new rig/incarnation drops its old correction immediately, including a child
 // loading into a standing action while the adult correction was fully applied.

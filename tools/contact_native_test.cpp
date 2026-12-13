@@ -29,6 +29,7 @@ static std::atomic<float> bladeVolume{1};
 static void start(HMODULE){}
 static void geometryReady(){}
 }
+#include "contact_native_scenery_fixture.h"
 #include "../mod/src/contact_native.h"
 alignas(16) static u8 collider[0x28],shape[0xb0];
 static float transform[16];

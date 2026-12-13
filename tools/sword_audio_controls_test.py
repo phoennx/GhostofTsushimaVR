@@ -115,6 +115,14 @@ static struct{int xr=4;} g_cfg;static bool g_playFlat=false;static std::atomic<i
 namespace fp{static bool activeNow=true;static std::atomic<bool> armsReady{true};static struct{int hand;}armsD[2]={{536},{561}};}
 namespace vrin{static bool manualThird(){return false;}static std::atomic<bool> bowHeld{false};}
 namespace aud{static int ownerJoint=591;static int jinJointOf(u64 obj){return obj==native?ownerJoint:-1;}}
+namespace emitterTest {
+ using u8=unsigned char;
+ namespace fp{using ::fp::armsD;static u8 actor[2]{};static u8 *node=actor;}
+ namespace aud{
+ @EMITTER@
+ }
+ @SELECT@
+}
 static bool ours(u64 obj){return obj==OBJ_SHEATH||obj==OBJ_SW[0]||obj==OBJ_SW[1];}
 static bool sheathedSwordJoint(int j,bool bow){return j==591||j==592||(j==637&&!bow);}
 static std::atomic<int>g_cineCur{0};static std::atomic<u64>nativeLightAt{0};
@@ -150,6 +158,16 @@ int wmain(int argc,wchar_t**argv){
  @FITINIT@
 
  const wchar_t*ini=argv[1];float lightExpected=(float)_wtof(argv[2]),heavyExpected=(float)_wtof(argv[3]);int draw=_wtoi(argv[4]);native=_wtoi(argv[5])?700:0;
+ {
+  namespace et=emitterTest;
+  et::aud::noteJin(101,637,et::fp::node);
+  clockNow+=20;et::aud::noteJin(102,637,et::fp::node);
+  check(et::jinWeaponObj()==102,"prefer current emitter on the same joint");
+  ++et::fp::node;check(!et::jinWeaponObj(),"actor replacement retires stale context");
+  for(unsigned i=0;i<90;++i){++clockNow;et::aud::noteJin(200+i,561,et::fp::node);}
+  check(et::jinWeaponObj()==289,"emitter table stays live after more than 32 replacements");
+  clockNow+=1600;check(!et::jinWeaponObj(),"expired native object cannot mute fresh draws");
+ }
  auto narrow=[](const wchar_t*s){std::wstring t(s);return std::string(t.begin(),t.end());};
  // Persistence uses the same byte-level patcher that backs the launcher's Save action.
  const auto patch=ini::patch("[gotvr]\r\nsound_v=1\r\nunrelated=unchanged\r\n",
@@ -185,6 +203,16 @@ int wmain(int argc,wchar_t**argv){
    check(find(4,OBJ_SHEATH,11) && !g_ourSndUntil && !g_ourSndObj,"fallback draw releases the old hidden native emitter");
    calls.clear();clockNow+=30;swordTick(sword::S_DRAWING,8,at);
    check(!find(1,old),"fallback draw never moves the prior native weapon emitter");native=old;
+   swordTick(sword::S_DRAWN,40,at);calls.clear();clockNow+=120;
+   swordTick(sword::S_SHEATHING,40,at);swordTick(sword::S_SHEATHED,0,at);
+   check(count(4)==1&&find(4,old,12),"frame gap at sheathe completion posts once");
+   calls.clear();clockNow+=120;refuseNext=1;
+   swordTick(sword::S_DRAWING,0,at);swordTick(sword::S_DRAWN,40,at);
+   check(count(4)==2&&find(4,old,11)&&find(4,OBJ_SHEATH,11)&&find(6,OBJ_SHEATH)&&!g_ourSndObj,
+         "rejected native emitter retries the private listener and closes the exception");
+   calls.clear();clockNow+=120;
+   swordTick(sword::S_SHEATHED,0,at);swordTick(sword::S_DRAWING,2,at);swordTick(sword::S_DRAWN,40,at);
+   check(count(4)==2&&!count(5),"instant sheathe rings out independently of the next draw");
  }
  calls.clear();clockNow+=1000;
  const bool l=swing(9,false,at,60,true);
@@ -629,6 +657,8 @@ for tag,value in {
  'VOLFNS':'\n'.join(block(n) for n in ('static bool onsetWhoosh(','static float speedBlend(','static float swingVol(','static float volFloor(','static bool realSwing(','static int snapSound(')),
  'VOICE':s[s.index('struct SwingVoice {'):s.index('static void copyWeaponAudioContext(u64 source,u64 target);')],
  'TICK':block('static void swordTick(int state,'),
+ 'EMITTER':s[s.index('static std::atomic<u64> jObj[32]'):s.index('static int jinJointOf(u64 id)')],
+ 'SELECT':block('static bool weaponJoint(int j)')+'\n'+block('static u64 jinWeaponObj()'),
  'SWING':block('static bool swing(float speedMs,'),
  'DISPATCH':block('static bool dispatchSwingSound('),
  'HIDDEN':hidden,'MIGRATE':block('if (GetPrivateProfileIntW(L"gotvr", L"sound_v", 0, ini) < 2)'),

@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include "gpu_conditions.h"
 
 namespace gpu_load {
 struct Program { unsigned pid = 0; double sum = 0, peak = 0; unsigned n = 0; };
@@ -45,6 +46,9 @@ struct Sampler {
     std::atomic<bool> stop{false};
     std::atomic<unsigned> failed{0};    // samples Windows did not hand over (the counter list larger than the buffer, or an error)
     LUID adapter{}; HANDLE thread = nullptr;
+    char adapterName[192]{};
+    gpu_conditions::Reading conditions[6]{};
+    unsigned nextCondition=0;
     char why[160] = "";
     typedef PDH_STATUS (WINAPI *OpenQ)(LPCWSTR, DWORD_PTR, PDH_HQUERY *);
     typedef PDH_STATUS (WINAPI *AddC)(PDH_HQUERY, LPCWSTR, DWORD_PTR, PDH_HCOUNTER *);
@@ -68,6 +72,9 @@ struct Sampler {
         const DWORD bufSize = 4u << 20; unsigned char *buf = (unsigned char *)malloc(bufSize); LARGE_INTEGER f; QueryPerformanceFrequency(&f);   // heap: a static of an inline function made the exe 4 MB larger
         if (!buf) { closeQ(q); fail("no memory for the counter list", 0); return; }
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        gpu_conditions::Monitor monitor;
+        monitor.initGpu(adapterName);
+        monitor.initWifi();
         while (!stop.load()) {
             for (int i = 0; i < 10 && !stop.load(); i++) Sleep(100);
             if (stop.load()) break;
@@ -89,8 +96,10 @@ struct Sampler {
                 const PDH_FMT_COUNTERVALUE_ITEM_W *it = (const PDH_FMT_COUNTERVALUE_ITEM_W *)buf; wchar_t want[64];
                 swprintf(want, 64, L"luid_0x%08lx_0x%08lx", (unsigned long)adapter.HighPart, (unsigned long)adapter.LowPart);
                 for (DWORD i = 0; i < count; i++) if (it[i].szName && !_wcsnicmp(it[i].szName, want, wcslen(want))) mem = (double)it[i].FmtValue.largeValue / 1073741824.0; }
+            const auto reading=monitor.read();
             QueryPerformanceCounter(&b); const double cost = (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)f.QuadPart;
             AcquireSRWLockExclusive(&lock);
+            conditions[nextCondition]=reading;nextCondition=(nextCondition+1)%6;
             win.samples++; win.all3dSum += one.all3dSum; if (one.all3dSum > win.all3dPeak) win.all3dPeak = one.all3dSum;
             win.encSum += one.encSum; if (one.encSum > win.encPeak) win.encPeak = one.encSum;
             win.otherAdapterSum += one.otherAdapterSum; if (one.otherAdapterSum > win.otherAdapterPeak) win.otherAdapterPeak = one.otherAdapterSum;
@@ -99,7 +108,18 @@ struct Sampler {
         }
         closeQ(q); free(buf);
     }
-    void start(LUID luid) { if (thread) return; adapter = luid; thread = CreateThread(nullptr, 0, entry, this, 0, nullptr); if (!thread) fail("the sampling thread could not be started", (long)GetLastError()); }
+    void start(LUID luid,const wchar_t *gpuName=nullptr) {
+        if(thread)return;
+        adapter=luid;
+        if(gpuName)WideCharToMultiByte(CP_UTF8,0,gpuName,-1,adapterName,sizeof adapterName,nullptr,nullptr);
+        thread=CreateThread(nullptr,0,entry,this,0,nullptr);
+        if(!thread)fail("the sampling thread could not be started",(long)GetLastError());
+    }
+    void history(gpu_conditions::Reading (&out)[6]){
+        AcquireSRWLockShared(&lock);
+        for(unsigned i=0;i<6;++i)out[i]=conditions[(nextCondition+i)%6];
+        ReleaseSRWLockShared(&lock);
+    }
     void end() { stop = true; if (thread) { WaitForSingleObject(thread, 2000); CloseHandle(thread); thread = nullptr; } }
     // One line for the last window; false = nothing to say (not running yet / no sample).
     bool report(char *out, size_t cap) {

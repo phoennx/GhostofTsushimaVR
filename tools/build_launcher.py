@@ -8,11 +8,13 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import launcher_buglog
 
 root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--compiler', type=Path, required=True)
 parser.add_argument('--output', type=Path, default=root / 'launcher/dist/GoTVRLauncher')
+parser.add_argument('--buglog', type=Path, help='UTF-8 GIT-BUGLOG.txt for page one of First steps (auto-detected in the owner checkout)')
 parser.add_argument('--tests', action='store_true', help='run isolated native tests against fixtures')
 parser.add_argument('--test-dir', type=Path, help='parent for temporary fixture game folders, useful for long Windows checkout paths')
 parser.add_argument('--cheeky-runtime', type=Path, help='package the verified v0.6.3 GoTVR runtime (afw3: AFW, native stereo and center motion)')
@@ -79,6 +81,7 @@ ui = out / 'ui/launcher'
 ui.mkdir(parents=True, exist_ok=True)
 for name in ('index.html', 'app.js', 'native.js', 'launcher.css', 'theme.css', 'catalog.js', 'crash-report.js', 'guide.js'):
     shutil.copy2(src / 'ui' / name, ui / name)
+launcher_buglog.build(ui, args.buglog)
 shutil.copytree(src / 'ui/assets', ui / 'assets', dirs_exist_ok=True)
 (ui / 'defaults').mkdir(exist_ok=True)
 for name in ('owner-defaults.ini', 'owner-defaults.js'):
@@ -143,6 +146,7 @@ if args.single_exe:
         obj / 'launcher_single.res', '-o', single, *libs)
     print(f'Single-file launcher written to {single} ({single.stat().st_size:,} bytes; {len(names)} files embedded).')
 if args.tests:
+    run(sys.executable, root / 'tools/launcher_buglog_test.py')
     runner = [] if os.name == 'nt' else ['wine']   # the tests are Windows programs
     test_parent = args.test_dir.absolute() if args.test_dir else obj
     test_parent.mkdir(parents=True, exist_ok=True)

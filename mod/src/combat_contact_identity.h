@@ -4,6 +4,20 @@
 namespace combat_contact {
 using Time = std::uint64_t;
 
+// Turning the stick rotates world poses. It cannot change the tracked tip
+// relative to the headset. Keep that local history alive while circling an
+// opponent, but don't turn this into permission for an assisted step or
+// an untargeted attack. Snap turns and draws still suppress recognition.
+struct SwingGate {
+    bool observe, assist;
+    bool localOnly() const { return observe && !assist; }
+};
+inline SwingGate swingGate(Time now, Time draw, Time turn, bool smooth, bool adultTracked) {
+    const bool drawn=now>=draw && now-draw>=600;
+    const bool steady=now>=turn && now-turn>=350;
+    return {drawn && (steady || (smooth && adultTracked)), drawn && steady};
+}
+
 // The detector may revise a motion onset while it gathers enough travel to
 // recognize a swing. Keep the physical contact identity through that revision.
 struct BladePass {

@@ -25,7 +25,7 @@ if meter:
     # The three real decisions that can consume or discard a follow-up.
     guard_plan = line("gdw::cfg.mode >= gdg::M_GAME && !g_playFlat && gdw::ready && guardApplies(src, false) && reg[i]").split("{")[0]
     dodge = line("&& sidestep::judge(i))").split("{")[0]
-    fallback = line("&& !dyingGuardOpen(i)) {   // 0.18.93").split("{")[0]
+    fallback = line("!dyingGuardOpen(i)").split("{")[0]
 else:
     meter_code = "void confirmedBreak(int,u8*,u64){} bool brokenFor(int,u64){return false;}"
     pre = post = decl = ""
@@ -46,7 +46,7 @@ src = r"""
 using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;
 constexpr int NR=3; alignas(16) static u8 actors[NR][0x1A00]{};
 static u8* reg[]={actors[0],actors[1],actors[2]};static u32 regGen[]={4,5,6};
-static bool g_playFlat=false;static u64 now=0;static u64 GetTickCount64(){return now;}
+struct {bool due=false;}flurry;static bool g_playFlat=false;static u64 now=0;static u64 GetTickCount64(){return now;}
 static bool readable(const void*p,int){return p!=nullptr;}
 static float rdF(const void *p){float f;std::memcpy(&f,p,4);return f;}
 static void put(u8 *p,float f){std::memcpy(p,&f,4);}
@@ -141,7 +141,10 @@ int main(){
  put(reg[1]+0x1980,0);fbEn=reg[2];check(eg::brokenFor(1,now+5),"delayed native posture completion recognized");
  check(fbEn.load()==reg[2],"another actor's pending guard preserved");
  check(!eg::brokenFor(1,now-1) && !eg::brokenFor(1,now+1500),"time validity and original expiry");
+ check(eg::brokeSince(1,reg[1],regGen[1],now,now+1610),"broken guard never returns for the end of the old combo");
+ check(!eg::brokeSince(1,reg[1],regGen[1],now+1,now+1610),"older break cannot cancel a fresh block");
  ++regGen[1];check(!eg::brokenFor(1,now+6),"recycled record cannot inherit a break");
+ check(!eg::brokeSince(1,reg[1],regGen[1],now,now+1610),"a recycled slot cannot inherit a prior break");
  put(reg[2]+0x1980,0);check(!eg::brokenFor(2,now),"an unobserved zero never opens a new enemy");
  put(reg[2]+0x1980,25);block(2,0);put(reg[2]+0x197C,100);put(reg[2]+0x1980,0);
  check(!eg::brokenFor(2,now+1),"changed meter cannot confirm delayed depletion");

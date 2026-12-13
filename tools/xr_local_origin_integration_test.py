@@ -44,6 +44,8 @@ cpp=r'''
 #include "xr_local_origin.h"
 #include "render_tracking.h"
 #include "native_candidate_lease.h"
+#include "afw_ticket_pair.h"
+static afw_ticket_pair::History afwTicketPairs;
 using u32=uint32_t;using u64=uint64_t;
 namespace first_steps_host { static XrPosef rawHead{};static u32 origin=0;static unsigned focusLoss=0;static void noFocus(){++focusLoss;} }
 static GvShared storage{},*S=&storage;static xr_local_origin::Timeline localOrigin;
@@ -75,7 +77,7 @@ static bool publishFrame(XrTime display,XrTime requested,bool validHead=true,boo
 ''' + publication + r'''
     assert(!(S->poseSeq&1)&&!(S->inSeq&1));return S->poseValid;
 }
-static std::atomic<int> m_recenter{0};static std::atomic<u64> nMetaRecenters{0};
+static std::atomic<bool> g_manualCenterRequested{false};static std::atomic<int> m_recenter{0};static std::atomic<u64> nMetaRecenters{0};
 static int g_flatCut=0,moves=0,reseeds=0;static std::atomic<u32> g_consumedLocalOrigin{0};
 namespace occ{static void reseed(){++reseeds;}}
 namespace vrin{static void moveCapture(int ms){assert(ms==150);++moves;}void recenterView();}
@@ -159,7 +161,7 @@ int main(){
     assert(publishFrame(1002,1032) && S->hostRecenterSeq==1 && S->displayTime==1032 && xin::stillness.previous==0); // event poseValid=false is irrelevant
     assert(cache.read(*S,7,sample)==render_tracking::Result::matched && sample.localOrigin==1);
     assert(sample.head.p[0]==1 && sample.eye[0].p[0]==1 && sample.eye[1].p[0]==1 && sample.hand[0].grip.p[0]==1 && sample.inputTime==sample.time);
-    consumeFrame(sample);consumeFrame(sample);assert(nMetaRecenters==1 && moves==1 && m_recenter==1);
+    consumeFrame(sample);consumeFrame(sample);assert(nMetaRecenters==1 && moves==1 && m_recenter==1 && g_manualCenterRequested);
     eventArrival(owner,XR_REFERENCE_SPACE_TYPE_LOCAL,1200);eventArrival(owner,XR_REFERENCE_SPACE_TYPE_LOCAL,1100);
     assert(publishFrame(1150,1190) && S->hostRecenterSeq==3); // out-of-order arrival, chronological consumption
     assert(publishFrame(1250,1260) && S->hostRecenterSeq==2);

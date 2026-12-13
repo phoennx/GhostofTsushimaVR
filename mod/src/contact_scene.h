@@ -4,6 +4,7 @@
 #include "contact_shape_snapshot.h"
 #include "contact_motion.h"
 #include <memory>
+#include <cstring>
 
 // Owned immutable collision geometry. Native memory is read only by preparation,
 // never by the IK query. The engine adapter supplies verified lifetime, owner
@@ -12,6 +13,25 @@ namespace contact_scene {
 using namespace contact_geometry;
 using Triangle=contact_solid_mesh::Triangle;
 enum class Form { Mesh,Ellipsoid,Capsule };
+// Recovery casts from a point inside a solid cost up to 42 tree walks. The
+// same start is used by many panel / digit casts and by the IK retries. Cache
+// only the exact solid-origin classification during one pose. Retaining the
+// immutable snapshot prevents address reuse after a late world replacement.
+struct OriginMemo {
+    using Tree=contact_shape_snapshot::Snapshot;
+    struct Entry {std::shared_ptr<Tree> tree;V from{};Status state{};Touch hit{};};
+    inline static thread_local OriginMemo *current=nullptr;
+    OriginMemo *previous=current;
+    Entry slots[128];
+    OriginMemo(){current=this;}
+    ~OriginMemo(){current=previous;}
+    OriginMemo(const OriginMemo&)=delete;
+    Entry &lookup(const Tree *tree,V at) {
+        const auto bits=[](float x){uint32_t word;std::memcpy(&word,&x,sizeof word);return word;};
+        const auto key=bits(at.x)*73856093u^bits(at.y)*19349663u^bits(at.z)*83492791u;
+        return slots[((key>>15)^key^(uintptr_t(tree)>>5))&127u];
+    }
+};
 struct Surface {
     uint64_t id=0;Kind kind=Kind::World;Form form=Form::Mesh;
     contact_material::Kind sound=contact_material::Kind::None;
@@ -41,11 +61,7 @@ struct Surface {
     bool moving=false;
     bool bodyHistory=false;uint64_t bodyPreviousTime=0,bodyTime=0;
     V bodyPreviousA{},bodyPreviousB{};float bodyPreviousRadius=0;
-    Status sweep(const Sweep &s,Touch &hit)const{
-        if(solidTree){
-            float entry=0;
-            if(traceSolid ? !contact_mesh::intersects(traceBounds,s.from,s.to,s.radius,1,entry) :
-                            !mesh.intersectsPath(s.from,s.to,s.radius))return Status::Miss;
+    Status solidOrigin(const Sweep &s,Touch &hit)const{
             contact_bsp::Result inside;
             if(contact_bsp::candidate(contact_shape_snapshot::Snapshot::readPlane,solidTree.get(),solidTree->root,
                s.from,s.from,0,inside)!=contact_bsp::ResultCode::Ok)return Status::Invalid;
@@ -76,6 +92,24 @@ struct Surface {
                     }
                 }
                 return found?Status::Hit:Status::Invalid;
+            }
+            return Status::Miss;
+    }
+    Status sweep(const Sweep &s,Touch &hit)const{
+        if(solidTree){
+            float entry=0;
+            if(traceSolid ? !contact_mesh::intersects(traceBounds,s.from,s.to,s.radius,1,entry) :
+                            !mesh.intersectsPath(s.from,s.to,s.radius))return Status::Miss;
+            if(auto *memo=OriginMemo::current){
+                auto &slot=memo->lookup(solidTree.get(),s.from);
+                if(slot.tree!=solidTree || slot.from.x!=s.from.x || slot.from.y!=s.from.y || slot.from.z!=s.from.z){
+                    slot.tree=solidTree;slot.from=s.from;slot.state=solidOrigin(s,slot.hit);
+                }
+                if(slot.state==Status::Hit)hit=slot.hit;
+                if(slot.state!=Status::Miss)return slot.state;
+            }else{
+                const auto state=solidOrigin(s,hit);
+                if(state!=Status::Miss)return state;
             }
             if(traceSolid)return contact_bsp::surfaceSweep(contact_shape_snapshot::Snapshot::readPlane,
                 solidTree.get(),solidTree->root,s.from,s.to,s.radius,hit);
@@ -941,6 +975,11 @@ inline bool query(void *opaque,const Sweep *sweeps,unsigned count,Hit *out){
             }
             if(ctx.staticWorldOnly&&(surface->kind!=Kind::World||surface->moving||surface->bodyHistory))continue;
             if(ctx.externalOnly&&surface->kind==Kind::Player)continue;
+            // Only the primary handle against its own lower arm, and only
+            // for the moving sample. Upper arm, opposite arm and chest stay solid.
+            if(s.part==Part::Weapon&&s.patch&&s.patch->gripHardware&&s.patch->swingForearm&&
+               surface->kind==Kind::Player&&surface->attachedHandMask==s.patch->swingForearm&&
+               (surface->id&31u)==(s.patch->swingForearm==2?6u:2u))continue;
             if(s.part==Part::Hand&&(surface->attachedHandMask&ctx.handMask))continue;
             if(s.part==Part::Weapon&&(surface->attachedHandMask&ctx.posedWeaponArms))continue;
             if(!(surface->parts&(s.part==Part::Hand?1u:2u))||!accepts(s.part,surface->kind,ctx.hands,ctx.weapons))continue;

@@ -1,5 +1,5 @@
 // The renderer keeps the original PSO. Select a private variant only for the
-// exact captured particle programs when presenting paired VR frames.
+// exact captured particle programs when rendering stereo source views.
 namespace stereoParticles {
 #include "particle_spark_phase.inc"
 #include "particle_rain_phase.inc"
@@ -127,11 +127,15 @@ static ID3D12PipelineState *build(u8 *object,ID3D12PipelineState *original) {
 
 static ID3D12PipelineState *resolve(u8 *object) {
     auto *original=resolveNative(object);
-    if(!original || g_flatRender.load(std::memory_order_relaxed) || g_afw.load(std::memory_order_relaxed) ||
+    if(!original || g_flatRender.load(std::memory_order_relaxed) ||
        *reinterpret_cast<u8 **>(object)!=g_base+GV_RVA(0x111a150)) return original;
     const auto vsBytes=*reinterpret_cast<const SIZE_T *>(object+0xf0);
     const auto psBytes=*reinterpret_cast<const SIZE_T *>(object+0x100);
     if((vsBytes!=6748 || psBytes!=5556) && (vsBytes!=4188 || psBytes!=12412)) return original;
+    // AFW advances simulation at every source render. These geometry shaders
+    // correct only the current draw's subpixel phase using its own view constants.
+    // Never share particle state, origin or a previous tick's transform here.
+    if(g_afw.load(std::memory_order_relaxed) && taa::rainColor::mode()!=3) return original;
     for(auto &v:cache) {
         auto *key=v.original.load(std::memory_order_acquire);
         if(key==original) return v.paired?v.paired:original;

@@ -39,7 +39,7 @@ static void load(const wchar_t *dir) {
 static bool init() {
     // A swapchain alone is not a usable effect: all three uploads must exist.
     if (tried) return sc.sc != XR_NULL_HANDLE && up[0] && up[1] && up[2]; tried = true;
-    if (!makeChain(sc, W, H, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)) { logf("combat feedback: no swapchain -> no vignette"); return false; }
+    if (!makeOverlayChain(sc, W, H)) { logf("combat feedback: no swapchain -> no vignette"); return false; }
     swapRB = typeless(sc.fmt) != DXGI_FORMAT_B8G8R8A8_TYPELESS;
     D3D12_RESOURCE_DESC td = sc.img[0]->GetDesc(); u32 rows = 0; u64 rowSize = 0; dev->GetCopyableFootprints(&td, 0, 1, 0, &fp, &rows, &rowSize, &upSize);
     D3D12_HEAP_PROPERTIES hpp{}; hpp.Type = D3D12_HEAP_TYPE_UPLOAD;

@@ -2,6 +2,7 @@
 #include "combat_policy.h"
 #include "blow_times_seed.h"
 #include "melee.h"
+#include "attack.h"
 #include <cstdio>
 #include <initializer_list>
 
@@ -10,7 +11,107 @@ static void check(bool ok,const char *description) {
     if(!ok) { ++errors; std::printf("FAIL %s\n",description); }
 }
 
+// Same six cuts, including full exits, with and without the old stick-turn
+// suppression. Contacts use QPC. Recognition is published on the game clock.
+static void circlingGeneral(int hz,bool two,bool old,bool fromStart,int offset,bool stationary=false) {
+    using namespace combat_contact;
+    melee::Core blade{}; melee::Cfg cfg{}; cfg.oneTarget=0; cfg.contactCm=10;
+    atk::Intent intent{}; atk::Cfg ac{};
+    cfg.minSpeed=ac.minSpeed=1.8f; cfg.minTravelCm=ac.minTravelCm=14;
+    melee::Target t{}; t.id=t.owner=5; t.a={0,0,0}; t.b={0,0,170}; t.r=26;
+    BladePass pass{}; melee::Hit out[2]{};
+    int strikes=0, events=0; Time last=0;
+    for(int frame=0;frame<hz*5;++frame){
+        const int elapsed=(frame*1000)/hz, time=elapsed-210;
+        const int cycle=time<0?0:time/750, part=time<0?0:time%750;
+        const float x=stationary ? -88.f : cycle>=6 ? -88.f :
+            (cycle%2?-1.f:1.f)*(-88.f+176.f*fminf(1.f,part/320.f));
+        const Time gt=8954000+elapsed, now=Time(int(gt)+offset), turn=fromStart||time>550?gt:0;
+        const auto gate=swingGate(gt,gt-1100,turn,true,true);
+        const bool allow=old?gt-turn>=350:gate.observe;
+        const atk::V3 hands[2]={{x,-66,90},{x,-55,90}};
+        const auto ev=intent.step(now,{x,50,90},hands,two,0,ac,allow);
+        const bool recognized=(ev&atk::E_SWING)!=0;
+        if(allow)t.stroke=pass.sample(now,intent.motionAt,intent.swingBeganAt,recognized,
+                                      intent.armed,intent.lastSpeed<ac.rearmSpeed,intent.turns,cfg.rearmMs);
+        if(recognized){
+            t.swingAt=gt; ++events;
+            if(turn)check(!gate.assist,"circling cannot initiate an automatic step");
+        }
+        t.swingClockNow=gt; t.reeval=t.reevalPass=gt-t.swingAt<400;
+        const int n=blade.step(now,{x,-55,90},{x,50,90},&t,1,cfg,out,2);
+        if(n && !old) {
+            check(n==1 && t.stroke && t.stroke!=last,"one distinct pass per cut");
+            last=t.stroke;
+        }
+        strikes+=n;
+    }
+    if(stationary)check(!events && !strikes,"stick motion alone makes no stroke");
+    else if(old && fromStart)check(events==0 && !t.stroke,"turning from the draw loses recognition in prior build");
+    else if(old)check(events==1 && strikes==1 && blade.sameStroke>=5,"stale pass reproduced after turning mid-fight");
+    else if(events!=6 || strikes!=6) {
+        std::printf("circling %d Hz two=%d turnFromStart=%d events=%d contacts=%d\n",hz,two,fromStart,events,strikes);
+        check(false,"all six distinct cuts connect once each");
+    }
+}
+
+// At 144-165 Hz the eight most recent samples may contain just 11 cm
+// of an uninterrupted 25 cm stroke. Use measured travel only for the
+// qualifying contact. A higher frequency cannot grant speed, reach or timing.
+static void shortHistory() {
+    enum Case {Aligned,OlderPass,LostTracking,NoTravel,NoBody,ApproachingEnemy,
+               Reversal,ReachChange,Expired,Unrecognized,RecentDefense,OtherMode,
+               Charged,NoIntersection,Slow,Count};
+    for(int scenario=0;scenario<Count;++scenario) {
+        melee::Core core{};melee::Cfg cfg{};melee::Target t{};melee::Hit out[2]{};
+        cfg.oneTarget=0;cfg.bladeSkipCm=15.f;cfg.minSpeed=1.8f;
+        cfg.minTravelCm=14.f;cfg.rigidArc=scenario!=OtherMode;
+        cfg.contactCm=10;cfg.sweepMs=1;
+        t.a={0,0,0};t.b={0,0,170};t.r=26;t.id=t.owner=42;
+        t.stroke=1000;t.swingAt=1000;t.reeval=scenario!=ApproachingEnemy;
+        t.reevalPass=scenario!=RecentDefense;
+        cfg.measuredPass=scenario==OlderPass?999:scenario==Unrecognized?0:t.stroke;
+        int count=0;
+        for(int i=0;i<=16;++i){
+            const uint64_t now=1000+i*6;
+            const float x=-56.f+1.5f*i;
+            const float bodyX=scenario==NoTravel?x+56.f:0.f;
+            const melee::V3 body{bodyX,0,0};
+            const float offset=scenario==Reversal&&i<9?-32.f:
+                scenario==Slow?-35.f+.03f*i:scenario==NoIntersection?x-16.f:x;
+            if(i==9 && scenario==LostTracking)core.reset();
+            // Before a fresh eight-sample history exists, no target is
+            // offered. The established post-hitch speed estimate is separate.
+            const int targets=(scenario==LostTracking && i<16)?0:1;
+            const float length=scenario==ReachChange&&i<9?111.f:105.f;
+            t.swingClockNow=now;
+            if(scenario==Expired)t.stroke=cfg.measuredPass=1080;
+            count+=core.step(now,{offset,-55,90},{offset,-55+length,90},&t,targets,cfg,out,2,{},
+                             scenario==NoBody?nullptr:&body,scenario==Charged?t.stroke:0);
+        }
+        if(scenario==Aligned) {
+            check(count==1 && out[0].stroke==t.stroke && out[0].travel>=14.f &&
+                  std::fabs(out[0].speed-2.5f)<.005f,"measured short history recovers exactly one contact at unchanged speed");
+        } else {
+            if(count)std::printf("unexpected high-rate hit, condition %d\n",scenario);
+            check(count==0,"unqualified history is never a hit");
+        }
+    }
+}
+
 int main() {
+    shortHistory();
+    using combat_contact::swingGate;
+    for(int hz:{18,19,20,21,23,24,30,36,45,60,72,80,90,100,120,144})for(bool two:{false,true})for(int offset:{-262,0,262}){
+        for(bool fromStart:{false,true}){
+            circlingGeneral(hz,two,true,fromStart,offset);
+            circlingGeneral(hz,two,false,fromStart,offset);
+        }
+        circlingGeneral(hz,two,false,true,offset,true);
+    }
+    check(!swingGate(1000,401,1000,true,true).observe && swingGate(1000,400,1000,true,true).localOnly(),"draw protection");
+    check(!swingGate(1000,0,651,false,true).observe && swingGate(1000,0,650,false,true).assist,"snap-turn protection");
+    check(!swingGate(1000,0,999,true,false).observe && swingGate(1000,0,650,true,false).assist,"lesson unchanged");
     int enemy[2]{};
     {
         using namespace combat_contact;

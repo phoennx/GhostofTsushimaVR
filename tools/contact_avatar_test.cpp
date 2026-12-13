@@ -105,6 +105,17 @@ static void checkSeatedFingers(){
     detached=seat;detached.hand[1].item++;assert(!fit(detached,seat.hand[0].palm));
     detached=seat;detached.hand[0].wrist.y+=.008f;assert(!fit(detached,seat.hand[0].palm));
     seat.hand[0].palm.x=.82f;assert(!fit(seat,seat.hand[0].palm));
+    // Two wrapped hands can be separated in two axes. A bend in the
+    // supporting elbow must not turn an unchanged fingertip into a block.
+    seat.hand[0].wrist={.84f,.07f,0};
+    assert(!fit(seat,seat.hand[0].palm));
+    seat.gripTaken[0]=seat.gripTaken[1]=true;
+    assert(fit(seat,seat.hand[0].palm));
+    detached=seat;detached.gripTaken[0]=false;
+    assert(!fit(detached,seat.hand[0].palm));
+    assert(!fit(seat,{.82f,.030f,0}));
+    seat.hand[0].palm.x=.769f;
+    assert(!fit(seat,seat.hand[0].palm));
     puts("PASS: a joined sword preserves only existing fingertip contact at the gripping wrist");
 }
 static void testPosedArmHistory(){
@@ -447,6 +458,35 @@ int main(){
     assert(falseOverlap); // the previous sampled validator rejects this clear native-sized grip
     item.weapon[0].a.y-=.003f;item.weapon[0].b.y-=.003f;
     assert(!clearFinal(gripRig,held,solved)); // actual forearm penetration is still refused
+    {
+        // Flexing a held pommel back onto its own lower arm can pass the sweep
+        // then fail the final pose check even in open space.
+        auto carried=held;
+        carried.playerBlade=true;
+        auto &hand=carried.hand[1];
+        auto &handle=hand.weapon[0];
+        const auto &right=gripBody.part[6];
+        const V axis=sub(right.b,right.a);
+        hand.wrist=hand.palm=right.b;
+        handle={add(right.a,mul(axis,.36f)),right.b,.014f,.22f,true};
+        assert(!clearFinal(gripRig,carried,solved)); // resting, beyond the normal wrist seat
+        carried.swinging=true;
+        assert(clearFinal(gripRig,carried,solved));
+        carried.swinging=false;
+        assert(!clearFinal(gripRig,carried,solved)); // stopped
+        carried.swinging=true;
+        handle.gripHardware=false;
+        assert(!clearFinal(gripRig,carried,solved)); // blade on same arm
+        handle={add(forearm.a,mul(line,.36f)),forearm.b,.014f,.22f,true};
+        assert(!clearFinal(gripRig,carried,solved)); // independent left forearm
+        carried.support=true;
+        auto both=solved;both.valid[0]=true;
+        assert(!clearFinal(gripRig,carried,both)); // still deflect the independent elbow
+        handle={add(right.a,mul(axis,.36f)),right.b,.014f,.22f,true};
+        assert(clearFinal(gripRig,carried,both)); // primary wrist remains coupled
+        hand.weapon[1]=handle;hand.weapons=2;
+        assert(!clearFinal(gripRig,carried,both)); // guard still blocked
+    }
     // Both wrists can be legitimately wrapped around a handle. The pad of
     // one hand is still a solid obstacle for the other forearm up the shaft.
     {

@@ -38,9 +38,9 @@ static XrResult XRAPI_CALL apply(XrSession,const XrHapticActionInfo *i,const XrH
 }
 static XrResult XRAPI_CALL stop(XrSession,const XrHapticActionInfo *i) {events.push_back({side(i),true,0,0,clockMs});return stopResult;}
 static void run(u64 now,bool focused=true) {events.clear();clockMs=now;++frames;xin::frame((XrTime)now*1000000,focused,[](auto publish){publish();});}
-static void pulse(int h,float amp,u32 ms,u64 issued=0,bool freshContact=false) {
+static void pulse(int h,float amp,u32 ms,u64 issued=0,bool freshContact=false,bool confirmed=false) {
     auto &stamp=S->pulseClock[h];gvWriteBegin(&stamp.sequence);stamp.issuedMs=(u32)(issued?issued:clockMs);
-    S->hapPulseAmp[h]=amp;S->hapPulseMs[h]=ms;++S->hapPulseSeq[h];gvPulseWriteEnd(&stamp.sequence,freshContact);
+    S->hapPulseAmp[h]=amp;S->hapPulseMs[h]=ms;++S->hapPulseSeq[h];gvPulseWriteEnd(&stamp.sequence,freshContact,confirmed);
 }
 static void reset() {
     std::memset(S,0,sizeof *S);xin::hapOn[0]=xin::hapOn[1]=false;xin::hapSeen[0]=xin::hapSeen[1]=0;
@@ -56,6 +56,23 @@ int main() {
     xin::handPath[0]=1;xin::handPath[1]=2;for(int a=0;a<xin::A_N;a++)xin::act[a]=(XrAction)(uintptr_t)(100+a);
     xin::sSync=sync;xin::sBool=booleanState;xin::sFloat=scalar;xin::sVec2=vec;xin::sPose=pose;xin::sHapOn=apply;xin::sHapOff=stop;
     reset();u64 start=clockMs;
+    // Right-hand write appears after the host takes its frame timestamp.
+    pulse(1,1.f,90,start+16);run(start);CHECK(events.empty());
+    run(start+16);applied(1,1.f,90);run(start+17);CHECK(events.empty());
+    for(unsigned age:{0u,16u,32u,47u,55u,63u,64u,65u,78u,120u}){
+        reset();start=clockMs;pulse(1,.9f,54,start,false,true);
+        CHECK((S->pulseClock[1].sequence&0x40000001)==0x40000000);
+        run(start+age);
+        if(age<=64){
+            applied(1,.9f,age<=30?54-age:24);
+            run(start+age+1);CHECK(events.empty());
+        }else CHECK(events.empty());
+    }
+    reset();start=clockMs;pulse(1,.9f,54,start,false,true);
+    run(start+10,false);run(start+16);CHECK(events.empty());
+    reset();start=clockMs;pulse(1,.9f,54,start,false,true);
+    pulse(1,.6f,45,start+1);CHECK(!(S->pulseClock[1].sequence&0x40000000));
+    run(start+44);applied(1,.6f,2);
     for(int tag:{0,1})for(u32 age:{0,19,21,25,34,35,80}){
         reset();start=clockMs;pulse(1,.08f,21,start,tag!=0);
         run(start+age);if(age<21)applied(1,.08f,21-age);

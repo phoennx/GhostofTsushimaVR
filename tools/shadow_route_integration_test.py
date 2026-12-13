@@ -14,6 +14,7 @@ helper='static bool privateMotionCurrent('
 helper=s[s.index(helper):s.index('\n}',s.index(helper))+2] if helper in s else ''
 velocity=body('static void hVelDo(u8 *aa, u8 *ctx, u8 *cam)','// 0.19.53 (owner')
 shadow=body('static void hP25Do(u8 *obj, u8 *ctx, u8 *ctx2, u8 *cam)','typedef void (*FnRes)')
+cut=s[s.index('static int cutBankEye('):s.index('typedef void (*FnVel)',s.index('static int cutBankEye('))]
 counter_names=set(re.findall(r'\b(p25\w+)(?:\+\+|\.load\(|\.fetch_add\()',shadow))
 counter_names.update(['p25Runs','p25Compute','p25Skip','p25Saves','p25FSaves','p25Restores',
                      'p25FRestores','p25CutBanked','p25CutRuns','p25FMissing','p25EngVel',
@@ -49,11 +50,16 @@ static std::atomic<int> g_zPhase{0},g_afw{0},g_dlssEyeChain{1},on{1},velSkip{1};
 static bool g_dlssShadowsPerEye=true,g_afwIni=false,g_depthLayer=false;
 static int eye=0,render=0,g_p25Exp=2;static float g_p25Mix=0,velDiffMax=0;
 static bool companionMissing=false;static int expectedInput=-2;
-struct Rep {int eye=0;alignas(float)u8 r2c0[192]{},r400[48]{};aer_jitter::ViewSample stamp{};};
+struct Rep {int eye=0;alignas(float)u8 r2c0[192]{},r400[48]{};aer_jitter::ViewSample stamp{};bool ok=true,afwCut=false,afwPrime=false;};
 static Rep currentRep;
-static int cutBankEye(const u8*,const Rep&,int){std::abort();}  // repFor always succeeds here
-static bool repFor(u8*,Rep &r){r=currentRep;r.eye=eye;return true;}
-static u8 *fakeCam(u8 *c,const Rep&){return c;}
+static std::atomic<int> g_camEye{0},g_flatRender{0};
+static int g_afwFixedEye=0;
+static constexpr unsigned CAMSZ=0x8d0;
+static aer_jitter::ViewSample temporalSample(const u8 *cam,int e){
+    return {(uintptr_t)cam,*(u32*)(g_base+RVA_FRAMECTR),7,3,e};
+}
+static bool repFor(u8*,Rep &r){r=currentRep;r.eye=eye;return r.ok;}
+''' + cut + r'''
 static ID3D12Resource mask,companion,motion,storage[8];
 struct TexSet {ID3D12Resource *src=nullptr,*t[2]{};bool ok[2]{};Desc desc;};
 static TexSet p25H,p25F,velo;
@@ -75,18 +81,22 @@ namespace shadow_history {
 static void save(ID3D12GraphicsCommandList *l,ID3D12Resource *d,ID3D12Resource *s){l->CopyResource(d,s);}
 static void restore(ID3D12GraphicsCommandList *l,ID3D12Resource *d,ID3D12Resource *s){l->CopyResource(d,s);}
 }
-namespace dlss {static bool active(){return true;}static bool velWanted(){return true;}}
+static std::atomic<int> g_mvAer{1},g_mvFix{1};
+static bool g_playFlat=false, g_zSF=false;
+namespace dlss {static bool active(){return true;}static bool ownMotion(){return true;}static bool velWanted(){return true;}}
 namespace ob {static bool isV2Ctx(u8*){return false;}static void noteVelV2(){}}
 namespace render_addons {static struct {bool guided(){return false;}}cfg;}
 namespace cap {static void onVel(u8*,u8*,u8*){}}
-namespace dep {static void onVel(u8*,u8*,u8*){}}
+namespace dep {static unsigned local=0,shared=0;static void onVel(u8*,u8*,u8*,bool publish=true){if(publish)++shared;else ++local;}}
 static bool gvDepthLayerBits(bool,bool){return false;}static bool gvDepthChains(bool){return false;}
 static void oVel(u8*,u8*,u8*){motion.owner=eye;}
 static bool perEyeShadows(){return true;}static bool p25OwnVel(){return true;}static bool p25PatchCam(){return false;}
 static void p25ResCount(ID3D12Resource *const[],int){}
 static int p25Last=-1;
 static bool oFalloc=false,tl_p25Gate=false;static u8 *tl_p25Block=nullptr;
-static void oP25(u8*,u8*,u8*,u8*){
+static bool freshPrivate=false;
+static void oP25(u8*,u8*,u8*,u8 *cam){
+    freshPrivate=cam!=camera && *(int*)(cam+0x7d8) && cam[0x7dc];
     if(render>=2 && !companionMissing)check(mask.owner==companion.owner,"mask and companion must come from the same eye before native pass");
     if(expectedInput!=-2)check(mask.owner==expectedInput&&companion.owner==expectedInput,"history input ownership matches the proved producer or remains untouched on refusal");
 }
@@ -104,7 +114,9 @@ int main(){
     const char *names[]={"native no FG","guided OFXR","optical OFXR","AER","AFW"};
     for(int m=0;m<5;++m){
         reset(m);*(u32*)(g_base+RVA_FRAMECTR)=12;
+        g_zSF=m<3;dep::local=dep::shared=0;
         hVelDo(g_base+RVA_AA_OBJ,context,camera);
+        check(dep::local==unsigned(m==3) && dep::shared==0,"without an OpenXR depth layer only AER requests internal depth");
         check(nativeVelocity.matches((uintptr_t)&motion,12,eye,currentRep.r2c0,currentRep.r400),"matching native velocity needs the same producer proof in every mode");
         std::printf("%s native motion: %s\n",names[m],caseFailures?"FAIL":"PASS");
         reset(m);velSkip=0;
@@ -138,6 +150,49 @@ int main(){
         g_dlssShadowsPerEye=false;render=0;hP25Do(nullptr,context,nullptr,camera);g_dlssShadowsPerEye=true;
         check(!p25H.ok[0]&&!p25H.ok[1]&&!p25F.ok[0]&&!p25F.ok[1]&&p25Last==-1,"skipped producer invalidates both histories in every mode");
         velSkip=1;std::printf("%s history route: %s\n",names[m],caseFailures?"FAIL":"PASS");
+    }
+    for(int first=0;first<2;++first){
+        reset(4);
+        for(int bad=0;bad<7;++bad) {
+            aer_camera_cut::AfwPrime probe;
+            const aer_jitter::ViewSample a{(uintptr_t)camera,20,7,3,first};
+            auto b=a;b.frame++;b.eye=1-first;
+            if(bad==0) b.eye=first;
+            if(bad==1) b.camera++;
+            if(bad==2) b.frame++;
+            if(bad==3) b.epoch++;
+            if(bad==4) b.cut++;
+            check(!probe.observe(true,true,a),"cut does not self-prime");
+            check(!probe.observe(bad!=5,bad==6,b),"ignore repeat, stale, non-AFW or new cut");
+            check(!probe.observe(true,false,b),"cut cannot replay late or twice");
+        }
+        g_camEye=first;*(int*)(camera+0x7d8)=1;
+        Rep invalid{};invalid.ok=false;invalid.afwCut=true;invalid.stamp=temporalSample(camera,first);
+        g_afwFixedEye=1;check(cutBankEye(camera,invalid,-1)<0,"fixed AFW cannot seed alternate banks");g_afwFixedEye=0;
+        check(cutBankEye(camera,invalid,0)<0,"transitional AFW cannot seed same-frame banks");
+        invalid.stamp.frame++;
+        check(cutBankEye(camera,invalid,-1)<0,"discard stale cut identity");
+        aer_camera_cut::AfwPrime prime;
+        p25H.ok[0]=p25H.ok[1]=p25F.ok[0]=p25F.ok[1]=true;
+        p25Last=1-first;
+        for(int n=0;n<3;++n) {
+            render=20+n;eye=first^(n&1);g_camEye=eye;
+            *(u32*)(g_base+RVA_FRAMECTR)=render;
+            *(int*)(camera+0x7d8)=n==0;
+            currentRep={};currentRep.ok=n!=0;currentRep.afwCut=n==0;
+            currentRep.stamp=temporalSample(camera,eye);
+            currentRep.afwPrime=prime.observe(true,n==0,currentRep.stamp);
+            if(n) hVelDo(g_base+RVA_AA_OBJ,context,camera);
+            hP25Do(nullptr,context,nullptr,camera);
+            check(p25Last==eye,"actual AFW eye owns its output after a cut");
+            check((*(int*)(camera+0x7d8)==(n==0)) && !camera[0x7dc],"game camera unchanged");
+            check(freshPrivate==(n==1),"fresh private camera only for immediate other eye");
+            if(!n) check(!p25H.ok[0]&&!p25H.ok[1]&&!p25F.ok[0]&&!p25F.ok[1],"drop pre-cut banks");
+            if(n==1) check(p25H.ok[first] && p25F.ok[first] && !p25H.ok[eye] && !p25F.ok[eye],"save only actual cut output");
+            if(n==2) check(mask.owner==first && companion.owner==first,"first returning eye restores only fresh cut output");
+            mask.owner=companion.owner=eye;
+        }
+        std::printf("AFW cut from %d: %s\n",first,caseFailures?"FAIL":"PASS");
     }
     std::free(g_base);std::printf("Actual shadow/velocity route integration: %d failures\n",failures);return failures?1:0;
 }

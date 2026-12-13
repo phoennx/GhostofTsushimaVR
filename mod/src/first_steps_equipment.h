@@ -260,7 +260,7 @@ struct Equipment {
     bool flameTick(const Sample& s,std::uint64_t now){
         const auto &l=s.h[0],&r=s.h[1];
         flameOnRail=false;
-        if(!l.valid||!r.valid){oil.st=0;oil.gripWas=true;return false;}
+        if(!l.valid||!r.valid){oil.cancel();return false;}
         flm::In in{};in.handOk=true;in.drawnInRight=blade.state==sword::S_DRAWN;
         in.available=true;in.lit=lit;in.grip=l.pressure();in.t=now;
         const auto guard=heldGuard(r);copy(in.hand,mul(l.p,100));copy(in.guard,mul(guard,100));

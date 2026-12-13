@@ -277,6 +277,22 @@ int main() {
         const int32_t partial[4]={0,328,2432,1776}, full[4]={0,0,2432,2432}, unset[4]{};
         ok &= !aer_pair_reprojection::fullImage(partial,2432,2432) &&
               aer_pair_reprojection::fullImage(full,2432,2432) && aer_pair_reprojection::fullImage(unset,2432,2432);
+        struct Depth { unsigned dW,dH; };
+        for (const auto size : {Depth{2496,2688},Depth{2688,2496},Depth{2432,2432}}) {
+            Depth eyes[2]={size,size};
+            int32_t rect[4]={0,0,int(size.dW),int(size.dH)};
+            auto compatible=[&]{return aer_pair_reprojection::compatible(rect,size.dW,size.dH,eyes,m);};
+            m[0].available=m[1].available=true;
+            ok &= compatible();
+            --rect[3];ok &= !compatible();
+            rect[3]=0;ok &= !compatible();
+            rect[3]=int(size.dH);
+            --eyes[1].dH;ok &= !compatible();
+            ++eyes[1].dH;
+            --eyes[0].dW;ok &= !compatible();
+            m[0].available=false;ok &= compatible(); // Independent eye has no first draw to retire.
+            --rect[2];ok &= !compatible();
+        }
     }
     ok=cutsceneSequence(7) && ok;
     for(int badSample=0;badSample<3;badSample++){
@@ -294,7 +310,7 @@ int main() {
         jitter.leave(rows);
     }
     ok &= aer_jitter::historyStride(true,-1)==1 && aer_jitter::historyStride(false,0)==1 &&
-          aer_jitter::historyStride(false,-1)==2;
+          aer_jitter::historyStride(false,-1)==2 && aer_jitter::historyStride(false,-1,true)==1;
     return ok?0:1;
 }
 

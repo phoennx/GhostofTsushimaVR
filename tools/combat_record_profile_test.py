@@ -12,7 +12,10 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--compiler", type=Path, required=True)
 args = parser.parse_args()
 source = (root / "mod/src/gotvr.cpp").read_text(encoding="utf-8")
-record = source[source.index("struct RecT {"):source.index("static int recFind(")]
+# The codec needs the record layout and INI keys. The runtime-only live
+# candidate sampler between them depends on the full training dispatch.
+record = (source[source.index("struct RecT {"):source.index("static u64 measuredKatanaMove(",source.index("struct RecT {"))]
+          + source[source.index("static const wchar_t *const kRecKey[5]"):source.index("static int recFind(")])
 start = source.index("static void recSave(int kind, const RecT &R) {")
 codec = source[start:source.index("// 0.19.82 BLOCK RECORD", start)]
 driver = r"""

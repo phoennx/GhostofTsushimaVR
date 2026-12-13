@@ -16,7 +16,7 @@ namespace svc {
 static const wchar_t *kGameExe = L"GhostOfTsushima.exe";
 static const wchar_t *kHostExe = L"GoTVRHost.exe";
 static const wchar_t *kSteamAppId = L"2215430";
-static const char *kOwnerDefaultsSha = "831914cd2190685108f51fdf2b37e6fd1edf9b18c9ce65059795c81a27166ba0";
+static const char *kOwnerDefaultsSha = "f4c31decc4611f8347340da235ee1f3bc46782f5926608b94b54264b69fecda4";
 
 struct Error { std::string code, message; };
 

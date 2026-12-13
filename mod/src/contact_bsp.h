@@ -37,6 +37,26 @@ enum class ResultCode { Ok,Invalid,Limit };
 inline ResultCode candidate(Read read,void *context,int root,V from,V to,float radius,Result &out){
     out={};
     if(!read||root<0||root>32767||!finite(from)||!finite(to)||!std::isfinite(radius)||radius<0)return ResultCode::Invalid;
+    // A clipped palm tests every sampled point against this tree, sometimes
+    // repeatedly at exactly the same location. A strict point has exactly
+    // one child until it lies on a split. Preserve the two-child traversal
+    // for coplanar points, including the original depth and malformed guards.
+    if(radius==0 && from.x==to.x && from.y==to.y && from.z==to.z){
+        int index=root;
+        for(unsigned depth=0;depth<127;++depth){
+            Node node{};Plane plane{};
+            if(!read(context,index,node,plane)||!unit(plane.normal)||!std::isfinite(plane.distance)||
+               node.negative==index||node.positive==index)return ResultCode::Invalid;
+            const double side=preciseDot(plane.normal,from)-plane.distance;
+            if(!side)break;
+            index=side<0?node.negative:node.positive;
+            if(index<0) {
+                out.visited=depth+1;
+                if(side<0){out.touching=out.startsInside=true;out.touch={0,{},{}};}
+                return ResultCode::Ok;
+            }
+        }
+    }
     struct Work {int index;bool solid;unsigned depth;Interval interval;};
     Work stack[128];unsigned count=1,visited=0;stack[0]={root,false,0,{}};
     Result result{};

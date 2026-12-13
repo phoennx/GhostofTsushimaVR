@@ -61,6 +61,7 @@ struct Point { V position{}; float radius=0; Part part=Part::Hand;
     bool gripHardware=false; // retain blade-vs-hilt evidence for visual-only impacts
     // With capsuleSkin set, along/across point from this station to its actual round section ends.
     float capsuleSkin=0;
+    uint8_t swingForearm=0; // one bit, primary arm only, never the support grip
 };
 struct Sweep {
     V from{},to{};float radius=0;Part part=Part::Hand;
@@ -580,6 +581,7 @@ struct State {
                     if(settled)break;
                     for(V direction:{along,mul(along,-1),across,mul(across,-1),add(along,across),sub(along,across),add(normal,along)}){
                         if(accept(add(seed,mul(direction,radius)))){settled=true;cornerHold=true;break;}
+                        if(radius==0.f)break; // same exact palm candidate in every direction
                     }
                 }
                 if(!settled&&frame.displacedBodyRoute){

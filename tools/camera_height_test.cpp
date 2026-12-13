@@ -21,6 +21,61 @@ static float runAt(int hz) {
     return s.lift(140);
 }
 int main() {
+    {   // Back-pouch grab during a sprint. The log's 106 cm head stayed
+        // frozen while the corrected view went from 138 to 106 on stopping.
+        for(int hz:{58,72,90,120}) {
+            Config cfg;cfg.runScale=.5f;
+            State s;AimHeight aim;const float dt=1.f/hz;
+            s.observe(0,1,0,169,169,Motion::Standing,cfg);
+            int f=1;
+            for(;f<=hz*2;f++){
+                s.observe(f,1,dt,106,106,Motion::Running,cfg);
+                const float live=106+s.lift(106);
+                require(aim.step(2,1,f,100,dt,false,live,169,0)==live,"ordinary run height changed");
+            }
+            const float before=106+s.lift(106);
+            require(std::fabs(before-137.5f)<.02f,"sprint trace did not reach pre-grab eye");
+            float shown=before;
+            for(int i=0;i<hz*3;i++,f++){
+                const bool moving=i<hz/2 || i>=2*hz;
+                s.observe(f,1,dt,moving?137.f:123.f,106,moving?Motion::Running:Motion::Unknown,cfg);
+                const float base=106+s.lift(106);
+                if(i==hz+hz/2)require(base<106.1f,"negative control did not reproduce the dip");
+                // Simulate a late upright mask after the stop, then reverse.
+                const float masked=i<hz?0.f:170.f;
+                const float current=aim.step(2,1,f,100,dt,true,base,0,masked);
+                require(current>=shown && current<=169.f,"changing speed dipped or overshot held view");
+                if(i<hz)require(current==before,"unconfirmed torso moved the held eye");
+                for(int n=0;n<6;n++)
+                    require(aim.step(2,1,f,100,dt,true,base,0,masked)==current,"same frame advanced aim");
+                shown=current;
+            }
+            require(shown>168.9f,"upright mask left sprinting eyes inside the torso");
+            for(int i=0;i<hz;i++,f++){
+                const float out=aim.step(2,1,f,100,dt,false,152,0,0);
+                if(!i)require(out==shown,"release snapped down to the stale sprint pose");
+                require(out>=152 && out<=shown,"aim release overshot ordinary height");
+                shown=out;
+            }
+            require(shown==152,"put-back left an aim correction");
+        }
+        AimHeight crouch;
+        crouch.step(5,1,1,100,.01f,false,100,0,0);
+        for(unsigned f=2;f<200;f++)
+            require(crouch.step(5,1,f,100,.01f,true,152,169,169)==100,
+                    "starting to run during a crouched grab forced a stand");
+        AimHeight idle;
+        idle.step(7,3,1,100,.01f,false,169,0,0);
+        require(idle.step(7,3,2,100,.01f,true,159,0,0)==169,"idle lift lost while aiming");
+        auto reset=idle;
+        require(reset.step(8,3,3,100,.01f,true,137,0,0)==137,"aim crossed rig generations");
+        reset=idle;
+        require(reset.step(7,4,3,100,.01f,true,122,0,0)==122,"aim crossed scene");
+        reset=idle;
+        require(reset.step(7,3,3,50,.01f,true,82,0,0)==82,"aim crossed world scale");
+        reset=idle;
+        require(reset.step(7,3,22,100,.01f,true,151,0,0)==151,"stale aim kept a discarded frame");
+    }
     {   // The adult wounded-idle lift must not become child avatar height.
         IdleLift idle;float adult=0;
         for(uint64_t t=1;t<4000;t+=14)adult=idle.step(1,t,true,true,1,0,158);
@@ -369,5 +424,5 @@ int main() {
         Reference ref; ref.bind(100,100); for(int i=0;i<900;++i,++f){ s.observe(f,1,dt,163,163,Motion::Standing,cfg,&seed); if(s.haveReference)ref.remember(s.referenceCm,Motion::Standing); }
         require(ref.get() && std::fabs(*ref.get()-163)<1.f,"a real stand did not replace the stand-in reference");
     }
-    std::puts("PASS: animation height ratio, repeated reads, cadence, reference ownership, roll, exit and resets; mean drop 1/3 with the bob kept at 58-120 Hz; no overshoot on the sword-held sprint trace; eased run entry; stale observations fade; the eye level kept through a block / parry reaction");
+    std::puts("PASS: aimed item height across sprint, stop and reversal, animation height ratio, repeated reads, cadence, reference ownership, roll, exit and resets; mean drop 1/3 with the bob kept at 58-120 Hz; no overshoot on the sword-held sprint trace; eased run entry; stale observations fade; the eye level kept through a block / parry reaction");
 }

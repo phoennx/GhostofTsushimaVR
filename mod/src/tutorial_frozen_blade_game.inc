@@ -34,7 +34,7 @@ static bool katanaUpdate(uintptr_t entity){
 }
 // The sheath is its own attached entity. Rebuilding Jin's skin palette
 // doesn't recompute this entity's world transform after its socket moves.
-static bool refreshCaseIfStale(uintptr_t casing,u8* hero,int expectedJoint=katana_gadget::hipJoint){
+static bool refreshCaseIfStale(uintptr_t casing,u8* hero,int expectedJoint=katana_gadget::hipJoint,bool precision=false,fing::Aff *nativeLocal=nullptr){
     if(!katanaStill(casing,hero,expectedJoint))return false;
     const auto e=(u8*)casing;
     fing::Aff parent;float local[12],world[16];u8 flags=0;
@@ -53,15 +53,15 @@ static bool refreshCaseIfStale(uintptr_t casing,u8* hero,int expectedJoint=katan
         const auto want=fing::mul(parent,last.matrix),now=fing::fromPose(world);
         float error2=0;
         for(int i=0;i<3;++i){const float d=want.t[i]-now.t[i];error2+=d*d;}
-        const float tol=.0015f*g_cfg.unitsPerM;
+        const float tol=(precision?.0004f:.0015f)*g_cfg.unitsPerM;
         bool fits=error2<=tol*tol;
         for(int axis=0;fits&&axis<3;++axis){
             float diff2=0,norm2=0;
             for(int row=0;row<3;++row){const int k=row*3+axis;
                 const float d=want.R[k]-now.R[k];diff2+=d*d;norm2+=want.R[k]*want.R[k];}
-            fits=diff2<=.0012184f*norm2; // squared chord at two degrees
+            fits=diff2<=(precision?.00000305f:.0012184f)*norm2; // 0.1 deg for recoil, 2 deg for the case
         }
-        if(fits)return true;
+        if(fits){if(nativeLocal)*nativeLocal=last.matrix;return true;}
     }
     last.entity=0;
     if(!katanaUpdate(casing))return false;
@@ -77,6 +77,10 @@ static bool refreshCaseIfStale(uintptr_t casing,u8* hero,int expectedJoint=katan
             memcpy(last.fields,local,sizeof local);
             last.entity=casing;last.hero=hero;last.epoch=katanaEpoch;last.joint=expectedJoint;
         }
+    }
+    if(nativeLocal){
+        if(last.entity!=casing)return false;
+        *nativeLocal=last.matrix;
     }
     return true;
 }
@@ -137,6 +141,69 @@ static void refreshCarriedForView(){
            (joint==katana_gadget::hipJoint||joint==katana_gadget::handJoint))
             refresh(katanaSeen.entity,0,katana_gadget::katanaSlot,joint);
     }
+}
+// The sword is a separate attachment. The palette worker never calls a native
+// setter. On the game thread keep its original mount and local transform and
+// update only a stale world transform, including the return to the raw pose.
+static bool refreshRecoilForView(int expectedJoint,fing::Aff *nativeLocal=nullptr){
+    if(GetCurrentThreadId()!=t_tick.load()||katanaSeenTick!=g_simTicks.load()||
+       !activeNow||g_playFlat||g_flatRender.load()||g_cineCur.load()||g_gameCamView.load()||
+       g_mythStandoff.load()||vrin::manualThird()||activityBody()||!katanaSeen.ok()||
+       (expectedJoint!=katana_gadget::handJoint&&expectedJoint!=katana_gadget::hipJoint))return false;
+    u8 *hero=heroPtr();
+    if(!hero||hero!=node||hero!=katanaHero||katanaEpoch!=rigEpoch.load()||rigKind.load()!=655)return false;
+    SwordPub sp{};
+    if(swordSnapshot(sp)<0||sp.state!=sword::S_DRAWN||sp.looseBlade||
+       !sp.owner.matches(rigOwner(hero,655))||!jointWorldOk(hero,expectedJoint))return false;
+    uintptr_t def=0;int slot=-1;
+    if(!katanaRead(katanaSeen.entity+0x28,&def,sizeof def)||!def||
+       !katanaRead(def+0x330,&slot,sizeof slot)||slot!=katana_gadget::katanaSlot)return false;
+    return refreshCaseIfStale(katanaSeen.entity,hero,expectedJoint,true,nativeLocal);
+}
+// Never remount a sword or write a delayed matrix. A partner view or neutral
+// frame always reads the CURRENT joint. Check the separate entity after IK.
+static void syncRecoilForView(){
+    defense_view::Attachment info;
+    if(!defense_view::readAttachment(info,GetTickCount64(),g_renderEpoch.load())||
+       !node||!info.owner.matches(rigOwner(node,655)))return;
+    fing::Aff local{};
+    const bool ready=refreshRecoilForView(info.root,&local);
+    static u64 measured=0,missed=0;
+    if(info.impact==measured||info.shownAt<info.impact+40||info.shownAt>info.impact+155)return;
+    float matrix[16];
+    if(!ready||!katanaRead(katanaSeen.entity+0x150,matrix,sizeof matrix)){
+        if(missed!=info.impact){
+            missed=info.impact;
+            logf("RECOIL MESH: contact %llu socket=%d unavailable tick=%llu/%llu",info.impact,info.root,info.simulation,(u64)g_simTicks.load());
+        }
+        return;
+    }
+    const auto got=fing::fromPose(matrix),raw=fing::mul(info.raw,local),want=fing::mul(info.shown,local);
+    if(!hlock::finite(got)||!hlock::finite(raw)||!hlock::finite(want))return;
+    const auto distance=[&](const fing::Aff &a){
+        float sum=0;
+        for(unsigned i=0;i<3;++i){const float d=got.t[i]-a.t[i];sum+=d*d;}
+        return sqrtf(sum)*100.f/g_cfg.unitsPerM;
+    };
+    const auto degrees=[&](const fing::Aff &a){
+        float trace=0;
+        for(int axis=0;axis<3;++axis){
+            float d=0,u=0,v=0;
+            for(int i=axis;i<9;i+=3){
+                d+=got.R[i]*a.R[i];u+=got.R[i]*got.R[i];v+=a.R[i]*a.R[i];
+            }
+            if(u*v<1.e-12f)return 180.f;
+            trace+=d/sqrtf(u*v);
+        }
+        return acosf(std::clamp(.5f*(trace-1.f),-1.f,1.f))*57.29578f;
+    };
+    const float error=distance(want),angleError=degrees(want);
+    const bool match=error<.2f&&angleError<.3f;
+    if(match)measured=info.impact;
+    else if(missed==info.impact)return;
+    else missed=info.impact;
+    logf("RECOIL MESH: contact %llu +%llums socket=%d wrist=%.2fcm planned=%.2fdeg entity=%.2fcm/%.2fdeg error=%.2fcm/%.2fdeg %s",
+         info.impact,info.shownAt-info.impact,info.root,info.wristCm,info.turnDeg,distance(raw),degrees(raw),error,angleError,match?"matched":"different pose");
 }
 // Every game tick, first thing: where the katana gadget is, and whether the mod hangs it on the hand joint or back.
 static void katanaTick(bool caseOnly=false){

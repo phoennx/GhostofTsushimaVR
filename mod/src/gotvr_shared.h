@@ -13,6 +13,7 @@
 
 #define GV_MAGIC 0x52565447u /* 'GTVR' */
 #define GV_WUI_N 16
+#define GV_WUI_INVESTIGATE 16u   // kinds 12 through 15 are configured marker classes
 #define GV_VERSION 53u   // 33: 0.22.186 / host 0.18.61 R3-3 the grips each eye image's hands were posed from (GvSlotX::grip / gripOk; guide 4.7, rule 2's rigid move); 32: 32: 0.22.183 / host 0.18.55 R3-2 each eye image's raw XR pose and its world anchor (GvSlot::raw / ancO / ancL / ancOk - afwmotion.h); 31: 0.22.157 / host 0.18.32 W2 each eye image's motion vectors (mvOn, mvW/H/Frame, names _mv<i>, R16G16_FLOAT); 30: 30: 0.22.108 / host 0.18.27 the other eye's layer (GvLayer, Plan B transparents / the near pass); 29: 0.22.89 the world-UI element set holds 16 (GV_WUI_N)
 #define GV_LAYCOUNT 3        /* v30: other-eye layer images (round-robin like the eye images), names Local\GoTVR_<pid>_g<gen>_lay<i> (RGBA16F) and _lzd<i> (R32F) */
 #define GV_TEXCOUNT 6        /* 2 eyes x 3 buffers (game writes round-robin, never waits on the host) */
@@ -25,6 +26,9 @@ static inline void gvName(wchar_t *out, size_t n, uint32_t pid, const wchar_t *s
 }
 
 static constexpr uint32_t GV_SLOT_PRACTICE_TITLE = 64u; // Only the authored, currently visible game title screen.
+// AFW-only metadata. Keep v53's pair tags for consumers that cannot reconstruct.
+static constexpr uint32_t GV_SLOT_CUT_VALID = 128u;
+static constexpr uint32_t GV_SLOT_AFW_SECOND = 256u;
 struct GvPose { float q[4]; float p[3]; };   // OpenXR LOCAL space: x right, y up, -z forward, metres
 // v12 canonical controller (one per hand). Buttons are physical roles, not game meanings:
 //   PRIMARY = the lower face button (A on the right Touch, X on the left; Index A; WMR/Vive: trackpad click)
@@ -313,8 +317,11 @@ static inline void gvWriteEnd(volatile LONG *s) { MemoryBarrier(); InterlockedIn
 // Keep the unique event ID, monotonic timestamps and shared layout unchanged.
 // The sign bit in a completed pulse write flags a fresh environmental tap.
 // Legacy readers already compare the whole even sequence and ignore its sign.
-static inline void gvPulseWriteEnd(volatile LONG *s,bool freshContact) {
-    const uint32_t finished=((uint32_t(*s)+1u)&0x3ffffffeu)|(freshContact?0x80000000u:0);
+// Bit 30 marks a confirmed damage cue. It was already excluded from the
+// counter. Older hosts continue to read an even sequence and the same fields.
+static inline void gvPulseWriteEnd(volatile LONG *s,bool freshContact,bool confirmedHit=false) {
+    const uint32_t finished=((uint32_t(*s)+1u)&0x3ffffffeu)|
+        (confirmedHit?0x40000000u:freshContact?0x80000000u:0);
     MemoryBarrier();InterlockedExchange(s,(LONG)finished);
 }
 template <class F> static inline bool gvRead(volatile LONG *s, F copy) {
@@ -335,6 +342,8 @@ static inline uint32_t gvWuiPick(const GvShared::Wui *e, uint32_t n, const float
     for (uint32_t i = 0; i < n && i < GV_WUI_N; i++) { keep[i] = !(e[i].size[0] < 0.001f || e[i].size[1] < 0.001f); if (keep[i]) k++; }
     while (k > avail) { int drop = -1; float fd = -1.0f;
         for (uint32_t i = 0; i < n && i < GV_WUI_N; i++) if (keep[i] && (e[i].kind == 2 || e[i].kind == 3)) { const float dx = e[i].pos[0] - eye[0], dy = e[i].pos[1] - eye[1], dz = e[i].pos[2] - eye[2], d = dx * dx + dy * dy + dz * dz; if (d > fd) { fd = d; drop = (int)i; } }
+        // The active investigation contains the prompt and any overlapping marker pixels.
+        if (drop < 0) for (int i = (int)(n < GV_WUI_N ? n : GV_WUI_N) - 1; i >= 0; i--) if (keep[i] && e[i].kind != GV_WUI_INVESTIGATE) { drop = i; break; }
         if (drop < 0) for (int i = (int)(n < GV_WUI_N ? n : GV_WUI_N) - 1; i >= 0; i--) if (keep[i]) { drop = i; break; }
         if (drop < 0) break; keep[drop] = false; k--; (*cut)++; }
     uint32_t m = 0; for (uint32_t i = 0; i < n && i < GV_WUI_N; i++) if (keep[i]) idx[m++] = i; return m; }

@@ -15,12 +15,32 @@ static Frame frame(uint64_t tick){
     return f;
 }
 static void checkRoundHiltScenery(){
+    for(unsigned hz:{36u,45u,60u,72u,80u,90u,120u,144u,165u})for(bool support:{false,true}){
+        GripStroke motion;auto f=frame(1);f.playerBlade=true;f.hand[1].item=41;f.support=support;
+        const auto elapsed=1000000000ull/hz;
+        V wrist{},tip{.7f,0,0};
+        check(!motion.update(f,wrist,tip),"initial draw is not a stroke");
+        f.time+=elapsed;tip.z+=.6f/hz;
+        check(!motion.update(f,wrist,tip),"slow posture keeps contact");
+        f.time+=elapsed;tip.z+=5.f/hz;
+        check(motion.update(f,wrist,tip),"swing with a rotating blade");
+        check(motion.update(f,wrist,tip),"paired copy retains same state");
+        f.time+=elapsed;
+        check(!motion.update(f,wrist,tip),"no exemption after stopping");
+        f.time+=elapsed;wrist.x+=2.4f/hz;tip.x+=2.4f/hz;
+        check(motion.update(f,wrist,tip),"moving grip");
+        f.time+=elapsed;f.hand[1].item++;tip.z+=5.f/hz;
+        check(!motion.update(f,wrist,tip),"item replacement resets");
+        f.time+=elapsed;tip.z+=1.8f;
+        check(!motion.update(f,wrist,tip),"tracking jump rejected");
+    }
     const auto katana=[](float x,float y){
         auto f=frame(1);f.holder=1;f.playerBlade=true;
         auto &h=f.hand[1];h.wrist=h.palm={x,y,0};h.item=44;h.weapons=2;
         h.weapon[0]={{x-.10f,y,0},{x-.65f,y,0},.003f};
         h.weapon[0].halfWidth={0,0,.012f};
         h.weapon[1]={{x,y-.099f,0},{x,y+.099f,0},.0125f,.199f,true};
+        h.weapon[1].swingForearm=2;
         return f;
     };
     auto world=scene(1000000000);

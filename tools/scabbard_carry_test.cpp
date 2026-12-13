@@ -2,6 +2,8 @@
 #include <cstdio>
 #include <cstring>
 #include "../mod/src/scabbard_pickup.h"
+#include "../mod/src/sheath_own_hip.h"
+#include "../mod/src/throw.h"
 #include "../mod/src/scabbard_haptics.h"
 #include "../mod/src/scabbard_mount.h"
 #include "../mod/src/scabbard_tracking.h"
@@ -21,19 +23,22 @@ static void logf(const char*,...){}
 struct GvPose {float q[4]={0,0,0,1},p[3]{};};
 struct GvHand {GvPose grip{};unsigned poseValid=21;};
 namespace render_tracking {struct Sample{GvPose head{};GvHand hand[2]{};
-    bool valid=true,active=true,inputsValid=true;int64_t inputTime=0;uint32_t localOrigin=1;};}
+    bool valid=true,active=true,inputsValid=true;int64_t inputTime=0,time=0;uint32_t localOrigin=1;};}
 static void relativeHand(GvHand&,int){}
 static bool g_playFlat=false,scripted=false;
 static std::atomic<int> g_flatRender{0},g_ghOn{0},g_jinMode{1},g_mythStandoff{0},g_katanaOnHip{1};
 static std::atomic<u64> g_simTicks{1};
 static bool activityBody(){return scripted;}
-namespace vrin {static std::atomic<bool> sheathTriggerReserved;static std::atomic<int> bowHeld,thrHeld[2];
+static int g_sheathOwnHip=1;
+static float g_sheathHipBackCm=8.f;
+namespace vrin {static sheath_own_hip::MovingOffer movingSheath;
+static std::atomic<int> thrLeftFree{1};static std::atomic<bool> sheathTriggerReserved;static std::atomic<int> bowHeld,thrHeld[2];
 static std::atomic<u64> turnSeq;static bool manualThird(){return false;}static bool trainingCinematic(){return false;}
 static void pulseGrab(int,float,int){}
 static int clicks=0,rasps=0;
 static void pulseHeld(int,float,unsigned){++clicks;}
 static void pulse(int,float,unsigned){++rasps;}}
-namespace fp {static bool visiblePop=true;static float shownPopCm=11.5f;static float placedPopCm(uint32_t,u64){return visiblePop?shownPopCm:-1.f;}
+namespace fp {static std::atomic<float> speedMs{0};static bool visiblePop=true;static float shownPopCm=11.5f;static float placedPopCm(uint32_t,u64){return visiblePop?shownPopCm:-1.f;}
 static unsigned retired=0;
 static void retireCarriedSword(){++retired;}
 static int node=1,nJ=655;static std::atomic<int> ridingNow,homeOk{1},gameDrawn{1};
@@ -558,7 +563,165 @@ static void detachedWeight(){
     expect(!carry::held&&!carry::caseWeight.spring.have,"release forgets detached angular motion");
     cbt::acfg=prior;carry::reset();sys.reset();squeeze[0]=1;
 }
+static void replayMovingHip(){
+    const auto saved=cfg;
+    cfg.grabCm=12;cfg.leftAx=11.5f;cfg.leaveMul=1.75f;
+    for(int hz:{30,72,90,144})for(bool drawn:{false,true}){
+        carry::reset();sys.reset();fp::speedMs=6.1f;
+        sword::In in{};sword::Out out{};in.dt=1.f/hz;in.unitsPerCm=1;
+        in.valid[0]=in.valid[1]=true;
+        if(drawn){in.grip[1]=1;sys.state=sword::S_DRAWN;sys.onHilt=true;}
+        render_tracking::Sample f;f.time=f.inputTime=1000000000;
+        f.head.p[1]=1.65f;auto& hand=f.hand[0];auto& p=hand.grip.p;
+        // The game can lag far behind a real hand. Even the old alternate
+        // point is almost 30 cm away from this reach on a running pose.
+        p[0]=-.24f;p[1]=1.10f;p[2]=.16f;
+        in.hand[0][0]=-16;in.hand[0][1]=24;in.hand[0][2]=110;
+        const float head[]={0,0,165},forward[]={1,0,0},hips[]={-56,-11,95},side[]={0,1,0};
+        in.mouth[0]=-50;in.mouth[1]=3;in.mouth[2]=98;in.axis[0]=1;
+        const auto alt=sheath_own_hip::place(head,forward,hips,side,8,in.mouth,in.axis,1);
+        in.alt=alt.ok;memcpy(in.mouth2,alt.mouth,12);memcpy(in.axis2,alt.axis,12);
+        auto step=[&]{
+            clockMs+=1000/hz;f.time+=1000000000/hz;f.inputTime=f.time;
+            carry::sampleMotion(f);vrin::thrLeftFree=!sys.onSheath && !twoHand;
+            carry::stepSword(in,out);
+        };
+        auto poll=[&]{
+            thr::Sys pouch{};thr::In ti{};thr::Out to{};
+            ti.headQ[3]=1;memcpy(ti.head,f.head.p,12);memcpy(ti.hand[0],p,12);
+            ti.valid[0]=ti.allowed=true;ti.gadgetCount=ti.gadgetKind=1;ti.grip[0]=1;
+            ti.handFree[0]=vrin::thrLeftFree && !vrin::movingSheath.reserves(clockMs,f.time,f.inputTime,f.head,hand);
+            pouch.step(ti,thr::Cfg{},nullptr,0,to);return to.took;
+        };
+        in.grip[0]=1;fp::speedMs=0;step();
+        expect(!sys.onSheath && sys.dSheath>29 && poll()==thr::GADGET,"stationary calibrated targets and original pouch");
+        fp::speedMs=6.1f;in.grip[0]=0;step();
+        expect(sys.hoverSheath && !sys.onSheath && out.pulseHand[0],"running hover");
+        expect(poll()==thr::NONE,"pouch polled before this grip cannot take the physical hip");
+        p[0]=0;expect(poll()==thr::GADGET,"center back still takes pouch");
+        p[0]=-.24f;p[2]=.28f;expect(poll()==thr::GADGET,"deep left back still takes pouch");
+        p[2]=.16f;
+        expect(!vrin::movingSheath.reserves(clockMs+110,f.time,f.inputTime,f.head,hand) &&
+               !vrin::movingSheath.reserves(clockMs,f.time+1,f.inputTime,f.head,hand),"expired or mixed-time offer refused");
+        in.grip[0]=1;step();
+        expect(sys.onSheath && out.pulseHand[0] && !vrin::thrLeftFree && poll()==thr::NONE &&
+               sys.onHilt==drawn && sys.dSheath<7,"physical hip wins the overlapping running grip without a second hilt");
+        in.alt=false;
+        for(int n=0;n<hz;++n){
+            const float a=6.283185f*n/hz,c=cosf(a),s=sinf(a);
+            // Real yaw plus a 50 degree look down, simultaneous room translation,
+            // animated model moving vertically, and no usable secondary bones.
+            f.head.q[0]=-.422618f*cosf(a/2);f.head.q[1]=.906308f*sinf(a/2);
+            f.head.q[2]=.422618f*sinf(a/2);f.head.q[3]=.906308f*cosf(a/2);
+            f.head.p[0]=1+c;f.head.p[2]=1+s;
+            p[0]=f.head.p[0]-.24f*c+.16f*s;p[2]=f.head.p[2]+.24f*s+.16f*c;
+            in.mouth[2]=98+22*s;step();
+            expect(sys.onSheath && sys.onHilt==drawn && !out.pulseHand[0],"no slip or repeat through running cycle");
+        }
+        fp::speedMs=0;step();expect(sys.onSheath,"stopping does not break a live grip");
+        in.grip[0]=0;step();expect(!sys.onSheath,"real release after stopping");
+        in.grip[0]=1;fp::speedMs=4.6f;step();expect(sys.onSheath,"extra bones unavailable, new moving grab");
+        p[1]=1.55f;step();expect(!sys.onSheath,"high reach releases");
+        p[1]=1.10f;
+        auto refuse=[&]{step();expect(!sys.onSheath,"blocked physical reach");};
+        hand.poseValid=17;refuse();hand.poseValid=21;
+        f.valid=false;refuse();f.valid=true;
+        f.inputTime=f.time+1;carry::sampleMotion(f);carry::stepSword(in,out);
+        expect(!sys.onSheath,"mixed sample cannot grab");
+        g_sheathOwnHip=0;refuse();g_sheathOwnHip=1;
+        in.leftBusy=true;refuse();in.leftBusy=false;
+        in.noSword=true;refuse();in.noSword=false;
+        g_jinMode=21;refuse();g_jinMode=1;
+        g_mythStandoff=1;refuse();g_mythStandoff=0;
+        twoHand=true;refuse();twoHand=false;
+        vrin::thrHeld[0]=1;refuse();vrin::thrHeld[0]=0;
+        physicalBank.kind=634;refuse();physicalBank.kind=655;
+        fp::ridingNow=1;refuse();fp::ridingNow=0;
+    }
+    fp::speedMs=0;carry::reset();sys.reset();cfg=saved;
+}
+static void replayHipGrab(){
+    const auto save=cfg;
+    cfg.leftAx=13;cfg.grabCm=12;cfg.leaveMul=1.75f;
+    for(int hz:{30,45,72,80,90,120,144})for(float u:{1.f,2.f}){
+        carry::reset();sys.reset();
+        sword::In in{};sword::Out out{};in.valid[0]=in.valid[1]=true;
+        in.dt=1.f/hz;in.unitsPerCm=u;
+        const float head[]={0,0,170*u},forward[]={1,0,0},hips[]={-58*u,26*u,95*u},left[]={.66913f,.743145f,0};
+        in.mouth[0]=-48*u;in.mouth[1]=35*u;in.mouth[2]=98*u;
+        in.axis[0]=.743145f;in.axis[1]=-.66913f;
+        const auto hip=sheath_own_hip::place(head,forward,hips,left,8*u,in.mouth,in.axis,u);
+        expect(hip.ok && hip.movedCm>40,"turned model has two separate locations");
+        in.alt=hip.ok;
+        memcpy(in.mouth2,hip.mouth,sizeof in.mouth2);memcpy(in.axis2,hip.axis,sizeof in.axis2);
+        auto place=[&](float w,float error=0){
+            for(int k=0;k<3;++k){
+                const float m=in.mouth[k]+in.axis[k]*cfg.leftAx*u;
+                const float h=hip.mouth[k]+hip.axis[k]*cfg.leftAx*u;
+                in.hand[0][k]=m+w*(h-m);
+                in.hand[1][k]=h;
+            }
+            in.hand[0][2]+=error*u;
+        };
+        auto sample=[&]{carry::stepSword(in,out);};
+        place(.5f);in.grip[0]=in.grip[1]=1;sample();
+        expect(!sys.onSheath&&!sys.hoverSheath,"no bridge across empty space");
+        place(1);in.grip[0]=0;sample();
+        expect(!sys.onSheath && sys.hoverSheath && out.pulseHand[0] && !sys.onHilt,"hip hover only, no extra hilt");
+        in.grip[0]=1;sample();
+        expect(sys.onSheath && out.pulseHand[0] && !sys.onHilt && sys.dSheath<.01f,"left calibrated point grabs on rotated hip");
+        place(1,16);sample();expect(sys.onSheath,"retains within ordinary leave band");
+        place(1,22);sample();expect(!sys.onSheath,"release outside both locations");
+        place(1);in.alt=false;sample();expect(!sys.onSheath,"missing secondary geometry is never guessed");
+        place(0);sample();expect(sys.onSheath,"original visible socket still available");
+        in.grip[0]=0;sample();in.grip[0]=1;in.alt=true;place(1);
+        auto refuse=[&]{sample();expect(!sys.onSheath,"blocked hip grab");sys.reset();};
+        in.leftBusy=true;refuse();in.leftBusy=false;
+        in.noSword=true;refuse();in.noSword=false;
+        in.valid[0]=false;refuse();in.valid[0]=true;
+        g_mythStandoff=1;refuse();g_mythStandoff=0;
+        g_jinMode=21;refuse();g_jinMode=1;
+        physicalBank.kind=634;refuse();physicalBank.kind=655;
+        twoHand=true;refuse();twoHand=false;
+        fp::ridingNow=1;refuse();fp::ridingNow=0;
+        in.grip[1]=1;sys.onHilt=true;sys.state=sword::S_DRAWN;
+        sample();expect(sys.onSheath && sys.onHilt && sys.state==sword::S_DRAWN,"available with sword in right hand");
+        if(u==1.f){
+            // Use the real trigger classifier with a rotated body and both the
+            // sheathed state and the already drawn state.
+            for(bool drawn:{false,true}){
+                carry::reset();sys.reset();place(1);
+                in.grip[1]=squeeze[1]=drawn?1.f:0.f;
+                if(drawn){sys.state=sword::S_DRAWN;sys.onHilt=true;}
+                squeeze[0]=1;capOk[0]=true;
+                auto controller=identity();memcpy(controller.t,in.hand[0],12);
+                fing::toPose(controller,gripM[0]);fing::toPose(identity(),gripM[1]);
+                memcpy(grip[0],in.hand[0],12);memcpy(grip[1],in.hand[1],12);
+                auto tick=[&](bool pressed){
+                    clockMs+=1000/hz;trigger[0]=pressed?1.f:0.f;
+                    memcpy(railAxis,in.axis,12);memcpy(railMouth,in.mouth,12);
+                    auto socket=identity();memcpy(socket.t,in.mouth,12);
+                    carry::begin(socket,in.dt,true);
+                    in.carrySheath=carry::held;
+                    sample();
+                };
+                tick(false);tick(false);tick(true);tick(false);
+                expect(sys.onSheath&&!carry::held&&carry::pickup.pending,"one press at the real hip cannot detach");
+                tick(true);
+                expect(carry::held && sys.onSheath && !in.ownHipGrab && sys.onHilt==drawn,
+                       "two presses detach with the same hilt ownership and retire the alternative hip");
+                trigger[0]=0;in.carrySheath=false;
+            }
+            squeeze[0]=squeeze[1]=0;capOk[0]=false;
+            memset(railMouth,0,sizeof railMouth);memset(railAxis,0,sizeof railAxis);railAxis[2]=1;
+            memset(grip,0,sizeof grip);
+        }
+    }
+    carry::reset();sys.reset();cfg=save;
+}
 int main(){
+    replayMovingHip();
+    replayHipGrab();
     sys.reset();carry::reset();carry::held=true;sys.onHilt=false;
     auto finish=[](float cm,bool flick){clockMs+=11;sys.s=cm;carry::passiveSample=true;carry::passiveFlick=flick;carry::finishSlideHaptics(.011f);};
     finish(2,false);finish(2,false);expect(!vrin::rasps&&!vrin::clicks,"blocked extension has no rasp");

@@ -71,6 +71,9 @@ ul.plain{padding-left:18px;color:var(--muted);font-size:13px;line-height:1.8}
 .guide-head h2{margin:0}
 #guide-body{max-height:min(58vh,520px);overflow:auto;padding-right:10px}
 #guide-body p{font-size:13.5px;line-height:1.6;margin:0 0 13px}
+.guide-buglog{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13.5px;line-height:1.65;color:var(--paper)}
+.guide-buglog .heading{font-weight:600;color:var(--gold)}
+.guide-buglog .item{color:var(--muted)}
 #guide-body h3{font:16px var(--display);color:var(--gold);margin:20px 0 6px}
 #guide-body ul{margin:0 0 6px;padding-left:19px}
 #guide-body li{font-size:13px;line-height:1.55;margin:0 0 7px}
@@ -110,3 +113,9 @@ ul.plain{padding-left:18px;color:var(--muted);font-size:13px;line-height:1.8}
 .companion .install-done:disabled{opacity:.62;filter:grayscale(1);cursor:default}
 .companion-tools summary{cursor:pointer;padding:.7rem 0}
 .companion-patch-state{align-self:center}
+
+.eye-resolution { display:grid; gap:5px; min-width:0; }
+.eye-resolution select { width:100%; min-width:0; }
+.eye-resolution label.eye-shape { display:inline-flex; align-items:center; gap:8px; font-size:13px; font-weight:500; cursor:pointer; width:fit-content; }
+.eye-resolution .eye-shape input { margin:0; flex:none; }
+.eye-resolution .eye-shape:has(:disabled) { opacity:.62; cursor:default; }

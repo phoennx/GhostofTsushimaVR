@@ -422,22 +422,29 @@ template<class Commit> static void frame(XrTime t, bool focused, Commit commit) 
             const auto &clock=S->pulseClock[h];
             const LONG sequence=clock.sequence;MemoryBarrier();
             const LONG ps=S->hapPulseSeq[h];
-            bool received=false;u32 deliveryMs=0;
+            bool received=false,confirmedHit=false;u32 deliveryMs=0;
             if(inPractice)hapSeen[h]=ps;
             if (!inPractice && !(sequence&1) && ps!=hapSeen[h]) {
                 const float amp=S->hapPulseAmp[h];const u32 ms=S->hapPulseMs[h];
-                deliveryMs=u32(now)-clock.issuedMs;MemoryBarrier();
-                if(sequence==clock.sequence){
+                const u32 issued=clock.issuedMs;MemoryBarrier();
+                // A game write can land between frame start and either hand,
+                // especially while the previous OpenXR call is in flight.
+                const u64 sampled=GetTickCount64();
+                deliveryMs=u32(sampled)-issued;
+                if(sequence==clock.sequence && deliveryMs<0x80000000u){
                     hapSeen[h]=ps;received=true;
+                    confirmedHit=(u32(sequence)&0x40000000u)!=0;
                     hapPulseLevel[h]=std::isfinite(amp)&&amp>0 ? (amp>1.f?1.f:amp) : 0;
                     // A 30 Hz host can miss a quiet 21 ms collision tap completely.
                     // Only fresh, isolated collision events get a single short tail.
-                    // Preserve ordinary/combat timing and never replay a queued hitch.
+                    // A damage accent also has a bounded floor for a slow XR
+                    // frame. Never start one following a long stall.
                     u32 left=deliveryMs<ms?ms-deliveryMs:0;
                     if(!left && sequence<0 && ms>=21 && ms<=32 && hapPulseLevel[h]<=.42f &&
                        deliveryMs<=34)left=8;
-                    hapPulseUntil[h]=hapPulseLevel[h]>0 && left ? now+left : 0;
-                    if (hapPulseLevel[h]>=.99f && deliveryMs>=ms && (loggedStrong[h]++<32 || !(loggedStrong[h]%64)))
+                    if(confirmedHit && ms && deliveryMs<=64 && deliveryMs<ms+24u && left<24)left=24;
+                    hapPulseUntil[h]=hapPulseLevel[h]>0 && left ? sampled+left : 0;
+                    if ((confirmedHit || hapPulseLevel[h]>=.99f) && !left && (loggedStrong[h]++<32 || !(loggedStrong[h]%64)))
                         logf("HAPTIC DELIVERY: hand %d request %ld expired before OpenXR, game-to-host %u ms, requested %u ms",
                              h,(long)ps,deliveryMs,ms);
                 }
@@ -453,7 +460,8 @@ template<class Commit> static void frame(XrTime t, bool focused, Commit commit) 
                 motor={};
             }
 #endif
-            const u64 remaining = hapPulseUntil[h] > now ? hapPulseUntil[h] - now : 0;
+            const u64 handNow=GetTickCount64();
+            const u64 remaining = hapPulseUntil[h] > handNow ? hapPulseUntil[h] - handNow : 0;
             if (!remaining) { hapPulseUntil[h] = 0; hapPulseLevel[h] = 0; }
             const float raw = freshLevel ? S->hapLevel[h] : 0.f;
             const float level = std::isfinite(raw) && raw > .02f ? (raw > 1 ? 1 : raw) : 0;
@@ -472,7 +480,7 @@ template<class Commit> static void frame(XrTime t, bool focused, Commit commit) 
                 if (XR_SUCCEEDED(applied)){
                     hapOn[h]=true;sentPulseUntil[h]=oneShot?hapPulseUntil[h]:0;sentPulseAmp[h]=amp;
                 }
-                if(received && hapPulseLevel[h]>=.99f && (loggedStrong[h]++<32 || deliveryMs>=60))
+                if(received && (confirmedHit || hapPulseLevel[h]>=.99f) && (loggedStrong[h]++<32 || deliveryMs>=60 || XR_FAILED(applied)))
                     logf("HAPTIC DELIVERY: hand %d request %ld game-to-OpenXR %u ms, remaining %llu ms, result %d",
                          h,(long)ps,deliveryMs,(unsigned long long)remaining,(int)applied);
             } else if (hapOn[h]) {

@@ -20,7 +20,7 @@ int main(){
  auto src=resource(td,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);td.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;auto dst=resource(td,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_SOURCE);
  D3D12_RESOURCE_DESC bd{};bd.Dimension=D3D12_RESOURCE_DIMENSION_BUFFER;bd.Width=n*n*4;bd.Height=bd.DepthOrArraySize=bd.MipLevels=1;bd.SampleDesc.Count=1;bd.Layout=D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
  auto up=resource(bd,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ),rb=resource(bd,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
- unsigned char *p;OK(up->Map(0,nullptr,(void**)&p));for(UINT y=0;y<n;y++)for(UINT x=0;x<n;x++){auto i=(y*n+x)*4;p[i]=x*4;p[i+1]=y*4;p[i+2]=77;p[i+3]=255;}up->Unmap(0,nullptr);
+ unsigned char *p;OK(up->Map(0,nullptr,(void**)&p));for(UINT y=0;y<n;y++)for(UINT x=0;x<n;x++){auto i=(y*n+x)*4;p[i]=x*4;p[i+1]=y*4;p[i+2]=77;p[i+3]=x%2?93:0;}up->Unmap(0,nullptr);
  D3D12_TEXTURE_COPY_LOCATION upload{up,D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,{}};upload.PlacedFootprint.Footprint={DXGI_FORMAT_R8G8B8A8_UNORM,n,n,1,256};D3D12_TEXTURE_COPY_LOCATION input{src,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};c->CopyTextureRegion(&input,0,0,0,&upload,nullptr);
  assert(desktop_mirror::draw(dev,c,src,dst,0,9.f/16.f,16.f/9.f,D3D12_RESOURCE_STATE_COPY_DEST));
  auto bar=[&](ID3D12Resource*r,D3D12_RESOURCE_STATES a,D3D12_RESOURCE_STATES b){D3D12_RESOURCE_BARRIER v{};v.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;v.Transition={r,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,a,b};c->ResourceBarrier(1,&v);};
@@ -28,7 +28,7 @@ int main(){
  auto submit=[&](UINT64 value){OK(c->Close());ID3D12CommandList *lists[]={c};q->ExecuteCommandLists(1,lists);OK(q->Signal(f,value));OK(f->SetEventOnCompletion(value,ev));assert(WaitForSingleObject(ev,10000)==WAIT_OBJECT_0);};submit(1);
  OK(rb->Map(0,nullptr,(void**)&p));for(UINT y=0;y<n;y++)for(UINT x=0;x<n;x++){auto i=(y*n+x)*4;const float sy=(.5f+((y+.5f)/n-.5f)*(9.f/16.f))*n-.5f;assert(abs((int)p[i]-(int)x*4)<=1);assert(fabsf(p[i+1]-sy*4)<1.1f);assert(p[i+2]==77&&p[i+3]==255);}rb->Unmap(0,nullptr);
  OK(a->Reset());OK(c->Reset(a,nullptr));bar(src,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE);c->CopyTextureRegion(&out,0,0,0,&input,nullptr);submit(2);
- OK(rb->Map(0,nullptr,(void**)&p));for(UINT y=0;y<n;y++)for(UINT x=0;x<n;x++){auto i=(y*n+x)*4;assert(p[i]==x*4&&p[i+1]==y*4&&p[i+2]==77);}rb->Unmap(0,nullptr);
+ OK(rb->Map(0,nullptr,(void**)&p));for(UINT y=0;y<n;y++)for(UINT x=0;x<n;x++){auto i=(y*n+x)*4;assert(p[i]==x*4&&p[i+1]==y*4&&p[i+2]==77&&p[i+3]==(x%2?93:0));}rb->Unmap(0,nullptr);
  // Resized non-16:9 windows must letterbox, not stretch the recording image.
  UINT64 serial=3;
  for(float aspect : {1.f,32.f/9.f}) {
@@ -45,6 +45,6 @@ int main(){
   // draw restores the source to COMMON; prepare the declared next state.
   OK(a->Reset());OK(c->Reset(a,nullptr));bar(src,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE);submit(serial++);
  }
- puts("PASS GPU mirror: 16:9 crop, source unchanged, square/ultrawide letterboxing, descriptor-ring reuse");
+ puts("PASS GPU mirror: opaque desktop from zero/partial alpha, 16:9 crop, source unchanged, square/ultrawide letterboxing, descriptor-ring reuse");
  return 0;
 }

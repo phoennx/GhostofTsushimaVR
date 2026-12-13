@@ -125,8 +125,80 @@ static void timePrivateEyes(Gpu& g,Pipeline& p,const EyeImage reference[2]){
     }
     output->Unmap(0,nullptr);
 }
+#include "../mod/src/theatre_capture.h"
+static void testTheatre(Gpu& g, Pipeline& renderer){
+    for(int bits=0;bits<64;++bits)
+        check(theatre_capture::needed(bits&1,bits&2,bits&4,bits&8,bits&16,bits&32)==(bits==63),
+              "only acquired opaque XR theatre source during recording");
+    theatre_capture::Picture picture;
+    const auto fit=theatre_capture::fit(2902,3104,16.f/9.f);
+    check(fit.x==0 && fit.w==2902 && fabsf(fit.h-1632.375f)<.01f &&
+          fabsf(fit.y-735.8125f)<.01f,"tester menu aspect and vertical center");
+    const auto wide=theatre_capture::fit(2560,1080,16.f/9.f);
+    check(wide.y==0 && wide.h==1080 && wide.w==1920 && wide.x==320,"pillarbox ultrawide");
+    theatre_capture::OpaqueAlpha alpha;
+    D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;hd.NumDescriptors=1;
+    ComPtr<ID3D12DescriptorHeap> heap;HR(g.dev->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&heap)));
+    const auto rtv=heap->GetCPUDescriptorHandleForHeapStart();
+    for(auto fmt:{DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+                  DXGI_FORMAT_B8G8R8A8_UNORM,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,DXGI_FORMAT_R10G10B10A2_UNORM}){
+        const bool ten=fmt==DXGI_FORMAT_R10G10B10A2_UNORM;
+        // A colorful map with arbitrary alpha (including rows of all zero).
+        std::vector<Byte4> pixels(width*height);
+        for(unsigned i=0;i<pixels.size();++i)
+            pixels[i]={uint8_t(i),uint8_t(i/width),uint8_t(255-i),uint8_t(i/width<36?0:i)};
+        auto input=g.texture(width,height,fmt,pixels.data());
+        auto screen=g.texture(width,height,fmt,nullptr);
+        g.dev->CreateRenderTargetView(screen.Get(),nullptr,rtv);
+        trans(g.cmd.Get(),input.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        trans(g.cmd.Get(),screen.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_DEST);
+        g.cmd->CopyResource(screen.Get(),input.Get());
+        trans(g.cmd.Get(),input.Get(),D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        trans(g.cmd.Get(),screen.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        check(g.read(screen.Get())==pixels,"prior theatre copy preserves zero alpha on visible RGB");
+        check(alpha.prepare(g.dev.Get(),fmt)&&alpha.prepare(g.dev.Get(),fmt),"alpha-only pipeline and cache");
+        check(!alpha.record(g.cmd.Get(),DXGI_FORMAT_UNKNOWN,rtv,width,height),"reject format mismatch");
+        check(alpha.record(g.cmd.Get(),fmt,rtv,width,height),"normalize theatre alpha");
+        const auto result=g.read(screen.Get());
+        for(unsigned i=0;i<pixels.size();++i){
+            Byte4 expected=pixels[i];expected[3]|=ten?0xc0:0xff;
+            check(result[i]==expected,"preserve every RGB bit while setting alpha to one");
+        }
+        check(picture.prepare(g.dev.Get(),fmt),"OBS theatre projection shader");
+        auto blit=[&](int slot,D3D12_RECT crop,float aspect,float white=0.f){
+            return picture.record(g.dev.Get(),g.cmd.Get(),slot,input.Get(),crop,aspect,white,fmt,rtv,{0,0,width,height});};
+        check(!blit(3,{0,0,width,height},1) && !blit(1,{0,0,width+1,height},1),"invalid ring and crop");
+        check(blit(0,{0,0,width,height},16.f/9.f),"record flat map");
+        const auto full=g.read(screen.Get());
+        for(unsigned i=0;i<pixels.size();++i){
+            if(ten) check((full[i][3]&0xc0)==0xc0,"ten-bit opaque");
+            else {
+                check(full[i][3]==255,"capture alpha opaque even on transparent input");
+                for(int j=0;j<3;++j)check(abs(int(full[i][j])-int(pixels[i][j]))<=1,"flat map without alpha wash");
+            }
+        }
+        check(blit(1,{8,0,width-8,height},1.f,ten?200.f:0.f),"center crop and fit");
+        const auto fitPixels=g.read(screen.Get());
+        const Byte4 black=ten?Byte4{0,0,0,192}:Byte4{0,0,0,255};
+        check(fitPixels[0]==black && fitPixels[width-1]==black &&
+              fitPixels[width*height/2+width/2]!=black,"opaque side bars around image");
+        if(fmt==DXGI_FORMAT_R8G8B8A8_UNORM){
+            // The desktop compositor samples an independent copy of the source.
+            SceneCB cb{};cb.view[3]=1;cb.eye[0].bounds[2]=cb.eye[0].bounds[3]=1;
+            EyeImage src[2]{};src[0].color.tex=input.Get();Cuts cuts{};ID3D12Resource* layers[3]{};
+            renderer.begin(g.dev.Get(),g.cmd.Get(),0,screen.Get(),cb,cuts,src,layers);
+            const auto desktop=g.read(screen.Get());
+            for(unsigned i=0;i<pixels.size();++i){
+                check(desktop[i][3]==255,"flat desktop menu alpha");
+                for(int j=0;j<3;++j)check(abs(int(desktop[i][j])-int(pixels[i][j]))<=1,"flat map RGB");
+            }
+        }
+    }
+    puts("PASS theatre capture: opaque XR quad on RGBA/BGRA linear + sRGB and RGB10A2, exact RGB, independent desktop menu, 64 routing cases");
+}
 int main(){
     Gpu g;Pipeline renderer;check(renderer.prepare(g.dev.Get(),DXGI_FORMAT_R8G8B8A8_UNORM),"scene and HUD pipelines");
+    testTheatre(g,renderer);
     EyeImage eye[2]{};ComPtr<ID3D12Resource> col[2],dep[2];const float edge[2][2]={{-1.3f,.8f},{-.8f,1.3f}};
     for(int e=0;e<2;e++){
         auto& cam=eye[e].camera;cam.p.x=e?.08f:-.08f;cam.side[0]=atanf(edge[e][0]);cam.side[1]=atanf(edge[e][1]);cam.side[2]=atanf(.85f);cam.side[3]=-cam.side[2];cam.nearM=.1f;cam.dw=width;cam.dh=height;

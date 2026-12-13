@@ -306,7 +306,9 @@ assert 'trainingRoomBlade.project(cbt::intent,nowA,intentHands[1],intentGripRota
 assert 'cbt::physicalStroke.store(pass.stroke)' in s and 'if(!attacks){' in s
 if 'static bool awaitingApproach(' in s:
     assert 'const u64 lessonEpoch=childSample?cbt::trainingAxisEpoch:0;' in s
-    assert 'cbt::intent.strikeKind(),guardOwner,lessonEpoch);' in s
+    assert 'cbt::intent.strikeKind(),guardOwner,lessonEpoch,gate.localOnly());' in s
+    assert 'vrin::cfg.turnSmooth!=0,fp::rigKind.load()==655 && g_cfg.xr==4' in s
+    assert 'const bool mayStep=gate.assist &&' in s
 assert 'physicalIntent.owns(cbt::intent.swingBeganAt)' in s and 'cbt::intent.swDz>cbt::lungeRiseCm&&!trainingCut' in s
 assert 'if(held && (!intentValid || !gripOk[1] || (tw2>.5f && !gripOk[0])))interruptTrainingGrip();' in s
 assert 'else if(fp::rigKind.load()==634)interruptTrainingGrip();' in s

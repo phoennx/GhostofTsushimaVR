@@ -782,7 +782,12 @@ inline bool seatedFingerContact(const contact_runtime::Frame &source,const conta
     // Re-fitting the elbows can swing a forearm capsule across fingers that
     // have not moved relative to the opposite wrist. Only allow this at a
     // joined grip, with the same tight seat before and after the fit.
-    if(target.support && spacing>=.065f && spacing<=.16f){
+    // A second wrist can be offset by its wrap around the handle. At a
+    // 16 cm longitudinal hand separation and 7 cm palm offset the true
+    // spacing is 17.5 cm. Only a positively held two-hand seat gets that
+    // extra room. Release blends and independent hands retain their limits.
+    const bool paired=source.gripTaken[0]&&source.gripTaken[1]&&target.gripTaken[0]&&target.gripTaken[1];
+    if(target.support && spacing>=.065f && spacing<=(paired?.195f:.16f)){
         const float fitted=length(sub(current.wrist,target.hand[1-hand].wrist));
         const contact_runtime::BladeTurn fittedTurn(source.hand[source.holder],target.hand[target.holder]);
         const auto transported=[&](V p){
@@ -790,7 +795,7 @@ inline bool seatedFingerContact(const contact_runtime::Frame &source,const conta
             return fittedTurn.measured ? contact_runtime::BladeTurn::rotate(fittedTurn.rotation,relative) : relative;
         };
         const V before=transported(tip),after=sub(b,limb.b);
-        const float reach=std::min(.45f*std::min(span,priorSpan),spacing+.06f);
+        const float reach=std::min((paired?.66f:.45f)*std::min(span,priorSpan),spacing+(paired?.08f:.06f));
         if((1-v)*span<=reach && (1-priorV)*priorSpan<=reach &&
            std::fabs(fitted-spacing)<.002f && length(sub(before,after))<.003f &&
            length(after)<=reach+.015f && (!link||length(sub(transported(base),sub(a,limb.b)))<.003f))
@@ -909,7 +914,7 @@ inline bool clearFinal(const Rig &rig,const contact_runtime::Frame &targets,cons
             if(targets.support||hand.weapons)return false;
             continue;
         }
-        const auto clear=[&](V a,V b,float radius,contact_constraints::Part part,bool gripHardware=false,V width=V{},bool markObstruction=true,int usedPad=-1,bool link=false){
+        const auto clear=[&](V a,V b,float radius,contact_constraints::Part part,bool gripHardware=false,V width=V{},bool markObstruction=true,int usedPad=-1,bool link=false,bool heldHandle=false){
             if(!finite(a)||!finite(b)||!std::isfinite(radius)||radius<=.0005f)return false;
             a=sub(add(a,solved.translation[h]),origin);b=sub(add(b,solved.translation[h]),origin);
             for(unsigned j=0;j<body.count;++j){
@@ -927,6 +932,10 @@ inline bool clearFinal(const Rig &rig,const contact_runtime::Frame &targets,cons
                 V end=bodyPart.b;
                 const bool grippingWrist=j==2u+4u*h||(targets.support&&(j==2||j==6));
                 if(gripHardware&&rig.kind==Kind::Player&&grippingWrist){
+                    // The wrist and the handle rotate as one. Rejecting a pommel
+                    // against its gripping forearm here, after the sweep excluded
+                    // that same pair, pins the entire grip during a fast turn.
+                    if(heldHandle&&targets.swinging&&j==2u+4u*h)continue;
                     // The wrapped hand and the rounded end of its forearm
                     // share a volume. Exclude that grasp from handle hardware
                     // only. The cutting edge still checks the complete forearm.
@@ -937,8 +946,19 @@ inline bool clearFinal(const Rig &rig,const contact_runtime::Frame &targets,cons
                         // The forearm is a round-ended capsule. Trimming its
                         // centreline at the wrist still leaves the round cap
                         // sticking into the grip by the sum of the two radii.
-                        const float grasp=std::min(span*.5f,std::max(palmExtent+bodyPart.radius+radius,
+                        float grasp=std::min(span*.5f,std::max(palmExtent+bodyPart.radius+radius,
                                                                      2.f*bodyPart.radius+radius));
+                        // Validate a second hand actually seated on this hilt.
+                        // The wrapped section may share the supporting wrist
+                        // pocket. Leave the elbow side of the arm, guard,
+                        // cutting edge and every independent limb solid.
+                        if(heldHandle&&targets.support&&rig.seatedGrip&&
+                           targets.gripTaken[0]&&targets.gripTaken[1]&&
+                           length(sub(targets.hand[0].wrist,targets.hand[1].wrist))<=.195f&&
+                           length(sub(end,closestSegment(end,a,b)))<=.10f){
+                            grasp=std::max(grasp,std::min(span*.66f,
+                                std::max(length(sub(end,a)),length(sub(end,b)))+bodyPart.radius+radius));
+                        }
                         end=sub(end,mul(forearm,grasp/span));
                     }
                 }
@@ -993,8 +1013,13 @@ inline bool clearFinal(const Rig &rig,const contact_runtime::Frame &targets,cons
                 }
             }
         }
+        // Both sword publishers emit the handle first among the fittings,
+        // followed by any guard strips. Keep the guard, blade and free arm solid.
+        bool handlePending=targets.playerBlade&&targets.holder==h;
         if(targets.weapons)for(unsigned i=0;i<hand.weapons;++i){const auto &w=hand.weapon[i];
-            if(!clear(w.a,w.b,w.radius,contact_constraints::Part::Weapon,w.gripHardware,w.halfWidth))return false;}
+            const bool handle=handlePending&&w.gripHardware;
+            if(handle)handlePending=false;
+            if(!clear(w.a,w.b,w.radius,contact_constraints::Part::Weapon,w.gripHardware,w.halfWidth,true,-1,false,handle))return false;}
     }
     return true;
 }

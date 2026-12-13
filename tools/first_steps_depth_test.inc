@@ -42,12 +42,12 @@ static void verifyDepthAndWheel(ID3D12Resource* readback,const D3D12_PLACED_SUBR
             fclose(f);
         }
     }
-    ov::St practice{};practice.wheelOpen=1;practice.hand=0;practice.n=3;practice.sel=1;
-    strcpy(practice.names[0],"Photo mode");strcpy(practice.names[1],"Call horse");strcpy(practice.names[2],"Play flute");
-    demand(ov::wantDraw(10000,&practice)&&ov::cur.wheelOpen&&ov::cur.sel==1,"real gameplay wheel accepts tutorial state");ov::draw(10000);GdiFlush();
+    ov::St practice{};practice.wheelOpen=1;practice.hand=0;practice.n=4;practice.sel=2;
+    strcpy(practice.names[0],"Photo mode");strcpy(practice.names[1],"Call horse");strcpy(practice.names[2],"Game menu");strcpy(practice.names[3],"Play flute");
+    demand(ov::wantDraw(10000,&practice)&&ov::cur.wheelOpen&&ov::cur.sel==2,"real gameplay wheel accepts the game menu sector in tutorial");ov::draw(10000);GdiFlush();
     std::vector<uint32_t> wheelPixels(ov::HALF*ov::H);
     for(unsigned y=0;y<ov::H;y++)memcpy(wheelPixels.data()+y*ov::HALF,ov::px+y*ov::W,ov::HALF*4);
-    S->ovWheelOpen=1;S->ovWheelN=3;S->ovWheelSel=1;S->ovWheelHand=0;memcpy(S->ovWheelName,practice.names,sizeof practice.names);
+    S->ovWheelOpen=1;S->ovWheelN=4;S->ovWheelSel=2;S->ovWheelHand=0;memcpy(S->ovWheelName,practice.names,sizeof practice.names);
     ov::wantDraw(10000);ov::draw(10000);GdiFlush();unsigned visible=0;
     for(unsigned y=0;y<ov::H;y++)for(unsigned x=0;x<ov::HALF;x++){
         const auto pixel=ov::px[y*ov::W+x];demand(pixel==wheelPixels[y*ov::HALF+x],"tutorial wheel matches gameplay image exactly");visible+=(pixel&0xffffff)!=0;

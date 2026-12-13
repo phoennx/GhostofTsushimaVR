@@ -156,6 +156,26 @@ public:
         if(wallNormal){
             const contact_constraints::Plane wall{*wallNormal,0};
             if(!contact_constraints::fitReach(slide,&wall,1,reachable)||length(slide)>.35f)return false;
+            // TrackWrist transports the last grasp into the new body frame
+            // before steering it. One wrist can be >75 cm from the *old*
+            // grip in a fast sweep even when the next pose is quite close.
+            // Project the common seed into both wrists' correction bounds.
+            // Never loosen apply(), move a wall anchor, or publish this seed:
+            // the fitted candidate still has to clear the full swept path.
+            if(support && oldNode==node && dot(*wallNormal,*wallNormal)==0.f){
+                for(unsigned pass=0;pass<8;++pass){
+                    bool adjusted=false;
+                    for(unsigned h=0;h<2;++h)if(targets.valid[h]){
+                        const V delta=contact_constraints::add(targets.translation[h],slide);
+                        const float span=length(delta);
+                        if(!(span>.75f))continue;
+                        slide=sub(slide,mul(delta,(span-.749f)/span));
+                        adjusted=true;
+                    }
+                    if(!adjusted)break;
+                    if(!contact_constraints::fitReach(slide,&wall,1,reachable)||length(slide)>.35f)return false;
+                }
+            }
             for(unsigned h=0;h<2;++h)if(targets.valid[h])targets.translation[h]=contact_constraints::add(targets.translation[h],slide);
         }
         out.assign(pose,pose+size_t(count)*16);

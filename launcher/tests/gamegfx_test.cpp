@@ -250,6 +250,50 @@ int wmain() {
         std::string saved;CHECK(win::readFile(file,saved)&&saved.find("calibration=keep")!=std::string::npos);
         auto snapshot=graphics();(void)gamegfx::read();CHECK(graphics()==snapshot);
     }
+    // Exercise the same Save path as the WebView handler. Re-selecting an
+    // existing quality must repair the native tuple without reformatting the INI.
+    const auto originalProfile=graphics();
+    const auto saveChoice=[&](const std::string& old,const json::Value& patch,const std::string& revision,bool race=false){
+        gamegfx::LaunchGraphics tx;e.clear();code.clear();
+        const auto result=inifiles::save(fixture,"gotvr",patch,win::sha256(old),e,code,
+            [&](const std::string& proposed,std::string& error,std::string& status){
+                if(!tx.prepareSave(proposed,patch,revision,backups,error,status))return false;
+                if(race)CHECK(win::writeFileAtomic(file,old+"new_calibration=keep\n"));
+                return true;
+            });
+        if(!result.empty())tx.commit();
+        return !result.empty();
+    };
+    const std::string vrQuality="[gotvr]\nxr=4\nvr_aa=DLSS\ndlss_quality=quality\ncalibration=keep\n";
+    CHECK(win::writeFileAtomic(file,vrQuality));
+    const DWORD nativeAA=4;
+    CHECK(RegSetValueExA(h,"AA",0,REG_DWORD,(BYTE*)&nativeAA,4)==ERROR_SUCCESS);
+    CHECK(saveChoice(vrQuality,change,J(gamegfx::read()).str("revision")));
+    CHECK(graphics().at("AA")==3&&graphics().at("UpscaleMethod")==1&&graphics().at("UpscaleQuality")==3);
+    CHECK(win::readFile(file,afterFailure)&&afterFailure==vrQuality);
+    const auto balanced=J(R"([{"section":"gotvr","key":"dlss_quality","value":"balanced"}])");
+    const auto inactive=J(R"([{"section":"gotvr","key":"fsr_quality","value":"performance"}])");
+    const auto snapshot=graphics();
+    CHECK(!saveChoice(vrQuality,balanced,"wrong")&&code=="changed"&&graphics()==snapshot);
+    CHECK(!saveChoice(vrQuality,balanced,J(gamegfx::read()).str("revision"),true)&&code=="changed");
+    CHECK(graphics()==snapshot&&win::readFile(file,afterFailure)&&afterFailure==vrQuality+"new_calibration=keep\n");
+    CHECK(win::writeFileAtomic(file,vrQuality));
+    CHECK(RegSetValueExA(h,"AA",0,REG_DWORD,(BYTE*)&nativeAA,4)==ERROR_SUCCESS);
+    CHECK(RegSetValueExA(h,"UpscaleMethod",0,REG_DWORD,(BYTE*)&zero,4)==ERROR_SUCCESS);
+    const auto desktop=graphics();
+    CHECK(saveChoice(vrQuality,inactive,J(gamegfx::read()).str("revision"))&&graphics()==desktop);
+    CHECK(win::writeFileAtomic(file,vrQuality));
+    for(const char* field:{"UpscaleQuality","AA","UpscaleMethod"}){
+        CHECK(RegDeleteValueA(h,field)==ERROR_SUCCESS);
+        auto partial=graphics();
+        CHECK(!saveChoice(vrQuality,balanced,J(gamegfx::read()).str("revision"))&&code=="graphics");
+        CHECK(e.find(field)!=std::string::npos&&graphics()==partial&&win::readFile(file,afterFailure)&&afterFailure==vrQuality);
+        const auto previous=desktop.at(field);
+        CHECK(RegSetValueExA(h,field,0,REG_DWORD,(const BYTE*)&previous,4)==ERROR_SUCCESS);
+    }
+    CHECK(saveChoice(vrQuality,balanced,J(gamegfx::read()).str("revision")));
+    CHECK(graphics().at("AA")==3&&graphics().at("UpscaleMethod")==1&&graphics().at("UpscaleQuality")==2);
+    for(const auto& item:originalProfile)CHECK(RegSetValueExA(h,item.first.c_str(),0,REG_DWORD,(const BYTE*)&item.second,4)==ERROR_SUCCESS);
     // In-game Defaults can restore incompatible screen effects and fullscreen.
     // Fix them at VR launch, preserve quality/desktop dimensions, and roll back a
     // failed launch. Saving an unrelated AA selection does not apply these changes.

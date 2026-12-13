@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cstdio>
 #include "../mod/src/contact_avatar.h"
+#include "../mod/src/attack.h"
 #include "../mod/src/contact_control.h"
 #include "../mod/src/contact_items.h"
 #include "../mod/src/avatar_rig.h"
@@ -125,7 +126,11 @@ static void provideWorld(WorldShape shape=WorldShape::Wall,float wallOffset=0.f)
 // distances and angular chords, not the full transforms. Use the game's adult
 // joint count and independently moving shoulders. Replay the final palette
 // through both the same-frame and alternate-eye consumers at each sample.
-struct FastGripCase {bool joined,moving;float depth,height,width,roll,slope,speed;};
+struct FastGripCase {
+    bool joined,moving;float depth,height,width,roll,slope,speed;
+    float gap=12.12f,offset=7.f,walk=250.f,strafe=0,spin=-3,rotation=-1.8f,rollShift=0;
+    bool stretch=false,checkWrist=false,weighted=false;
+};
 static unsigned testGripRotation(const std::vector<float> &rest,int hz,bool pivotOnly,const FastGripCase *fast=nullptr){
     const bool joined=!fast||fast->joined;
     using namespace contact_constraints;
@@ -142,30 +147,40 @@ static unsigned testGripRotation(const std::vector<float> &rest,int hz,bool pivo
     std::fill(node,node+16,0.f);node[0]=node[5]=node[10]=node[15]=1;node[14]=65;
     std::vector<float> pose(n*16);V prior{},priorGoal{},oldHand{},oldWant{};
     const auto start=sampleNs();int turns=0;unsigned stalls=0;
+    atk::Weight filter;atk::Cfg weight{};weight.weight=1;
+    unsigned planted=0;
     for(int step=0;step<(fast?hz/3+1:hz);++step){
         const u64 ns=start+u64(std::llround((step+1)*1.e9/hz));
         clockMs=ns/1000000;fineNs=ns%1000000;
         std::copy(rest.begin(),rest.end(),pose.begin());
         const float t=float(step)/hz,sweep=std::sin(t*(fast?fast->speed:17.f));
-        const float pitch=-1.57f+(fast?fast->slope:1.24f)*sweep,bearing=fast?-1.8f*sweep:0.f;
-        const float roll=fast?fast->roll:-.8f;
+        const float pitch=-1.57f+(fast?fast->slope:1.24f)*sweep,bearing=fast?fast->rotation*sweep:0.f;
+        const float roll=fast?fast->roll+fast->rollShift*sweep:-.8f;
         if(fast&&fast->moving){
-            const float yaw=-3*t;
-            node[0]=node[5]=std::cos(yaw);node[1]=std::sin(yaw);node[4]=-node[1];node[12]=250*t;
+            const float yaw=fast->spin*t;
+            node[0]=node[5]=std::cos(yaw);node[1]=std::sin(yaw);node[4]=-node[1];
+            node[12]=fast->walk*t;node[13]=fast->strafe*t;
         }
-        const V up{std::sin(pitch)*std::cos(bearing),std::sin(pitch)*std::sin(bearing),std::cos(pitch)};
+        V up{std::sin(pitch)*std::cos(bearing),std::sin(pitch)*std::sin(bearing),std::cos(pitch)};
+        if(fast&&fast->weighted){
+            const auto held=filter.step(atk::v3(-up.x,-up.y,-up.z),1.f/hz,joined?1.f:0.f,weight);
+            up={-held.x,-held.y,-held.z};
+        }
         const V v{std::cos(pitch)*std::cos(bearing),std::cos(pitch)*std::sin(bearing),-std::sin(pitch)};
         const V q{-std::sin(bearing),std::cos(bearing),0};
-        const auto right=add(mul(v,std::cos(roll)),mul(q,std::sin(roll)));
+        auto right=add(mul(v,std::cos(roll)),mul(q,std::sin(roll)));
+        if(fast&&fast->weighted)
+            assert(contact_geometry::normal(sub(right,mul(up,dot(right,up))),right));
         const V holder=fast?V{fast->depth-8.f*std::fabs(sweep),-2.f+fast->width*sweep,fast->height-5.f*sweep}:
             pivotOnly?V{44,-1,130}:V{44.f-10.f*std::fabs(sweep),-1.f+16.f*sweep,130.f-2.f*sweep};
         for(int h=joined?0:1;h<2;++h){
             if(fast)for(int i=0;i<fp::armsD[h].nSub[1];++i)
                 pose[16*fp::armsD[h].sub[1][i]+14]+=(h?1.8f:-1.8f)*std::sin(t*7.f);
             auto arm=fp::armsD[h];arm.nSub[0]=0;arm.nTw=0;
-            const auto wrist=h?holder:add(add(holder,mul(up,12.12f)),mul(contact_geometry::cross(right,up),7.f));
+            const auto wrist=h?holder:add(add(holder,mul(up,fast?fast->gap:12.12f)),mul(contact_geometry::cross(right,up),fast?fast->offset:7.f));
             fbik::Target goal{};std::memcpy(goal.pos,&wrist.x,12);
             fbik::Params param;param.clavMaxDeg=param.stretch=param.twist=0;
+            if(fast&&fast->stretch)param.stretch=.6f;
             fbik::solveArm(pose.data(),arm,h,goal,1,param);
             auto *socket=pose.data()+16*arm.hand;float pivot[3];std::memcpy(pivot,socket+12,12);
             fbik::moveSet(pose.data(),arm.sub[3],arm.nSub[3],fbik::frameTo(socket+8,socket,&up.x,&right.x),pivot);
@@ -191,7 +206,13 @@ static unsigned testGripRotation(const std::vector<float> &rest,int hz,bool pivo
             // speeds and progress ratios, not a fixed number of frozen frames.
             // Contact may reduce either component. Neither may pin the whole
             // grip during the moving, unbraced portion of these sweeps.
-            const bool stuck=step && move*hz>350 && turn*hz>8 && got<move*.055f && show<turn*.05f && err>10;
+            // World retention (path 20) was selected for successive frames
+            // during an arm-length change with no scenery to brace against.
+            // A single pose can still use it at a genuine body limit.
+            const auto &visible=fp::contacts::drawn.accepted;
+            planted=fast->stretch&&visible.gripPath==20&&err>5&&move*hz>100?planted+1:0;
+            const bool stuck=step && ((move*hz>350 && turn*hz>8 && got<move*.055f && show<turn*.05f && err>10)||
+                                    (fast->checkWrist&&move*hz>170&&got<.08f*move&&err>5)||planted>=2);
             if(stuck){
                 const auto& a=fp::contacts::drawn.accepted;
                 ++stalls;
@@ -226,15 +247,32 @@ static unsigned testGripRotation(const std::vector<float> &rest,int hz,bool pivo
 static bool testFastGrip(const std::vector<float>& rest){
     unsigned stalls=0;
     // The headset can present twice per newly solved pose, e.g. 90/45.
-    for(int hz:{30,36,40,45,48,50,60,72,75,80,90,96,100,120,144,165}){
+    for(int hz:{30,36,40,45,48,50,52,54,60,72,75,80,90,96,100,120,144,165}){
         for(const auto& sample:{
             FastGripCase{true,false,31,129,26,-.8f,.6f,28},
             FastGripCase{false,false,31,138,18,1.7f,.6f,28},
             FastGripCase{true,true,31,135,31,-.8f,.6f,26},
-            FastGripCase{false,true,38,135,31,-.8f,0,26}})
+            FastGripCase{false,true,38,135,31,-.8f,0,26},
+            // Adult 60% reach allowance during turns, extension, withdrawal,
+            // one-handed reversals and dual-hand cross-body sweeps.
+            FastGripCase{false,true,58,149,58,0,0,10,12.12f,7,250,100,-3,-1.8f,.3f,true,true},
+            FastGripCase{false,true,60,128,58,-.8f,0,8,12.12f,7,0,0,0,-1.8f,.3f,true,true},
+            FastGripCase{false,true,50,142,58,0,-.4f,8,12.12f,7,-250,0,3,-1.8f,0,true,true},
+            FastGripCase{true,true,60,140,58,.5f,-.4f,12,12.12f,7,-250,0,3,.8f,0,true,true},
+            FastGripCase{true,true,24,142,58,-1.4f,.4f,8,12.12f,7,0,100,3,.8f,0,true,true},
+            FastGripCase{false,true,58,149,58,0,0,10,12.12f,7,250,100,-3,-1.8f,.3f,true,true,true},
+            FastGripCase{true,true,60,140,58,.5f,-.4f,12,12.12f,7,-250,0,3,.8f,0,true,true,true},
+            // Wrapped wrists at different spacing and roll. A turning blade
+            // must not hide a pinned wrist.
+            FastGripCase{false,true,31,128,22,0,.6f,22,10,0,250,100,-3,1.8f,.8f,false,true},
+            FastGripCase{false,true,31,128,31,1.8f,1.3f,20,16,7,-150,-100,2,.4f,0,false,true},
+            FastGripCase{true,true,31,132,31,-.4f,.6f,16,16,7,0,-100,-3,.4f,.3f,false,true},
+            FastGripCase{true,false,34,132,22,-1.7f,-.6f,28,16,0,250,100,0,.4f,0,false,true},
+            FastGripCase{true,true,34,132,31,-1.5f,0,26,10,7,0,100,0,.4f,.8f,false,true},
+            FastGripCase{true,true,34,128,18,.4f,.6f,26,12.12f,7,-150,0,0,-1.8f,.3f,false,true}})
             stalls+=testGripRotation(rest,hz,false,&sample);
     }
-    std::printf("Fast grip: %u simultaneous wrist and blade stalls (one and two hands, native and AER, 30-165 Hz)\n",stalls);
+    std::printf("Fast grip: %u wrist/angle stalls or repeated world pins (one and two hands, native and AER, 30-165 Hz)\n",stalls);
     return stalls==0;
 }
 // Drive the same final-pose publisher as gameplay. The grip stays rigid while
@@ -360,7 +398,7 @@ static void testSceneryPressure(const std::vector<float> &rest,float heading,flo
             const float *shaft=fp::pose+16*20;
             const V towardsTip=basis.worldVector({-shaft[8],-shaft[9],-shaft[10]});
             const V vertical{0,0,-1};
-            assert(g_defenseRecoil.publish(who,71,clockMs,clockMs-67,9,towardsTip,vertical,false));
+            assert(g_defenseRecoil.publish(who,71,clockMs,clockMs-67,9,towardsTip,vertical,twoHands,true));
             assert(fp::defense_view::begin(who,frameCtr(),fp::pose,clockMs));
             contact_control::enabled=false;
             assert(fp::defense_view::applyAt(fp::node,fp::pose,fp::count,7,false,clockMs,sampleNs()));
@@ -602,7 +640,170 @@ defense_recoil::Confirmations hits;
         auto different=who;different.epoch++;
         assert(length(defense_recoil::angleAt(events,different,at+67))==0);
     }
+    for(bool joined:{false,true}){
+        for(int kind:{9,10,11}){
+            defense_recoil::Mailbox plain,trial;defense_recoil::Events a{},b{};
+            assert(plain.publish(who,42,at,at,kind,{0,0,1},{1,0,0},joined));
+            assert(trial.publish(who,42,at,at,kind,{0,0,1},{1,0,0},joined,true));
+            plain.read(a);trial.read(b);
+            for(unsigned t=0;t<=520;++t){
+                const auto before=defense_recoil::angleAt(a,who,at+t),after=defense_recoil::angleAt(b,who,at+t);
+                const float gain=kind==11?1.f:(kind==9?9.5f/6.f:7.5f/4.f)*(joined?1.4f:1.f);
+                assert(length(sub(after,mul(before,gain)))<1.e-6f);
+                if(kind==11)assert(length(sub(after,before))==0.f);
+            }
+        }
+        defense_recoil::Mailbox box;defense_recoil::Events events{};
+        V p{0,0,49},v{400,0,0};
+        assert(!box.publishCheck(who,42,1,at,at,swordSample,p,v,100,joined,false));
+        assert(!box.publishCheck(who,42,1,at,at,swordSample,p,{0,0,400},100,joined,true));
+        assert(!box.publishCheck(who,42,1,at,at,swordSample,{500,0,0},v,100,joined,true));
+        assert(!box.publishCheck(who,42,1,at,at+60,swordSample,p,v,100,joined,true));
+        assert(!box.publishCheck(who,42,1,at,at,swordSample,p,{NAN,0,0},100,joined,true));
+        assert(!box.publishCheck(who,42,0,at,at,swordSample,p,v,100,joined,true));
+        assert(box.publishCheck(who,42,1,at,at+16,swordSample,p,v,100,joined,true));
+        assert(!box.publishCheck(who,43,1,at+1,at+16,swordSample,p,v,100,joined,true));
+        assert(box.checkActive(at+30)&&!box.active(at+30)&&!box.checkActive(at+220));
+        box.read(events);box.noteShown(events,who,at+30,0);assert(!box.lastShown());
+        auto other=who;other.epoch++;
+        assert(length(defense_recoil::angleAt(events,other,at+22))==0);
+        assert(length(defense_recoil::angleAt(events,who,at+22,at))==0);
+        // Match the 15-32 ms guard callback delay in the recorded session,
+        // and exercise confirmations through the maximum accepted age.
+        for(unsigned delay:{0u,15u,16u,31u,32u,47u,64u,85u}){
+            defense_recoil::Mailbox delayed;defense_recoil::Events reactions{};
+            auto current=swordSample;current.at=at+delay;
+            assert(!delayed.publishCheck(who,42,1,at,at+86,current,p,v,100,joined,true));
+            assert(delayed.publishCheck(who,42,1,at,at+delay,current,p,v,100,joined,true));
+            delayed.read(reactions);
+            for(unsigned hz:{30,36,45,60,72,80,90,100,120,144,165}){
+                float check=0,rebound=0;
+                for(unsigned frame=0;frame*1000<hz*250;++frame){
+                    const auto t=at+delay+(1000*frame+hz/2)/hz;
+                    const auto axis=defense_recoil::angleAt(reactions,who,t);
+                    assert(axis.x==0&&axis.z==0);
+                    check=std::max(check,-axis.y);rebound=std::max(rebound,axis.y);
+                }
+                const float ratio=joined?.84f:1.f;
+                assert(check>.130f*ratio&&check<.150f*ratio&&rebound>.034f*ratio&&rebound<.051f*ratio);
+                assert(length(defense_recoil::angleAt(reactions,who,at+216))==0);
+            }
+        }
+        assert(box.publish(who,42,1,at,11,{0,0,1},{1,0,0},joined,true));
+        box.read(events);
+        assert(defense_recoil::angleAt(events,who,at+22).y>0);
+        for(unsigned i=0;i<5;++i){
+            auto now=at+140+i*92;
+            auto current=swordSample;current.at=now;
+            assert(box.publishCheck(who,42,2+i,now,now,current,p,v,100,joined,true));
+            assert(!box.publishCheck(who,42,2+i,now,now,current,p,v,100,joined,true));
+            box.read(events);
+            assert(defense_recoil::angleAt(events,who,now+32).y<-.11f);
+        }
+    }
+    // A check affects only the displayed pose. Restoration returns the exact
+    // tracked pose, including for a copied stereo partner.
+    const auto touch=at+610;
+    swordSample.at=touch;
+    assert(g_defenseRecoil.publishCheck(who,42,5,touch,touch,swordSample,{0,0,55},{400,0,0},100,false,true));
+    assert(!fp::defense_view::begin(who,frameCtr(),fp::pose,touch+22));
+    assert(g_defenseRecoil.checkActive(touch+22));
+    fp::contactItems.begin(true,who,frameCtr(),fp::pose,fp::parents);
+    assert(fp::contactItems.subtree(1,contact_items::Sword,20));
+    assert(fp::defense_view::apply(fp::node,fp::pose,fp::count,33,false,touch+22));
+    assert(fp::pose[w+12]<neutral[w+12]-1.5f&&fp::pose[w+12]>=neutral[w+12]-3.5f);
+    assert(!memcmp(fp::pose+l,neutral.data()+l,64));
+    assert(memcmp(fp::pose+w,neutral.data()+w,48)!=0);
+    copy.assign(fp::pose,fp::pose+neutral.size());
+    assert(fp::defense_view::restore(fp::node,copy.data(),fp::count,33)&&copy==neutral);
+    assert(fp::defense_view::restore(fp::node,fp::pose,fp::count,33));
+    assert(!memcmp(fp::pose,neutral.data(),neutral.size()*sizeof(float)));
+    // Quarter-turn owner: world deflection must remain along X regardless
+    // of the owner transform. Never turn a block into a local axial twist.
+    const auto next=at+1000;fp::g_simTicks++;
+    node[0]=0;node[1]=1;node[4]=-1;node[5]=0;
+    assert(g_defenseRecoil.publish(who,42,next,next,9,{0,0,1},{1,0,0},false,true));
+    assert(fp::defense_view::begin(who,frameCtr(),fp::pose,next+67));
+    assert(fp::defense_view::apply(fp::node,fp::pose,fp::count,33,false,next+67));
+    contact_pose::Basis basis;assert(basis.set(node,100));
+    const auto *steel=fp::pose+20*16;
+    const auto actual=mul(basis.worldVector({steel[8],steel[9],steel[10]}),100);
+    assert(actual.x>.15f&&actual.x<.18f&&std::fabs(actual.y)<1.e-5f);
+    assert(fp::pose[w+13]<neutral[w+13]-4.5f&&fp::pose[w+13]>neutral[w+13]-6.f);
+    assert(g_defenseRecoil.stats.channel[0].peak>=90);
+    assert(g_defenseRecoil.stats.channel[3].shown>=1);
+    for(bool native:{false,true}){
+        fp::g_zPhase=native?1:-1;fp::g_freezeNow=!native;
+        copy=neutral;
+        assert(fp::defense_view::replayFrozen(fp::node,copy.data(),fp::count,33,false,next+76));
+        assert(!memcmp(copy.data(),fp::pose,copy.size()*sizeof(float)));
+        assert(!fp::defense_view::replayFrozen(fp::node,copy.data(),fp::count,33,false,next+76));
+        assert(fp::defense_view::restore(fp::node,copy.data(),fp::count,33)&&copy==neutral);
+        assert(!fp::defense_view::replayFrozen(fp::node,copy.data(),fp::count,34,false,next+76));
+        assert(!fp::defense_view::replayFrozen(fp::node,copy.data(),fp::count,33,true,next+76));
+        assert(!fp::defense_view::replayFrozen(fp::node,copy.data(),fp::count,33,false,next+170));
+        copy[w+12]+=1;
+        const auto other=copy;
+        assert(!fp::defense_view::replayFrozen(fp::node,copy.data(),fp::count,33,false,next+76)&&copy==other);
+    }
+    fp::g_simTicks++;copy=neutral;
+    assert(!fp::defense_view::replayFrozen(fp::node,copy.data(),fp::count,33,false,next+76));
+    fp::g_zPhase=-1;fp::g_freezeNow=0;
+    assert(fp::defense_view::restore(fp::node,fp::pose,fp::count,33));
+    node[0]=1;node[1]=0;node[4]=0;node[5]=1;
+    // Hold tracking absolutely still. Measure the rendered hand and a point
+    // 72 cm up the blade, including a second wrist ten cm from the main one.
+    auto fixedGrip=neutral;
+    for(unsigned h=0;h<2;++h){
+        fbik::Target target{};target.pos[0]=49;target.pos[1]=0;target.pos[2]=h?125:115;
+        fbik::Params param;param.clavMaxDeg=0;param.twist=0;
+        fbik::solveArm(fixedGrip.data(),fp::armsD[h],h,target,1,param);
+    }
+    auto *root=fixedGrip.data()+20*16;
+    std::memcpy(root+12,fixedGrip.data()+w+12,12);
+    const auto point=[](const float* m){return V{m[12],m[13],m[14]};};
+    const auto tip=[&](const float* m){return add(point(m),mul(V{m[8],m[9],m[10]},72));};
+    const float hands=length(sub(point(fixedGrip.data()+l),point(fixedGrip.data()+w)));
+    float leastWrist=100,leastTip=100;
+    clockMs=next+800;
+    for(bool joined:{false,true})for(unsigned hz:{30,45,60,72,80,90,120,144,165}){
+        const auto start=clockMs;
+        fp::published.twoW=joined?1.f:0.f;fp::published.twoHand=joined;
+        assert(g_defenseRecoil.publish(who,74,start,start,9,{0,0,1},{-1,0,0},joined,true));
+        std::memcpy(fp::pose,fixedGrip.data(),fixedGrip.size()*sizeof(float));
+        fp::contactItems.begin(true,who,frameCtr(),fp::pose,fp::parents);
+        assert(fp::contactItems.subtree(1,contact_items::Sword,20));
+        float peakWrist=0,peakTip=0;
+        for(unsigned frame=0;frame*1000/hz<520;++frame){
+            const auto now=start+16+frame*1000/hz;
+            fp::g_simTicks++;
+            fp::defense_view::begin(who,frameCtr(),fp::pose,now);
+            if(!fp::defense_view::apply(fp::node,fp::pose,fp::count,33,false,now))continue;
+            const auto grip=point(fp::pose+w);
+            const auto steel=fp::pose+20*16;
+            assert(length(sub(grip,point(steel)))<.001f);
+            peakWrist=std::max(peakWrist,point(fixedGrip.data()+w).x-grip.x);
+            peakTip=std::max(peakTip,length(sub(tip(steel),tip(root))));
+            if(joined)assert(std::fabs(length(sub(point(fp::pose+l),grip))-hands)<.002f);
+            else assert(!std::memcmp(fp::pose+l,fixedGrip.data()+l,64));
+            fp::g_zPhase=1;
+            auto partner=fixedGrip;
+            partner[w+12]+=.005f;
+            assert(fp::defense_view::replayFrozen(fp::node,partner.data(),fp::count,33,false,now+1));
+            assert(!std::memcmp(fp::pose,partner.data(),partner.size()*sizeof(float)));
+            fp::g_zPhase=-1;
+            assert(fp::defense_view::restore(fp::node,fp::pose,fp::count,33));
+            assert(!std::memcmp(fp::pose,fixedGrip.data(),fixedGrip.size()*sizeof(float)));
+        }
+        assert(peakWrist>4.f&&peakWrist<6.f&&peakTip>12.f);
+        leastWrist=std::min(leastWrist,peakWrist);leastTip=std::min(leastTip,peakTip);
+        clockMs+=800;
+    }
+    std::memcpy(fp::pose,neutral.data(),neutral.size()*sizeof(float));
+    fp::published.twoHand=0;fp::published.twoW=0;
+    printf("PASS: stationary block 1H/2H 30-165 Hz minimum peaks %.2f cm wrist %.2f cm tip, partner and exact return\n",leastWrist,leastTip);
     puts("PASS: native defense recoil rotates the held hand and blade about their grip; copied partners, false events, time and rig changes are gated");
+    puts("PASS: trial 30-165 Hz, 0-85ms confirmation, repeated guards, unchanged perfect, rotated owner, stereo replay and tracking restoration");
 }
 // A broad-phase query centered on the requested wrist can miss the opposite
 // side of the shoulder while scenery still holds the displayed fingers there.
@@ -742,6 +943,12 @@ int main(int argc,char** argv){
     if(argc==2&&std::strcmp(argv[1],"--fast-grip")==0){
         fp::initialize();const auto rest=std::vector<float>(fp::pose,fp::pose+fp::count*16);
         return testFastGrip(rest)?0:1;
+    }
+    if(argc==2&&std::strcmp(argv[1],"--defense-feedback")==0){
+        fp::initialize();const auto rest=std::vector<float>(fp::pose,fp::pose+fp::count*16);
+        testDefenseView(rest);
+        for(bool joined:{false,true})testSceneryPressure(rest,.9f,.65f,joined,false,true);
+        return 0;
     }
     if(argc==2&&std::strcmp(argv[1],"--carried-hilt")==0)return testCarriedHilt()?0:1;
     if(argc==2&&std::strcmp(argv[1],"--loose-floor")==0){testReleasedScabbardFloor();return 0;}

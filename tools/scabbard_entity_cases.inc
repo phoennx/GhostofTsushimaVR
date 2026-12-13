@@ -145,6 +145,50 @@ static void test(){
     for(int i=0;i<9;++i)model.R[i]*=fields[i%3];
     require(caseUpdates==beforeRaceCount+2&&near(fing::fromPose((float*)(caseMemory+0x150)),fing::mul(afterRace,model)),
             "if the pose job moves a socket during refresh, only the next consistent placement calibrates it");
+    // A stationary guard can rotate the socket without moving its origin.
+    // Check the attached model itself, including the return to neutral.
+    sp.carrySheath=false;sp.state=sword::S_DRAWN;sp.looseBlade=false;
+    nativeConvention=0;
+    const int stillCase=caseUpdates;
+    for(int joint:{katana_gadget::handJoint,katana_gadget::hipJoint}){
+        ++katanaEpoch;rigEpoch=katanaEpoch;sp.owner=rigOwner(node,655);
+        setup(steelMemory,steelDef,7,joint,7);
+        katanaSeen.joint=joint;katanaSeen.flags=4;
+        katanaSeenTick=++g_simTicks;
+        const auto rest=translated(31,-35,145),local=translated(7,2,-3);
+        place(joint,rest);
+        auto *bladeLocal=(float*)(steelMemory+0x110);
+        applyLocal(steelMemory,bladeLocal+4,bladeLocal);
+        const int neutralWrites=steelUpdates;
+        auto kick=rest;
+        const float angle=.16f;
+        kick.R[0]=kick.R[8]=std::cos(angle);
+        kick.R[2]=std::sin(angle);kick.R[6]=-kick.R[2];
+        place(joint,kick);
+        auto refresh=[&](){refreshRecoilForView(joint);};
+        auto mesh=[&](){return fing::fromPose((float*)(steelMemory+0x150));};
+        otherThread=true;refresh();otherThread=false;
+        ++g_simTicks;refresh();katanaSeenTick=g_simTicks.load();
+        put(steelDef,0x330,8);refresh();put(steelDef,0x330,7);
+        sp.looseBlade=true;refresh();sp.looseBlade=false;
+        sp.state=sword::S_SHEATHED;refresh();sp.state=sword::S_DRAWN;
+        steelMemory[0xe2]=0;refresh();steelMemory[0xe2]=4;
+        steelMemory[0xf4]=0;refresh();steelMemory[0xf4]=1;
+        put(steelMemory,0x38,caseMemory);refresh();put(steelMemory,0x38,node);
+        refreshRecoilForView(joint==637?592:637);
+        require(steelUpdates==neutralWrites && near(mesh(),fing::mul(rest,local)),
+                "recoil refuses stale, unowned, mismatched, inactive or non-drawn attachments");
+        refresh();
+        require(steelUpdates==neutralWrites+1 && near(mesh(),fing::mul(kick,local)),
+                "stationary guard rotates the actual drawn mesh after socket publication");
+        refresh();
+        require(steelUpdates==neutralWrites+1,"same recoil pose in the other eye needs no second setter");
+        katanaSeenTick=++g_simTicks;
+        place(joint,rest);refresh();
+        require(steelUpdates==neutralWrites+2 && near(mesh(),fing::mul(rest,local)),
+                "last recoil frame restores the actual drawn mesh to neutral");
+    }
+    require(caseUpdates==stillCase,"drawn recoil refresh never moves the scabbard");
     std::printf("12000 already-animated native placements: %d refreshed locals, %d redundant writes\n",originals,redundant);
     std::printf("%d zero-offset native half-turns across four layouts, three shapes and duplicate snapshots\n",checked);
     std::printf("native entity refresh: case %d, blade %d, stale/duplicate/free guards checked\n",caseUpdates,steelUpdates);

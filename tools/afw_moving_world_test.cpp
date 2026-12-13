@@ -19,6 +19,22 @@ int main() {
     run("negative control: unmarked history keeps old animation",false,false,false);
     run("moving world uses valid fresh image",true,false,true);
     std::fill(hz.begin(),hz.end(),z);run("static world preserves own-eye shading",true,false,false);
+    std::fill(dz.begin(),dz.end(),z|16u);
+    run("ignore fresh bit without fresh mask metadata",true,false,false);
+    k[78]=1;
+    run("ignore fresh bit without held mask metadata",false,false,false);
+    run("leading edge moves onto same-depth static history",true,false,true);
+    cfg.disabled|=afw_live::MovingWorld;
+    run("disabled moving policy preserves static history",true,false,false);
+    cfg.disabled&=~afw_live::MovingWorld;
+    std::fill(hz.begin(),hz.end(),asU(.025f)&~63u);
+    // A real occluder still exists in the fresh 5x3 neighborhood. Without
+    // that evidence the separate stale-history rule correctly rejects it.
+    dz[16*W+18]=hz[0];
+    run("fresh motion behind nearer held occluder stays hidden",true,false,false);
+    std::fill(hz.begin(),hz.end(),0u);std::fill(dz.begin(),dz.end(),16u);
+    run("sky cannot supply a moving leading edge",true,false,false);
+    k[78]=0;std::fill(dz.begin(),dz.end(),z);
     std::fill(hz.begin(),hz.end(),z|16u);run("unknown mask is not interpreted",false,false,false);
     // Held foreground must not be mistaken for independently animated world.
     std::fill(hz.begin(),hz.end(),z|16u|32u);

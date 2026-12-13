@@ -76,6 +76,31 @@ int main() {
         check(!lookPiece(650, 0).shown && !lookPiece(0, -200).shown && !lookPiece(0, 400).shown, "a marker whose ring would be cut at the region's edge: not drawn");
         check(lookPiece(600, 0).shown && lookPiece(-600, 360).shown && lookPiece(0, -180).shown, "... but drawn up to 90 px from it");
         check(!lookPiece(NAN, 0).shown, "no number, no piece"); }
+    {
+        using world_ui_pieces::LookChoice;
+        LookChoice scan{};
+        check(scan.pick() < 0, "no fresh markers: no stale steering");
+        check(scoutAssist(.3f,false,false) && !scoutAssist(6.f,false,false) && scoutAssist(6.f,true,false)
+              && !scoutAssist(6.f,true,true) && !scoutAssist(11.7f,true,false)
+              && !scoutAssist(31.f,true,false) && !scoutAssist(60.6f,true,false),
+              "a world label does not capture the camera when scouting another point");
+        check(scoutFacing(179,0,-179,0) && !scoutFacing(0,0,11.7f,0) && !scoutFacing(0,0,0,11.7f)
+              && !scoutFacing(0,0,NAN,0), "fresh gaze required in both axes, including across the yaw seam");
+        scan.add(0, 2.3f, true, false); scan.add(1, 0.4f, false, false);
+        check(scan.pick() == 1, "switch even between targets less than four degrees apart");
+        scan = {}; scan.add(0, 10.0f, true, false); scan.add(1, 9.6f, false, false);
+        check(scan.pick() == 0, "unconfirmed target retains lock across gaze jitter");
+        scan = {}; scan.add(0, 31.0f, true, false);
+        check(scan.pick() == 0, "keep November lock while inspecting the first point");
+        scan = {}; scan.add(0, 6.0f, true, true);
+        check(scan.pick() < 0, "after A, allow the camera to reveal other markers");
+        scan = {}; scan.add(0, 2.0f, true, true); scan.add(1, 1.8f, false, false);
+        check(scan.pick() == 1, "after A, no hysteresis keeps the prior point");
+        scan = {}; scan.add(0, NAN, false, false); scan.add(1, 145.0f, false, false);
+        check(scan.pick() < 0, "do not lock an unknown or behind-the-head point");
+        scan.add(2, 0.5f, false, true);
+        check(scan.pick() == 2, "a missed confirmation can be retried");
+    }
     printf("world ui pieces: %d failures\n", failures);
     return failures ? 1 : 0;
 }

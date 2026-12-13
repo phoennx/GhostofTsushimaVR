@@ -114,7 +114,8 @@ struct BladeGestureTrace {
     }
     unsigned wrist[Count]{}, elbow[Count]{}, samples=0, wc=0,wr=0,ec=0,er=0;
     const char* wristWhy="no candidate"; const char* elbowWhy="no candidate";
-    float peakDeg=0, maxRub=0;
+    float peakDeg=0, maxRub=0, surfaceTravel=0, preTravel=0;
+    const char* surfaceWhy="none";const char* preWhy="none";
     float closestRub=1.e6f,rawNear=1.e6f,shownNear=1.e6f;
     const char *rawWhy="unavailable",*shownWhy="unavailable";
     unsigned rawCandidates=0,rawRejected=0,repeatArms=0;
@@ -136,6 +137,8 @@ struct BladeGestureTrace {
             logf("BLADE: elbow before filters pre=%.1fcm drawn=%.1fcm preStarts=%u preRejected=%u repeated=%u closestPre=%s closestDrawn=%s",
                  rawNear<1.e6f?rawNear:-1.f,shownNear<1.e6f?shownNear:-1.f,rawCandidates,rawRejected,repeatArms,
                  rawWhy,shownWhy);
+        if (surfaceTravel>0 || preTravel>0)
+            logf("BLADE: surface travel drawn=%.1fcm (%s) pre=%.1fcm (%s)",surfaceTravel,surfaceWhy,preTravel,preWhy);
         if(decisions){
             char line[1152]{};size_t used=0;
             const unsigned first=decisions>8 ? decisions-8 : 0;
@@ -162,7 +165,10 @@ static void cosmeticBladeGesture(const fp::ArmPub& pose,float unitsPerCm,const f
     if(g_freezeNow.load() || g_zPhase.load()>0)return;
     static wipe::Sys elbow;
     static wipe::Rub rub,approach;
+    static wipe::SurfaceStroke surface,preSurface;
+    static bool contactUsed=false;
     static u64 lastArm=0;
+    auto resetElbow=[&](){elbow={};rub={};approach={};surface={};preSurface={};lastArm=0;contactUsed=false;};
     static BladeGestureTrace trace;
     using Gate=BladeGestureTrace;
     static u64 epoch=0,scene=0,last=0,lastSample=0;
@@ -188,7 +194,7 @@ static void cosmeticBladeGesture(const fp::ArmPub& pose,float unitsPerCm,const f
             ++trace.wr;
             trace.finish(now,"interrupted",common==Gate::Ready?Gate::Generation:common,flick);
         }
-        flick.trackingLost();elbow={};rub={};approach={};lastArm=0;lastSample=0;
+        flick.trackingLost();resetElbow();lastSample=0;
     }
     epoch=rig;scene=sceneSerial;origin=pose.sourceRecenter;last=now;previousBlade=blade;
     fp::wipeArmThrough.store(common==Gate::Ready && (wipeOn || vrin::cleanFlickCfg.load())?now+100:0,std::memory_order_relaxed);
@@ -211,7 +217,7 @@ static void cosmeticBladeGesture(const fp::ArmPub& pose,float unitsPerCm,const f
     if(u64(pose.sourceTime)<=lastSample)return;
     // Rendering can tick normally while the host repeats the last pose.
     // A rail engaged before that tracking gap cannot finish on one new pose.
-    if(lastSample && u64(pose.sourceTime)-lastSample>100000000u){elbow={};rub={};approach={};lastArm=0;}
+    if(lastSample && u64(pose.sourceTime)-lastSample>100000000u)resetElbow();
     lastSample=u64(pose.sourceTime);
     ++trace.samples;
     const float wristMetres[3]={intentHands[1].x*.01f,intentHands[1].y*.01f,intentHands[1].z*.01f};
@@ -254,19 +260,16 @@ static void cosmeticBladeGesture(const fp::ArmPub& pose,float unitsPerCm,const f
                     in.guard[k]=arm.steelValid?arm.steelGuard[k]/unitsPerCm:guard[k];
                     in.tip[k]=arm.steelValid?arm.steelTip[k]/unitsPerCm:tip[k];
                 }
-                // The bent forearm can slope down by 45 degrees while the
-                // wrist remains raised. Do not require a horizontal arm.
-                in.armPose=in.foreDir[2]>-.707107f && fbik::dot3(fore,upper)/(f*u)<.906308f &&
-                    (arm.wrist[2]-arm.shoulder[2])/unitsPerCm>-55.f;
+                in.armAngles(fbik::dot3(fore,upper)/(f*u),(arm.wrist[2]-arm.shoulder[2])/unitsPerCm);
             }
-            if(!in.armPose)elbowGate=Gate::ArmPose;
+            if(!in.rubPose())elbowGate=Gate::ArmPose;
             wipe::Cfg config;config.enterCm=g_wipeEnterCm;config.leaveCm=g_wipeLeaveCm;config.crossDeg=g_wipeCrossDeg;
             wipe::Out out;elbow.step(in,config,out);
             const unsigned ec=rub.candidates,er=rub.rejects;
             const bool rubbed=rub.step(in,config,f/unitsPerCm);
             trace.ec+=rub.candidates-ec;trace.er+=rub.rejects-er;
             if(rub.contact || er!=rub.rejects)trace.maxRub=fmaxf(trace.maxRub,rub.travelCm);
-            if(in.armPose && rub.gapCm>=0)trace.closestRub=fminf(trace.closestRub,rub.gapCm);
+            if(in.rubPose() && rub.gapCm>=0)trace.closestRub=fminf(trace.closestRub,rub.gapCm);
             if(ec!=rub.candidates || er!=rub.rejects || rubbed || !trace.ec)trace.elbowWhy=rub.reason;
             const float shown=wipe::segmentGap(in,f/unitsPerCm);
             // The last verdict can be seconds after the closest approach.
@@ -274,7 +277,9 @@ static void cosmeticBladeGesture(const fp::ArmPub& pose,float unitsPerCm,const f
             if(shown>=0 && shown<trace.shownNear){trace.shownNear=shown;trace.shownWhy=rub.reason;}
             // Independent histories. A contact-constrained pose must never
             // supply the first half of an unconstrained pull, or vice versa.
-            bool pulled=false;
+            bool pulled=false,preWiped=false;
+            const bool wiped=surface.step(in,config,f/unitsPerCm);
+            if(surface.travel>trace.surfaceTravel){trace.surfaceTravel=surface.travel;trace.surfaceWhy=surface.verdict;}
             if(arm.approach.foreCm>0){
                 auto raw=arm.approach.pose;raw.t=in.t;
                 const float gap=wipe::segmentGap(raw,arm.approach.foreCm);
@@ -282,15 +287,27 @@ static void cosmeticBladeGesture(const fp::ArmPub& pose,float unitsPerCm,const f
                 if(shown>=0 && shown<=config.leaveCm)
                     pulled=approach.step(raw,config,arm.approach.foreCm);
                 else approach.leave("separated in view");
+                // A constrained hand can stop moving at the surface. Accept
+                // tracked travel only with contemporaneous visual contact.
+                if(shown>=0 && shown<=std::fmin(config.enterCm,11.f))
+                    preWiped=preSurface.step(raw,config,arm.approach.foreCm);
+                else preSurface.clear("separated in view");
+                if(preSurface.travel>trace.preTravel){trace.preTravel=preSurface.travel;trace.preWhy=preSurface.verdict;}
                 if(gap>=0 && gap<trace.rawNear){trace.rawNear=gap;trace.rawWhy=approach.reason;}
                 trace.rawCandidates+=approach.candidates-starts;trace.rawRejected+=approach.rejects-rejected;
-            }else approach={};
-            elbowDone=out.done || rubbed || pulled;
-            if(elbowDone){rub.used=approach.used=true;elbow.st=2;}
+            }else {approach={};preSurface={};}
+            if(surface.active || preSurface.active)elbowGate=Gate::Ready;
+            if(shown>config.leaveCm)contactUsed=false;
+            elbowDone=!contactUsed && (out.done || rubbed || pulled || wiped || preWiped);
+            if(elbowDone){
+                contactUsed=true;rub.used=approach.used=surface.used=preSurface.used=true;elbow.st=2;
+                trace.elbowWhy=out.done?"tip-first":rubbed?"drawn pull":pulled?"tracked pull":wiped?surface.verdict:preSurface.verdict;
+                logf("BLADE: elbow accepted by %s (drawn %.1fcm tracked %.1fcm)",trace.elbowWhy,surface.travel,preSurface.travel);
+            }
             }
         }else elbowGate=(!arm.steelValid && !bladeGeometry)?Gate::UnavailableBlade:Gate::NoArm;
     }
-    if(elbowGate!=Gate::Ready && elbowGate!=Gate::ArmPose){elbow={};rub={};approach={};lastArm=0;}
+    if(elbowGate!=Gate::Ready && elbowGate!=Gate::ArmPose)resetElbow();
     ++trace.elbow[elbowGate];
     if(wristDone||elbowDone){
         blade_blood::Intent request{(uintptr_t)fp::heroPtr(),blade,rig,lastSample,now,g_renderEpoch.load(),pose.sourceRecenter,elbowDone,g_drawnAt.load()};

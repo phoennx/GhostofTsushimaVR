@@ -433,6 +433,26 @@ int main(){
     std::puts("PASS AER and native: equal elbow completion time, one delivery and no partner reset at 12 rates");
     // Each recognized gesture has a native disposition. Blocked and subthreshold
     // attempts produce a bounded summary even when every sample is refused.
+    // Logged approach was .3 cm from the tracked arm and 3.4 cm away
+    // on the skin. Hold the drawn blade still to exercise collision clipping.
+    for(int clipped=0;clipped<2;++clipped){
+        now+=300;native::stain();auto &arm=fp::wipeArm;
+        arm.steelValid=true;arm.steelGuard[1]=arm.steelTip[1]=3.4f;
+        arm.steelGuard[2]=arm.steelTip[2]=-6.f;arm.wrist[1]=0;
+        const int before=native::changes;int delivered=0;
+        for(int i=0;i<=50;++i){
+            const float shift=std::fmin(12.f,i*.62f);
+            float sh[]={-20,0,0},el[]={0,0,0},w[]={0,0,-25};
+            float g[]={-35+shift,.3f,-6},tip[]={37+shift,.3f,-6};
+            arm.steelGuard[0]=-35.f+(clipped?0:shift);arm.steelTip[0]=arm.steelGuard[0]+72;
+            if(clipped)arm.approach.set(sh,el,w,g,tip,1);
+            sample(0,-200,false,0,-25.f);
+            if(swd::pendingBladeCleanReady){assert(swd::pendingBladeClean.elbow);fresh();++delivered;}
+        }
+        assert(delivered==1 && native::changes==before+1);
+        arm.approach={};arm.steelValid=false;
+    }
+    std::puts("PASS low-arm surface contact with 0.3cm tracking vs 3.4cm visible separation both constrained and free");
     now+=101;swd::twoHand=true;
     for(int k=0;k<825;++k)sample(0,-200);
     swd::twoHand=false;swd::sys.state=0;sample(0,-200);

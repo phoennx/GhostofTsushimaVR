@@ -14,6 +14,9 @@ src=args.source.read_text()
 
 def function(name):
     start=src.index('static bool '+name+'(')
+    # Skip an earlier forward declaration, if present.
+    while src.index(';',start)<src.index('{',start):
+        start=src.index('static bool '+name+'(',start+1)
     brace=src.index('{',start); level=1; end=brace+1
     while level:
         level+=(src[end]=='{')-(src[end]=='}');end+=1
@@ -54,6 +57,11 @@ static std::atomic<u64>nTorso{0},nTorsoClamped{0},nSoCenter{0},nLatCenter{0},nSh
 static body_eye_anchor::Reference bodyEyeReference;
 static float publishedXY[2];static bool published=false;
 static bool activityBody(){return false;}
+static bool node=true,joints=true;
+static int hero=0;
+static std::atomic<int>g_trainingSwordEpoch{0},rigEpoch{1},g_vrKatanaDrawn{0};
+namespace vrin{static bool manualThird(){return false;}static bool trainingCinematic(){return false;}}
+namespace cbt::trainingNative{static bool cameraStroke(int){return false;}}
 static int poseEpoch=0;static struct {float hold=0,turn=0;}jobViewTurn;
 static bool currentBodyEye(const void*,const avatar_rig::Owner&,int,float,float,float xy[2],LONG *origin=nullptr,float *nodeYaw=nullptr){
     if(published&&origin)*origin=S->theaterRecenter;
@@ -70,6 +78,7 @@ static int publishes=0;
 static void worldFromPose(void*,float*,int,int,int,int,int){++publishes;}
 '''
 functions=function('torsoStep')+'\n'+function('soCenterStep')
+if 'static bool walkingEyeOwner(' in src: functions=function('walkingEyeOwner')+'\n'+functions
 if 'static bool bodyCenterStep(' in src: functions+='\n'+function('bodyCenterStep')
 main=r'''
 static int failures=0;

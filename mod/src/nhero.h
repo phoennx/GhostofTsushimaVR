@@ -13,14 +13,14 @@
 //     copy, the afwob camToB maths), A's position (the engine renders camera-relative), no jitter;
 //   - the draws: the view copy's key list holds only the batch's hero keys; the targets are bound on the context's own list (null colour views of the
 //     engine's formats + the twin's depth view), then Ctx_FlushRT puts the engine's targets back (its dirty bit) and the camera block is re-bound;
-//   - which batches are Jin's: research by elimination (the owner's "Ent_Hide for one tick and diff" - docs/AFW_SECOND_RUN_VERDICT.md C.2): the renderer
-//     objects drawn in a gameplay tick, then the same with Jin, his children and the held models hidden; what vanished is the hero set. Probed again when
-//     what Jin holds changes (the near set, the katana in hand); the two hidden ticks are not published (the host shows the eye's previous image).
+//   - Jin's own draws follow his two validated live skin bindings. Only attached gear meshes can participate
+//     in the optional visibility difference, outside combat. The native entity hide flag is global and must
+//     never be changed on a character to discover renderers.
 // At Present (pub::copyFrame, before the depth goes to the host): bit 5 of the published depth = "a hero texel A sees" (twin A at least as near as the
 // scene there), GvSlot flag GV_SLOT_HEROBIT; the layer image (GvLayer, flag GV_LAYER_HERO) .r = twin B's depth (eye B's game camera, reversed-Z nearM / z).
 // The host (xrafw.h) then never warps A's hero texels nor this eye's older ones (no ghost copy from any source), splats twin B as eye B's own geometry and
 // colours it from A where A sees that surface (stereo shading reuse): exact silhouettes, the right parallax, the same moment.
-// Fails closed: any missing piece - no hero set yet, a twin, the layer image, a camera that does not check - draws nothing extra, publishes no hero bit /
+// Fails closed: any missing piece - no recognized draws, a twin, the layer image, a camera that does not check - draws nothing extra, publishes no hero bit /
 // flag, and the host warps as before. A fault inside a replay turns it off and writes afw_native_hands_faulted 1.
 namespace nh {
 static std::atomic<int> on{0}, disabled{0}, debugLog{0}, mask{0};   // 0.22.190 mask: afw_hero_mask (audit 0214 FIX 7) - twin A alone, the hero bit without the layer
@@ -49,7 +49,7 @@ static bool ownedHeroRecord(const u8 *rec) {
     if (*(const u64 *)(binding + 0x68) != owner || (link != owner + 0x500 && link != owner + 0x518)) return false;
     nOwnedKeys++; return true;
 }
-static bool isHero(u64 o) { if (!o) return false; const int c = hcur.load(std::memory_order_acquire); u32 h = hh(o);
+static bool isHero(u64 o) { if (!o || !haveSet.load()) return false; const int c = hcur.load(std::memory_order_acquire); u32 h = hh(o);
     for (int t = 0; t < 64; t++, h = (h + 1) & (HS - 1)) { const u64 v = hset[c][h].load(std::memory_order_relaxed); if (v == o) return true; if (!v) return false; } return false; }
 static void setPut(int b, u64 o) { u32 h = hh(o); for (int t = 0; t < HS; t++, h = (h + 1) & (HS - 1)) { u64 v = hset[b][h].load(); if (v == o) return; if (!v) { hset[b][h] = o; hN[b]++; return; } } }
 // ---- the probe's collector: every renderer object the main view draws into passes < 45 in one tick (any thread), two buffers (shown / hidden) ----
@@ -64,17 +64,60 @@ static bool colHas(int b, u64 o) { u32 h = (u32)((o >> 4) * 2654435761u) & (CS -
 static void colClear(int b) { for (int i = 0; i < CS; i++) { col[b][i] = 0; colPass[b][i] = 0; colRec[b][i] = 0; } colN[b] = 0; colDrop[b] = 0; }
 // ---- the probe state machine (game thread) ----
 enum { NE = 64 };
-static int phase = 0; static u32 phFrame = 0; static u8 *hidden[NE]; static u64 hiddenVt[NE]; static int nHid = 0; static u64 sig = 0, probedSig = 0; static u64 sigChangedAt = 0; static int confirmLeft = 0;
+struct Gear {
+    u8 *e = nullptr;
+    u64 vt = 0, asset = 0;
+    u8 *parent = nullptr;
+    bool same(const Gear &b) const { return e==b.e && vt==b.vt && asset==b.asset && parent==b.parent; }
+};
+static int phase = 0, nHid = 0;
+static Gear hidden[NE];
+static u8 *gearHero = nullptr;
+static u64 gearRig = 0, sig = 0, probedSig = 0, sigChangedAt = 0;
 static std::atomic<u32> holdFrom{0xFFFFFFFFu}, holdTo{0}; static std::atomic<int> probeReq{0}; static u64 nProbes = 0, nProbeFail = 0; static u64 lastProbeAt = 0;
 static const void *nsetE[NE]; static int nsN = 0;
-static void nsAdd(const void *p) { if (!p || nsN >= NE) return; for (int i = 0; i < nsN; i++) if (nsetE[i] == p) return; nsetE[nsN++] = p; }
-static void gather() {   // Jin, his children two levels down (the katana, the bow, gadgets), the hand lock's held models (the afwob near set)
-    nsN = 0; u8 *hero = fp::heroPtr(); nsAdd(hero);
+static bool entOk(const u8 *e) { if (!e || ((u64)e & 7) || !readable(e, 0x100)) return false; const u64 vt = *(const u64 *)e; return vt >= (u64)g_base && vt < (u64)g_base + 0x4000000; }
+// The visual mesh (class 11) can be a direct attachment or a child of a gadget.
+// Do not infer authority to hide a model from proximity, a hand slot, or a surviving vtable alone.
+static bool gearIdentity(u8 *e, Gear &out) {
+    if (!gearHero || e==gearHero || !entOk(e) || fp::classId(e)!=11 || (e[0xE2]&0x18)) return false;
+    u8 *parent=*(u8 **)(e+0x38);
+    if (parent!=gearHero) {
+        if (!entOk(parent) || parent==e || *(u8 **)(parent+0x38)!=gearHero) return false;
+        const int cls=fp::classId(parent);
+        if (cls<0 || (cls>=14 && cls<=16)) return false;
+    }
+    out={e,*(u64 *)e,*(u64 *)(e+0x28),parent};
+    return true;
+}
+static Gear gear[NE];
+static void nsAdd(u8 *p) {
+    if(nsN>=NE || !gearIdentity(p,gear[nsN]))return;
+    for(int i=0;i<nsN;++i)if(nsetE[i]==p)return;
+    nsetE[nsN++]=p;
+}
+static void gather() {
+    nsN = 0; u8 *hero = gearHero;
     if (hero && readable(hero + 0x2C8, 8)) { int n = 0; for (u8 *c = *(u8 **)(hero + 0x2C8); c && n < 24; c = readable(c + 0x40, 8) ? *(u8 **)(c + 0x40) : nullptr, n++) { if (((u64)c & 7) || !readable(c, 0x2D0)) break; nsAdd(c);
             int m = 0; if (readable(c + 0x2C8, 8)) for (u8 *d = *(u8 **)(c + 0x2C8); d && m < 8; d = readable(d + 0x40, 8) ? *(u8 **)(d + 0x40) : nullptr, m++) { if (((u64)d & 7) || !readable(d, 0x48)) break; nsAdd(d); } } }
     for (int h = 0; h < 2; h++) { fp::hlock::Slot s; if (fp::hlock::readSlot(h, s) && s.e) { nsAdd(s.e); nsAdd(s.extra); } } }
 static bool hideSigs() { static int ok = -1; if (ok < 0) ok = !memcmp(g_base + GV_RVA(0x846160), "\x0F\xB6\x81\xE2\x00\x00\x00\xA8\x01\x74\x32", 11) && !memcmp(g_base + GV_RVA(0x847DD0), "\x0F\xB6\x81\xE2\x00\x00\x00\xA8\x01\x75\x17", 11) ? 1 : 0; return ok == 1; }
-static u64 sigNow(bool katana) { u64 s = 1469598103934665603ull; for (int i = 0; i < nsN; i++) { s ^= (u64)nsetE[i]; s *= 1099511628211ull; } s ^= katana ? 0x9E37ull : 0ull; s *= 1099511628211ull; return s; }
+// Transient particles, combat effects, sibling order and held-time heartbeat
+// changes are not gear changes. Include template and parent to detect reuse.
+static u64 sigNow() {
+    std::sort(gear, gear+nsN, [](const Gear &a,const Gear &b){return (u64)a.e<(u64)b.e;});
+    u64 s=1469598103934665603ull;
+    auto add=[&](u64 v){s^=v; s*=1099511628211ull;};
+    for(int i=0;i<nsN;++i) {
+        const Gear &g=gear[i]; nsetE[i]=g.e;
+        add((u64)g.e); add(g.vt); add(g.asset); add((u64)g.parent);
+        // Gear can be equipped in place. Ignore only this probe's own visibility writes.
+        bool shown=!(g.e[0xE2]&1);
+        for(int k=0;k<nHid && !shown;++k)shown=hidden[k].same(g);
+        add(shown);
+    }
+    return s;
+}
 // ---- the twins (render thread jobs create them once; the depth of the scene's size and format) ----
 static SRWLOCK lk = SRWLOCK_INIT; static ID3D12Device *dev = nullptr; static ID3D12Resource *twin[2] = {}; static ID3D12DescriptorHeap *dsvH = nullptr, *rtvH = nullptr; static u32 dsvStep = 0, rtvStep = 0;
 static D3D12_RESOURCE_DESC twDesc{}; static DXGI_FORMAT dsvFmt = DXGI_FORMAT_UNKNOWN, srvFmt = DXGI_FORMAT_UNKNOWN; static std::atomic<int> twOk{0}; static int twTried = 0;
@@ -178,16 +221,37 @@ static bool maskOnly() { return !on.load() && mask.load(); }   // 0.22.190: twin
 static bool frameOn() { return armFrame.load(std::memory_order_relaxed) == frameCtr(); }
 // pub: the frames of the hidden probe ticks are not published (the host keeps the eye's previous image)
 static bool holdFrame(u32 f) { const u32 a = holdFrom.load(), b = holdTo.load(); if (a == 0xFFFFFFFFu) return false; if (f >= a && f <= b) { nHold++; return true; } return false; }
-static bool entOk(const u8 *e) { if (!e || ((u64)e & 7) || !readable(e, 0x100)) return false; const u64 vt = *(const u64 *)e; return vt >= (u64)g_base && vt < (u64)g_base + 0x4000000; }
-static void gather();
-// 0.22.166b (simulator: a crash inside Ent_Unhide when a probe was cut short by a load - the hidden entities were gone): only what is STILL in the near set
-// (gathered again now) and still an entity is shown again; the rest is left alone
-static void unhideAll() { if (!hideSigs()) { nHid = 0; return; } gather();
-    for (int i = 0; i < nHid; i++) { u8 *e = hidden[i]; bool still = false; for (int j = 0; j < nsN && !still; j++) still = nsetE[j] == e; if (!entOk(e) || (!still && *(u64 *)e != hiddenVt[i])) { nUnhideSkip++; continue; } if (e[0xE2] & 1) ((void (*)(u8 *))(void *)(g_base + GV_RVA(0x846160)))(e); } nHid = 0; }
+static bool sameOwner() { return gearHero && gearHero==fp::heroPtr() && gearRig==fp::rigEpoch.load(); }
+static bool unhideAll() {
+    if (!nHid) return true;
+    const bool valid=hideSigs() && sameOwner();
+    if(valid)gather();
+    bool restored=true;
+    for(int i=0;i<nHid;++i) {
+        u8 *e=hidden[i].e; bool present=false;
+        if(valid)for(int j=0;j<nsN;++j)if(hidden[i].same(gear[j])){present=true; break;}
+        Gear current;
+        if(!present || !sameOwner() || !gearIdentity(e,current) || !hidden[i].same(current)) {
+            nUnhideSkip++; restored=false; continue;
+        }
+        if(e[0xE2]&1) ((void (*)(u8 *))(void *)(g_base + GV_RVA(0x846160)))(e);
+    }
+    nHid=0; return restored;
+}
+static void cancelProbe(u64 now) {
+    unhideAll();
+    for(auto &f:colFrame)f=0xFFFFFFFFu;
+    phase=0; holdFrom=0xFFFFFFFFu; lastProbeAt=now; nProbeFail++;
+}
+static bool clearForGear() {
+    float p[3];
+    return sameOwner() && g_cfg.unitsPerM>0.0f && cbt::rdF3(gearHero,p) &&
+           cbt::nearestTo(p,1500.0f)<0;
+}
 static void logProbe(int nd, int n1, int n2) {
-    logf("NHERO PROBE #%llu: %d renderer objects drawn shown, %d / %d with Jin / his children / the held models hidden, %d shown again (drops %d %d %d %d), %d drawn in both shown ticks and in neither hidden one = the hero set (near set %d entities)",
+    logf("NHERO PROBE #%llu: %d renderer objects drawn shown, %d / %d with attached meshes hidden (Jin untouched), %d shown again (drops %d %d %d %d), %d drawn in both shown ticks and in neither hidden one = the gear set (%d eligible meshes)",
          (unsigned long long)nProbes, n1, n2, colN[2].load(), colN[3].load(), colDrop[0].load(), colDrop[1].load(), colDrop[2].load(), colDrop[3].load(), nd, nsN);
-    if (!debugLog.load() && nProbes > 1) return;
+    if (!debugLog.load()) return;
     // research: for each hero object, pointers into the near set's entities (depth 0 in the object, depth 1 through its pointers, and through its first record's +0x10)
     struct Hit { u32 path; int k; } ; int logged = 0; static u32 histOff[256]; static int histD[256], histN[256]; int nh = 0;
     auto entOf = [&](u64 p, int &k, u32 &off) { for (int i = 0; i < nsN; i++) { const u64 e = (u64)nsetE[i]; if (p >= e && p < e + 0x4000) { k = i; off = (u32)(p - e); return true; } } return false; };
@@ -204,39 +268,92 @@ static void logProbe(int nd, int n1, int n2) {
     logf("NHERO PROBE paths (path: in the hero set / NOT in it - a path that names only hero objects identifies them without hiding):%s", nh ? b : " none"); }
 // game thread, once per tick (hFvList): arm this tick's replay, drive the probe
 static void tick(u8 *f) {
-    armFrame = 0xFFFFFFFFu; if (!want()) { if (phase) { unhideAll(); phase = 0; holdFrom = 0xFFFFFFFFu; } return; }
+    armFrame = 0xFFFFFFFFu;
     const u32 fr = frameCtr(); const bool gameplay = f == r1::frameObj() && f && f[0x80F09] >= 2 && g_cfg.xr == 4 && g_afw.load() && g_zPhase.load() < 0 && !g_flatRender.load() && ui::mode.load() != ui::M_CINEMA && !ui::camCut.load()
         && g_cur.valid && !g_cur.flat && !g_cur.stereo && g_cur.frame == fr;
-    // the probe (0.22.166c - an object that merely flickered in or out of the view between ticks is no longer taken for Jin's): tick F collect (shown),
-    // F+1 hide, F+2 and F+3 collect (hidden), F+4 unhide, F+6 collect (shown again), F+7 the set = drawn in both shown ticks and in neither hidden one
+    static u64 gpSince=0, nextCheck=0;
+    const u64 now=GetTickCount64();
+    // Camera cuts and temporary routing changes disarm replay, but do not
+    // discard a verified attachment set on the same character and rig.
+    if (!gameplay || !want()) {
+        if (phase) cancelProbe(now);
+        nativeHeroOwner.store(0,std::memory_order_release);
+        gpSince=now;
+        return;
+    }
+    u8 *hero=fp::heroPtr();
+    const u64 epoch=fp::rigEpoch.load();
+    if (hero!=gearHero || epoch!=gearRig) {
+        if(phase)cancelProbe(now);
+        gearHero=hero; gearRig=epoch;
+        haveSet=0; sig=probedSig=0; sigChangedAt=gpSince=nextCheck=now;
+    }
+    nativeHeroOwner.store((u64)hero,std::memory_order_release);
+    if(!hero)return;
+
+    // Check the live registry on every active phase, including the tick before hiding.
+    // A new threat cancels collection immediately and restores only our own meshes.
+    // An impact or accepted defense may precede registration of its attacker.
+    static u64 lastHits=0, lastDefense=0;
+    const u64 hits=cbt::nHitsHero.load(), defense=fp::heightDefenseAt.load();
+    if (hits!=lastHits || defense!=lastDefense) {
+        lastHits=hits; lastDefense=defense;
+        if(phase)cancelProbe(now);
+        nextCheck=now+1500;
+    }
+    if (phase && !clearForGear()) { cancelProbe(now); nextCheck=now+1500; }
     if (phase) {
-        if (!gameplay && phase >= 1 && phase <= 3) { unhideAll(); phase = 0; holdFrom = 0xFFFFFFFFu; nProbeFail++; logf("NHERO PROBE: left (not a gameplay tick)"); }
-        else if (!gameplay && phase >= 5) { phase = 0; holdFrom = 0xFFFFFFFFu; nProbeFail++; }
-        else switch (phase) {
-            case 1: { colFrame[0] = 0xFFFFFFFFu; nHid = 0;   // the shown tick was rendered; hide now
-                if (hideSigs()) for (int i = 0; i < nsN && nHid < NE; i++) { u8 *e = (u8 *)nsetE[i]; if (entOk(e) && !(e[0xE2] & 1)) { hiddenVt[nHid] = *(u64 *)e; ((void (*)(u8 *))(void *)(g_base + GV_RVA(0x847DD0)))(e); hidden[nHid++] = e; } }
-                holdFrom = fr; holdTo = fr + 3; phase = 2; phFrame = fr; break; }
+        gather();
+        if (sigNow()!=sig) cancelProbe(now);
+    }
+    if (phase) {
+        switch (phase) {
+            case 1: {
+                colFrame[0]=0xFFFFFFFFu;
+                if(hideSigs())for(int i=0;i<nsN;++i) {
+                    u8 *e=gear[i].e;
+                    Gear current;
+                    if(!sameOwner() || !gearIdentity(e,current) || !gear[i].same(current) || (e[0xE2]&1))continue;
+                    ((void (*)(u8 *))(void *)(g_base + GV_RVA(0x847DD0)))(e);
+                    hidden[nHid++]=current;
+                }
+                if(!nHid) { probedSig=sig; cancelProbe(now); break; }
+                holdFrom=fr; holdTo=fr+3; phase=2; break;
+            }
             case 2: colFrame[1] = fr; phase = 3; break;
             case 3: colFrame[1] = 0xFFFFFFFFu; colFrame[2] = fr; phase = 4; break;
-            case 4: colFrame[2] = 0xFFFFFFFFu; unhideAll(); phase = 5; break;
+            case 4: colFrame[2] = 0xFFFFFFFFu; if(unhideAll())phase=5; else cancelProbe(now); break;
             case 5: phase = 6; break;
             case 6: colFrame[3] = fr; phase = 7; break;
             case 7: { colFrame[3] = 0xFFFFFFFFu; int nd = 0; const int b = 1 - hcur.load(); for (auto &x : hset[b]) x = 0; hN[b] = 0;
                 for (int i = 0; i < CS; i++) { const u64 o = col[0][i].load(); if (o && !colHas(1, o) && !colHas(2, o) && colHas(3, o)) { setPut(b, o); nd++; } }
                 const int n1 = colN[0].load(), n2 = colN[1].load();
-                if (n1 > 0 && n2 > 0 && colN[3].load() > 0 && nd > 0 && nd < 1500) { hcur = b; haveSet = 1; probedSig = sig; } else { nProbeFail++; logf("NHERO PROBE: no usable difference (%d shown, %d hidden, %d vanished) - the set is kept", n1, n2, nd); }
+                probedSig=sig;
+                if (n1 > 0 && n2 > 0 && colN[2].load() > 0 && colN[3].load() > 0 &&
+                    !colDrop[0] && !colDrop[1] && !colDrop[2] && !colDrop[3] && nd > 0 && nd < 1500) { hcur = b; haveSet = 1; } else { nProbeFail++; logf("NHERO PROBE: no usable difference (%d shown, %d hidden, %d vanished) - the set is kept", n1, n2, nd); }
                 logProbe(nd, n1, n2); holdFrom = 0xFFFFFFFFu; phase = 0; lastProbeAt = GetTickCount64(); break; } }
     }
-    static u64 gpSince = 0; if (!gameplay) { gpSince = 0; return; } if (!gpSince) gpSince = GetTickCount64();
-    gather(); nativeHeroOwner.store((u64)fp::heroPtr(), std::memory_order_release);
-    const bool kat = S && (u32)GetTickCount64() - (u32)S->swordHeldMs < 250u; const u64 s = sigNow(kat);
-    if (s != sig) { sig = s; sigChangedAt = GetTickCount64(); confirmLeft = 1; }
-    const u64 now = GetTickCount64();
-    const bool due = probeReq.exchange(0) || !haveSet.load() || (s != probedSig && now - sigChangedAt > 300) || (confirmLeft && now - sigChangedAt > 1500);
-    if (!phase && due && now - lastProbeAt > 400 && now - gpSince > 3000 && nsN > 0 && fp::heroPtr()) { if (confirmLeft && now - sigChangedAt > 1500) confirmLeft = 0; for (int k = 0; k < 4; k++) colClear(k); colFrame[0] = fr; phase = 1; nProbes++; }
+    // Outside a probe, sample only the steady gear signature. No duplicate
+    // confirmation pass or retry loop on an empty difference. A deferred request
+    // survives combat and cannot override the proximity check.
+    if (!phase && now>=nextCheck) {
+        nextCheck=now+200;
+        gather();
+        const u64 s=sigNow();
+        if(s!=sig){sig=s;sigChangedAt=now;}
+        if(nsN && (probeReq.load() || s!=probedSig) && now-gpSince>3000 &&
+           now-sigChangedAt>600 && now-lastProbeAt>1500) {
+            if(!clearForGear()) nextCheck=now+1500;
+            else {
+                probeReq.exchange(0);
+                for(int k=0;k<4;++k)colClear(k);
+                colFrame[0]=fr; phase=1; nProbes++;
+            }
+        }
+    }
     // this tick's replay: eye B's / eye A's cameras from CAM-A (final for this tick here: the view list is built after the camera update)
     if (phase >= 2 && phase <= 5) return;   // hidden ticks (and the one unhiding): nothing to draw
-    if (!haveSet.load()) { nNoSet++; return; }
+    if (!haveSet.load() && !ownerBinding.load()) { nNoSet++; return; }
     const int b = afw::obOtherEye(g_cur.eye, g_afwFixedEye != 0); if (b < 0 || !g_pairSample.ok) return;
     if (camLog.load() > 0) { camLog--; const u64 ca = camA(); if (isCam(ca)) { const float *w = (const float *)(ca + 0x140); logf("NHCAM tick %u eye %d (B %d): CAM-A pos %.2f %.2f %.2f rows %.3f %.3f %.3f | %.3f %.3f %.3f | %.3f %.3f %.3f | the last eye-B offset used %.2f %.2f %.2f | pose A p %.3f %.3f %.3f B p %.3f %.3f %.3f",
         fr, g_cur.eye, b, w[12], w[13], w[14], w[0], w[1], w[2], w[4], w[5], w[6], w[8], w[9], w[10], lastDlt[0], lastDlt[1], lastDlt[2], g_cur.pose.p[0], g_cur.pose.p[1], g_cur.pose.p[2], g_pairSample.e[b].p[0], g_pairSample.e[b].p[1], g_pairSample.e[b].p[2]); } }
@@ -308,13 +425,7 @@ static void collect(void **obj, u8 **rng) {
     for (int i = b; i < e; i++) { u8 *rec = recs + (size_t)(keys[i] & 0xFFFFu) * 0x80; const u64 o = *(u64 *)(rec + 8); if (o) colAdd(bi, o, pass, (u64)rec); } (void)obj; }
 // ---- publish (pub::copyFrame, the mod's own list, before this frame's depth goes to the host) ----
 static ID3D12RootSignature *rs = nullptr; static ID3D12PipelineState *pso = nullptr; static ID3D12DescriptorHeap *heap = nullptr; static u32 step = 0; static bool csTried = false, csReady = false;
-static const char kCs[] =
-    "cbuffer K : register(b0) { uint4 sz; float4 prm; };\n"   // sz = w, h; prm.x = the visible tolerance (relative)
-    "Texture2D<float> TA : register(t0); Texture2D<float> TB : register(t1); RWTexture2D<uint> Z : register(u0); RWTexture2D<float4> LC : register(u1);\n"
-    "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
-    "  if (id.x >= sz.x || id.y >= sz.y) return; float za = TA.Load(int3(id.xy, 0)), zb = TB.Load(int3(id.xy, 0)); uint z = Z[id.xy]; float zs = asfloat(z & ~63u);\n"
-    "  bool hv = za > 1e-7 && za >= zs * (1.0 - prm.x);\n"   // a hero texel eye A sees: twin A at least as near as the scene (an occluder in front: not hero)
-    "  Z[id.xy] = (z & ~32u) | (hv ? 32u : 0u); LC[id.xy] = float4(zb > 1e-7 ? zb : 0.0, 0.0, 0.0, 1.0); }\n";
+#include "afw_hero_depth.inc"
 static bool csInit(ID3D12Device *dv) {
     if (csReady) return true; if (csTried) return false; csTried = true;
     HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll"); trans::FnCompile comp = dc ? (trans::FnCompile)(void *)GetProcAddress(dc, "D3DCompile") : nullptr;
@@ -362,14 +473,17 @@ static int record(ID3D12Device *dv, ID3D12GraphicsCommandList *gl, int k, u32 fr
     // explicit; a UAV ordering barrier alone does not permit CopyTextureRegion.
     trans::barrier(gl, dep::scratch, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     ID3D12DescriptorHeap *hs[1] = {heap}; gl->SetDescriptorHeaps(1, hs); gl->SetComputeRootSignature(rs); gl->SetPipelineState(pso);
-    const u32 kk[4] = {dep::sw, dep::sh, 0u, 0u}; const float kf[4] = {0.02f, 0.0f, 0.0f, 0.0f}; gl->SetComputeRoot32BitConstants(0, 4, kk, 0); gl->SetComputeRoot32BitConstants(0, 4, kf, 4);
+    // Avoid a full unused second-eye layer read/write in normal mask-only
+    // AFW. Keep native layers and explicit diagnostic dumps populated.
+    const bool publishMaskOnly=maskOnly(), captureLayer=dumpReq.load()>0;
+    const u32 kk[4] = {dep::sw, dep::sh, (!publishMaskOnly || captureLayer) ? 1u : 0u, 0u}; const float kf[4] = {0.02f, 0.0f, 0.0f, 0.0f}; gl->SetComputeRoot32BitConstants(0, 4, kk, 0); gl->SetComputeRoot32BitConstants(0, 4, kf, 4);
     D3D12_GPU_DESCRIPTOR_HANDLE gb = heap->GetGPUDescriptorHandleForHeapStart(); gb.ptr += (UINT64)(k * 4) * step; gl->SetComputeRootDescriptorTable(1, gb);
     gl->Dispatch((dep::sw + 7) / 8, (dep::sh + 7) / 8, 1);
     D3D12_RESOURCE_BARRIER u{}; u.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; u.UAV.pResource = nullptr; gl->ResourceBarrier(1, &u);
     trans::barrier(gl, ob::lay[li], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     trans::barrier(gl, dep::scratch, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-    if ((dumpReq.load() > 0 || statsReq.load() > 0) && !dumpRb) {   // research: depth only for counts, layer + depth for saved captures
-        dumpStats=dumpReq.load()<=0; statsFrame=frame;statsEye=eyeNow;
+    if ((captureLayer || statsReq.load() > 0) && !dumpRb) {   // research: depth only for counts, layer + depth for saved captures
+        dumpStats=!captureLayer; statsFrame=frame;statsEye=eyeNow;
         if(dumpStats) logf("NHMASKPUB frame %u eye %d staleClear %u clearedFor %u replay %u",frame,eyeNow,staleClearFrame.load(),clearedFor.load(),repFrame.load());
         D3D12_RESOURCE_DESC ld = ob::lay[li]->GetDesc(), zd = dep::scratch->GetDesc(); u32 nr = 0; u64 rs = 0, tl = 0, tz = 0; if(!dumpStats) dv->GetCopyableFootprints(&ld, 0, 1, 0, &dfL, &nr, &rs, &tl); dv->GetCopyableFootprints(&zd, 0, 1, (tl + 511) & ~511ull, &dfZ, &nr, &rs, &tz);
         D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_READBACK; D3D12_RESOURCE_DESC bd{}; bd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; bd.Width = dfZ.Offset + tz; bd.Height = 1; bd.DepthOrArraySize = 1; bd.MipLevels = 1; bd.SampleDesc.Count = 1; bd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
@@ -380,7 +494,7 @@ static int record(ID3D12Device *dv, ID3D12GraphicsCommandList *gl, int k, u32 fr
             const u32 mg = 0x3144484Eu; put(&mg, 4); put(&dumpW, 4); put(&dumpH, 4); put(&eyeA, 4); put(&eyeB, 4); put(&dep::nearM, 4); put(&dumpPoseA, sizeof(GvPose)); put(dumpFovA, 16); put(&poseB, sizeof(GvPose)); put(fovB, 16); put(camB + 0x430, 64); put(camA2 + 0x430, 64); dumpHdrN = o; }
         else { dumpRb = nullptr; logf("NHERO: nhdump - the readback buffer failed (%llu bytes)", (unsigned long long)bd.Width); dumpReq = 0; statsReq=0; } }
     clearOn(gl, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); clearedFor = frame;   // cleared for the next tick (far = 0), back to COMMON
-    Pend p; p.frame = frame; p.eyeA = eyeA; p.eyeB = eyeB; p.poseB = poseB; memcpy(p.fovB, fovB, 16); p.w = dep::sw; p.h = dep::sh; p.nearM = dep::nearM; recPend = p; heroBit = true; if (maskOnly()) { nMaskPub++; return -1; } return li; }
+    Pend p; p.frame = frame; p.eyeA = eyeA; p.eyeB = eyeB; p.poseB = poseB; memcpy(p.fovB, fovB, 16); p.w = dep::sw; p.h = dep::sh; p.nearM = dep::nearM; recPend = p; heroBit = true; if (publishMaskOnly) { nMaskPub++; return -1; } return li; }
 static void dumpPoll(ID3D12Fence *f) {   // pub, every frame
     if (dumpRb && dumpFence && dumpFence != ~0ull && f) { static u64 last = 0; if (last != dumpFence) { last = dumpFence; logf("NHERO: nhdump_%d - waiting for fence %llu (done %llu)", dumpN, (unsigned long long)dumpFence, (unsigned long long)f->GetCompletedValue()); } }
     if (!dumpRb || !dumpFence || dumpFence == ~0ull || !f || f->GetCompletedValue() < dumpFence) return; void *m = nullptr; D3D12_RANGE rr{0, (SIZE_T)dumpRb->GetDesc().Width};   /* 0.22.166f the whole buffer (RowPitch x H ran past the last row's end: Map refused) */
@@ -411,7 +525,7 @@ static void log10s() {
     if (const u64 found = nOwnedKeys.exchange(0)) logf("NHERO OWNERS: %llu replay keys identified by exact player binding", (unsigned long long)found);
     if (maskOnly()) logf("   NHERO/10s: drawn hero mask images %llu", (unsigned long long)nMaskPub.exchange(0));
     const int c = hcur.load();
-    logf("   NHERO/10s: native hands %s - ticks armed %llu, batches drawn twice %llu (hero keys %llu), layers published %llu (skipped %llu) | hero set %d objects (probes %llu, failed %llu, hidden frames held %llu) | not drawn: no set %llu, camera %llu, no twin %llu, not the scene depth %llu, >512 keys %llu | stale twins cleared %llu | faults %llu",
+    logf("   NHERO/10s: native hands %s - ticks armed %llu, batches drawn twice %llu (hero keys %llu), layers published %llu (skipped %llu) | gear set %d objects (probes %llu, failed %llu, hidden frames held %llu) | not drawn: no set %llu, camera %llu, no twin %llu, not the scene depth %llu, >512 keys %llu | stale twins cleared %llu | faults %llu",
          disabled.load() ? "OFF (fault)" : "on", (unsigned long long)nArm.exchange(0), (unsigned long long)nReplay.exchange(0), (unsigned long long)nReplayKeys.exchange(0), (unsigned long long)nPub.exchange(0), (unsigned long long)nPubSkip.exchange(0),
          haveSet.load() ? hN[c].load() : 0, (unsigned long long)nProbes, (unsigned long long)nProbeFail, (unsigned long long)nHold.exchange(0), (unsigned long long)nNoSet.exchange(0), (unsigned long long)nNoCam.exchange(0), (unsigned long long)nNoTwin.exchange(0), (unsigned long long)nNotScene.exchange(0),
          (unsigned long long)nTooMany.exchange(0), (unsigned long long)nStaleClear.exchange(0), (unsigned long long)nFault.load()); }

@@ -46,19 +46,20 @@ static DWORD foreground=0;static std::atomic<unsigned> allocationsOnFrame{0},all
 static constexpr unsigned GV_TEXCOUNT=6,GV_SLOT_FLAT=2,GV_SLOT_THEATER=4;
 static const unsigned W=64,H=64;static constexpr DXGI_FORMAT F=DXGI_FORMAT_R8G8B8A8_UNORM;
 static ID3D12Resource* tex[6]{};struct Shared{LONG texGen=3;unsigned afwDebug=0;} shared,*S=&shared;
+static bool g_recordSingleEye=false;
 struct Settings {int xr=4;bool mirrorWide=true,mirrorLeft=true;} g_cfg;
 static bool ready=true,g_refValid=true,g_playFlat=false,g_afwFixedEye=false;
-static std::atomic<bool> g_flatRender{false},g_afw{false};
+static bool g_zSF=true;static std::atomic<bool> g_zLive{true},g_flatRender{false},g_afw{false};
 static std::atomic<u32> g_renderEpoch{7},g_consumedLocalOrigin{2};static std::atomic<u64> c_engineCuts{23};
 namespace ui{static u32 flags=0;static u32 flagsOf(u32){return flags;}}
 static swapchain_queue::ProducerOrder producerOrder;
 struct MockSwap {ID3D12Resource* bb=nullptr;UINT index=0;UINT GetCurrentBackBufferIndex(){return index;}
     HRESULT GetBuffer(UINT,REFIID iid,void** res){return bb->QueryInterface(iid,res);}} swap,*sc=&swap;
 static bool visible=true;static bool mirrorWindow(spectator::Request& r,float& aspect,u32 epoch,u32 origin){
-    aspect=16.f/9;r={W,H,F,epoch,origin,g_cfg.mirrorLeft?0:1};return visible;}
+    aspect=16.f/9;r={W,H,F,epoch,origin,(g_cfg.mirrorLeft?0:1)|(g_recordSingleEye?2:0)};return visible;}
 namespace spectator_game {static ID3D12Resource* current=nullptr;
     struct Read {ID3D12Resource* texture=nullptr;void submitting(u64){}void complete(u64){}};
-    static void choose(Read& r,ID3D12Device*,const spectator::Request&,u32,u32,u64){r.texture=current;}}
+    static void choose(Read& r,ID3D12Device*,const spectator::Request&,u32,u32,u64,bool){r.texture=current;}}
 ''' + section(game,"struct MirrorEye {","static u64 fenceVal") + replay + r'''
 namespace native_candidate {
 ''' + section((sources/"native_candidate_lease.h").read_text(), "struct Snapshot {", "inline bool read(") + section((sources/"native_candidate_lease.h").read_text(), "inline bool same(", "// Independent-eye") + r'''
@@ -120,6 +121,13 @@ int main(){
         mark(pref,450,30);mark(1-pref,450,30);show(1-pref,pref,"continued same-view starvation holds preferred even past normal age");
         mark(1-pref);show(pref,1-pref,"only live remaining source takes over");
     }
+    g_recordSingleEye=true;
+    for(int pref=0;pref<=1;++pref){
+        g_cfg.mirrorLeft=pref==0;mark(pref,500,31);mark(1-pref);
+        show(1-pref,pref,"recording keeps selected eye across replay when other eye is fresher");
+        mirrorEye[pref]={};show(pref,pref,"no wrong-eye replay when selected slot is retired");
+    }
+    g_recordSingleEye=false;
     g_afw=true;g_afwFixedEye=true;g_cfg.mirrorLeft=false;mark(0);show(1,0,"fixed-eye AFW source remains left");
     g_afw=g_afwFixedEye=false;g_cfg.mirrorLeft=true;mark(0);
     ui::flags=GV_SLOT_THEATER;show(1,1,"theatre draws its native screen");ui::flags=0;

@@ -17,7 +17,12 @@ inline int singleEye(int anchor,int preferred,bool readyPreferred,bool recentPai
     if(readyPreferred)return preferred;
     return anchor!=preferred&&recentPreferred?-1:anchor;
 }
-struct Request {uint32_t w=0,h=0,format=0,epoch=0,origin=UINT32_MAX;int preferred=0;Bars bars{};};
+struct Request {uint32_t w=0,h=0,format=0,epoch=0,origin=UINT32_MAX;int preferred=0;Bars bars{};
+    // The two low bits select a side and, independently, single-view recording.
+    // Existing requests (0 and 1) continue to request a centered composition.
+    int eye() const {return preferred&1;}
+    bool single() const {return (preferred&2)!=0;}
+};
 struct Image {uint32_t owner=0,generation=0,epoch=0,origin=0,frame=0,mode=0;uint64_t cut=0,ready=0,at=0;Bars bars{};};
 // A desktop view may outlive a missed eye publication, but never a camera
 // change. This stamp is local to each process and does not change the exchange.
@@ -54,19 +59,23 @@ inline void request(Exchange* view,const Request& r){
     if(!view)return;
     InterlockedIncrement(&view->requestSeq);MemoryBarrier();view->request=r;view->requestedAt=GetTickCount64();MemoryBarrier();InterlockedIncrement(&view->requestSeq);
 }
-inline bool readRequest(Exchange* view,Request& out){
+inline bool readRequest(Exchange* view,Request& out,LONG* observed=nullptr){
     if(!view)return false;LONG seq=view->requestSeq;if(seq&1)return false;MemoryBarrier();out=view->request;const uint64_t at=view->requestedAt;MemoryBarrier();
+    if(observed)*observed=seq;
     return view->requestSeq==seq&&GetTickCount64()-at<=180&&out.w>=16&&out.h>=16&&out.w<=maxWidth&&out.h<=maxHeight;
 }
 template<class Resource> inline bool namedObject(ID3D12Device* dev,const wchar_t* path,Resource** result){
     HANDLE shared=nullptr;if(FAILED(dev->OpenSharedHandleByName(path,GENERIC_ALL,&shared)))return false;
     HRESULT hr=dev->OpenSharedHandle(shared,IID_PPV_ARGS(result));CloseHandle(shared);return SUCCEEDED(hr);
 }
-inline bool eligible(const Image& image,uint32_t epoch,uint32_t origin,uint32_t frame,uint64_t cut,uint64_t now){
+inline bool eligible(const Image& image,uint32_t epoch,uint32_t origin,uint32_t frame,uint64_t cut,uint64_t now,bool cappedNative=false){
     // Frame distance is signed on purpose, including wraparound. Menus never consume a spatial packet.
     const int age=int(frame-image.frame);
+    // Same-frame stereo spends two raw IDs per pair. A 30 Hz consumer at
+    // 144+ Hz can cross 12 IDs before its next composition has signaled.
+    const int maxAge=cappedNative && now>=image.at && now-image.at<=50 ? 24 : 12;
     return image.owner&&image.generation&&image.ready&&image.epoch==epoch&&image.origin==origin&&
-        (!cut||!image.cut||cut==image.cut)&&age>=-1&&age<=12&&now>=image.at&&now-image.at<=160;
+        (!cut||!image.cut||cut==image.cut)&&age>=-1&&age<=maxAge&&now>=image.at&&now-image.at<=160;
 }
 }
 
