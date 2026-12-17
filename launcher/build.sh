@@ -26,7 +26,7 @@ cp third_party/openxr/LICENSE.txt "$OUT/OpenXR-LICENSE.txt"
 
 # UI: only what the launcher serves.
 rm -rf "$OUT/ui"; mkdir -p "$OUT/ui/launcher/assets" "$OUT/ui/launcher/defaults" "$OUT/ui/fonts"
-cp ui/index.html ui/app.js ui/native.js ui/launcher.css ui/theme.css ui/catalog.js ui/crash-report.js ui/guide.js "$OUT/ui/launcher/"
+cp ui/index.html ui/app.js ui/native.js ui/launcher.css ui/theme.css ui/catalog.js ui/grab-mannequin.js ui/grab-zones.js ui/grab-zones.css ui/crash-report.js ui/guide.js "$OUT/ui/launcher/"
 python3 ../tools/launcher_buglog.py "$OUT/ui/launcher"
 cp ui/assets/* "$OUT/ui/launcher/assets/"
 cp ui/defaults/owner-defaults.ini ui/defaults/owner-defaults.js "$OUT/ui/launcher/defaults/"

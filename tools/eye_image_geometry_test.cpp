@@ -1,6 +1,7 @@
 #include <windows.h>
 #include <atomic>
 #include <cstdio>
+#include "../mod/src/obs_view_guard.h"
 #include <cstring>
 #include "../mod/src/eye_image_geometry.h"
 static void logf(const char*,...) {}
@@ -14,6 +15,62 @@ static void check(bool ok,const char *s) {
 }
 int main() {
     using eye_image::Scale;
+    using eye_image::Extent;
+    auto packed=[](Extent a){return (uint64_t(a.w)<<32)|a.h;};
+    auto actual=[&](Extent a,Extent out){return eye_image::guideRegion(a,out,packed(out));};
+    const Extent testEye{3620,3872},pad{3624,3872};
+    check(actual(pad,testEye).same(testEye),"3624 scratch to 3620 output");
+    check(!eye_image::guideRegion(pad,testEye,0).valid(),"unknown output grid");
+    check(!eye_image::guideRegion(pad,testEye,packed(pad)).valid(),"resize in flight");
+    check(!actual({3625,3872},testEye).valid() && !actual({3624,3864},testEye).valid(),"reject unrelated sizes");
+    check(!actual({0,3872},testEye).valid() && !actual({3696,0},testEye).valid(),"reject missing source");
+    check(actual({2584,2584},{3872,3872}).same({2584,2584}),"DLSS guide grid retained");
+    for(unsigned dim=512;dim<=8192;++dim) for(unsigned j=0;j<8;++j){
+        const Extent out{dim,2904u+j},in{(dim+7)&~7u,(out.h+7)&~7u};
+        check(actual(in,out).same(out),"rounded native guide");
+        check(actual(out,out).same(out),"exact native guide");
+        check(!actual({in.w+1,in.h},out).valid() && !actual({in.w,in.h+1},out).valid(),"no size tolerance outside engine alignment");
+        check(actual({dim/2,1488},out).same({dim/2,1488}),"dynamic input preserved");
+    }
+    {
+        using namespace obs_view_guard;
+        constexpr float rad=0.017453292519943295f;
+        struct View {unsigned untouched=3;struct {float angleLeft,angleRight,angleUp,angleDown;} fov;};
+        const View l{1,{-54*rad,40*rad,44*rad,-55*rad}},r{2,{-40*rad,54*rad,44*rad,-55*rad}};
+        auto wide=[&](View& v, unsigned e,bool inward,float sx,float sy) {
+            auto& f=v.fov;
+            float x=std::tan(f.angleLeft),y=std::tan(f.angleRight);
+            if(inward){float d=(y-x)*(sx-1); if(e)x-=d;else y+=d;}
+            else{x*=sx;y*=sx;}
+            f.angleLeft=std::atan(x);f.angleRight=std::atan(y);
+            f.angleUp=std::atan(sy*std::tan(f.angleUp));f.angleDown=std::atan(sy*std::tan(f.angleDown));
+        };
+        auto same=[&](View x,View y){auto a=x.fov,b=y.fov;return x.untouched==y.untouched &&
+            std::fabs(a.angleLeft-b.angleLeft)<.00001f && std::fabs(a.angleRight-b.angleRight)<.00001f &&
+            std::fabs(a.angleUp-b.angleUp)<.00001f && std::fabs(a.angleDown-b.angleDown)<.00001f;};
+        for(unsigned w=100;w<=200;++w)for(unsigned h=100;h<=200;++h)for(int k=0;k<2;++k) {
+            Config cfg{true,true,true,false,w,h};
+            View x[2]={l,r};
+            for(unsigned e=0;e<2;++e)wide(x[e],e,k,w/100.f,h/100.f);
+            View y[2]={x[0],x[1]};
+            auto route=apply(cfg,x);
+            check((route!=Result::Unchanged)==(w>100||h>100),"verified expansion");
+            check(same(l,x[0]) && same(r,x[1]),"both eyes live frusta restored");
+            check(apply(cfg,y)==route && same(l,y[0]) && same(r,y[1]),"same early/late projection");
+            check(apply(cfg,y)==Result::Unchanged,"never narrow a normal frustum");
+        }
+        Config live{true,true,true,false,140,140};
+        View trace[2]={{1,{-62.6f*rad,49.6f*rad,53.5f*rad,-63.4f*rad}},{2,{-49.6f*rad,62.6f*rad,53.5f*rad,-63.4f*rad}}};
+        for(unsigned n=0;n<10;++n){
+            View bad[2]={trace[0],trace[1]}; Config c=live;
+            if(n==0)c.keepWide=true;if(n==1)c.knownProfile=false;if(n==2)c.loaded=false;if(n==3)c.enabled=false;
+            if(n==4)c.width=115;if(n==5)c.height=115;if(n==6)bad[1].fov.angleUp=NAN;
+            if(n==7)bad[1]=r;if(n==8)c.height=0;if(n==9)c.width=201;
+            View before[2]={bad[0],bad[1]};
+            check(apply(c,bad)==Result::Unchanged && !std::memcmp(before,bad,sizeof before),"partial, unknown or opt out retains raw pair");
+        }
+        check(apply(live,trace)==Result::AllEdges && std::fabs(trace[0].fov.angleLeft+54*rad)<.001f,"reported Quest 3 overscan");
+    }
     const Scale a{{1468,1468},{2208,2208}}, b{{1468,1580},{2208,2376}}, c{{1468,1584},{2208,2376}};
     check(a.input.canScaleTo(a.output) && b.input.canScaleTo(b.output),"square and portrait");
     check(!a.same(b) && a.newGrid(b) && !b.same(c) && !b.newGrid(c) && !a.newGrid(a),"history grid vs dynamic render resolution");

@@ -18,6 +18,7 @@ fresh = re.search(r'bool gameFresh = [^;]+;', source).group()
 assert 'repeatNativeFg' in block and 'retireGuides' in block and 'acquire(' in block
 out = root/'build/native-repeat-check'
 out.mkdir(parents=True, exist_ok=True)
+cache = source[source.index("struct ObsScreenCopy {"):source.index("static ObsScreenCopy obsScreen;")] if "struct ObsScreenCopy {" in source else ""
 cpp = r'''
 #include <cwchar>
 #include "gotvr_shared.h"
@@ -27,6 +28,10 @@ cpp = r'''
 #include <cstring>
 using u32=uint32_t;using u64=uint64_t;
 struct Shown {bool valid=true;u32 flags=GV_SLOT_NATIVE,epoch=7,frame=100,tex=0;u64 fence=10,guideCutSerial=5;};
+struct XrRect2Di {int x,y,w,h;};
+static LONG texGen=17;static u32 obsMaxLayers=16;
+static bool consumer=false;static bool obsNeedsPicture(u64){return consumer;}
+@CACHE@
 struct Chain {bool everReleased=true,broken=false;};
 static int acquisitions,resets,failures;static u64 fakeNow;
 static bool acquire(Chain &,u32 &){++acquisitions;return true;}
@@ -49,7 +54,7 @@ static Result evaluate(Fixture &f){
     fakeNow=f.now;
 #define GetTickCount64() fakeNow
 ''' + fresh + r'''
-#undef GetTickCount64
+
     auto &shown=f.shown,&pick=f.pick;auto &eyeSc=f.chain;Chain *ch[2]={&eyeSc[0],&eyeSc[1]};
     u32 idx[2]{};bool acq[2]{};const bool useGame=f.useGame,fgGuides=f.guides;
     const bool presentationHold=false;
@@ -59,6 +64,7 @@ static Result evaluate(Fixture &f){
     render_bridge::previousFrame[0]=render_bridge::previousFrame[1]=f.guidePublished?100:0;
     acquisitions=resets=0;
 ''' + block + r'''
+#undef GetTickCount64
     return {fgRepeat,fgPublish,acquisitions,resets};
 }
 static void check(bool ok,const char *name){if(!ok){++failures;std::printf("FAIL: %s\n",name);}}
@@ -97,6 +103,17 @@ int main(){
     {Fixture f;f.active=false;
      for(int e=0;e<2;e++)f.shown[e].flags=f.pick[e].flags=GV_SLOT_FLAT|GV_SLOT_THEATER;
      auto flat=evaluate(f);check(!flat.repeat&&!flat.publish&&flat.acquisitions==0,"unchanged flat theatre frame reuses only its prior surfaces");
+#ifdef GOTVR_OBS_REUSE
+     consumer=true;
+     check(evaluate(f).acquisitions==2,"starting OBS on a paused menu refreshes the recording copy");
+     obsScreen={texGen,f.pick[0].epoch,f.pick[0].frame,f.pick[0].tex,f.pick[0].fence,{}};
+     check(evaluate(f).acquisitions==0,"an unchanged recording does not acquire again");
+     ++texGen;
+     check(evaluate(f).acquisitions==2,"a new swapchain cannot reuse the old recording");
+     obsMaxLayers=3;
+     check(evaluate(f).acquisitions==0,"a constrained layer budget cannot force recording work");
+     obsMaxLayers=16;consumer=false;
+#endif
      f.chain[1].broken=true;check(evaluate(f).acquisitions==2,"a broken partner forces a fresh theatre submission");}
     {Fixture f;f.useGame=false;check(!evaluate(f).repeat,"unavailable game excluded");}
     for(int e=0;e<2;++e){Fixture f;f.chain[e].everReleased=false;check(!evaluate(f).repeat,"unprimed swapchain excluded");}
@@ -104,6 +121,7 @@ int main(){
     return failures?1:0;
 }
 '''
+cpp=cpp.replace("@CACHE@",cache + "static ObsScreenCopy obsScreen;\n#define GOTVR_OBS_REUSE\n" if "obsScreen.matches" in block else "")
 cpp=cpp.replace('@POLICY@',args.policy.resolve().as_posix())
 name = args.source.stem
 src, exe = out/(name+'.cpp'), out/(name+'.exe')

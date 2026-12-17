@@ -47,7 +47,11 @@ float3 encodeSRGB(float3 rgb){
 }
 float4 sampleEye(int e,float2 uv){
     float4 c=e==0?images[0].SampleLevel(linearClamp,uv,0):images[1].SampleLevel(linearClamp,uv,0);
+#ifdef GOTVR_AFW_RECORDER_PQ
+    [branch] if(eyes[e].depth.w<0)c=eyeHDR(c,-eyes[e].depth.w);
+#else
     if(eyes[e].depth.w>.5)c.rgb=encodeSRGB(c.rgb);
+#endif
     return c;
 }
 struct CapturedEye {float4 color:SV_Target0;float depth:SV_Target1;};
@@ -147,3 +151,19 @@ float4 desktopWidePS(Vary v):SV_Target {
     if(weight>=1)return desktopSource.SampleLevel(linearClamp,uvL,0);
     return lerp(desktopOther.SampleLevel(linearClamp,uvR,0),desktopSource.SampleLevel(linearClamp,uvL,0),weight);
 }
+
+#ifdef GOTVR_AFW_RECORDER_PQ
+// Same target as the game window. The sRGB XR SRV decodes Rec.709 on read.
+// A native sample receives the exact XR grading before linear seam blending.
+float3 afwPq(float3 l, float white) {
+    float3 n=float3(dot(l,float3(.62740944,.32926025,.04327189)),
+                    dot(l,float3(.06912484,.91954861,.01132077)),
+                    dot(l,float3(.01642336,.08804785,.89561671)));
+    float3 v=pow(saturate(n*(white*.0001)),.1593017578125);
+    return pow((.8359375+18.8515625*v)/(1+18.6875*v),78.84375);
+}
+float4 afwScenePqPS(Vary v):SV_Target {
+    float3 rgb=scenePS(v).rgb;
+    return float4(afwPq(rgb,abs(eyes[0].depth.w)),1);
+}
+#endif

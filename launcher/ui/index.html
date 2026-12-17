@@ -7,7 +7,9 @@
   <link rel="icon" href="assets/launcher-icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="launcher.css">
-  <script src="defaults/owner-defaults.js" defer></script><script src="catalog.js" defer></script><script src="crash-report.js" defer></script><script src="guide-buglog.js" defer></script><script src="guide.js" defer></script><script src="native.js" defer></script><script src="app.js" defer></script>
+  <link rel="stylesheet" href="grab-zones.css">
+  <script src="defaults/owner-defaults.js" defer></script><script src="catalog.js" defer></script><script src="crash-report.js" defer></script><script src="guide-buglog.js" defer></script><script src="guide.js" defer></script><script src="native.js" defer></script>
+  <script src="grab-mannequin.js" defer></script><script src="grab-zones.js" defer></script><script src="app.js" defer></script>
 </head>
 <body>
   <a class="skip" href="#content">Skip to content</a>
@@ -30,6 +32,7 @@
     </div>
   </div>
   <dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-body"></div><div class="dialog-actions"><button id="dialog-close">Close</button><button id="dialog-confirm" class="primary" hidden>Confirm</button></div></dialog>
+  <dialog id="grab-zones" aria-labelledby="gz-title"></dialog>
   <dialog id="guide" aria-labelledby="guide-title"><div class="guide-head"><h2 id="guide-title"></h2><span class="eyebrow" id="guide-step"></span></div><div id="guide-body"></div><div class="dialog-actions"><button class="quiet" id="guide-skip">Close</button><span class="guide-gap"></span><button id="guide-back">Back</button><button id="guide-next" class="primary">Next</button></div></dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body>

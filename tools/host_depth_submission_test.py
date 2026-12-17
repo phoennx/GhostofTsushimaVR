@@ -16,6 +16,9 @@ body = s[start:end]
 pair_start = s.index('    if (anyDepth && (!pv[0].next || !pv[1].next))')
 pair_end = s.index('\n', pair_start)
 pair_body = s[pair_start:pair_end]
+release_start = s.index('    for (int e = 0; e < 2; e++) if (dAcq[e])')
+release_end = s.index('    const bool hudReleased',release_start)
+release_body = s[release_start:release_end]
 cpp = r'''
 #include <cstdio>
 #include <cstdlib>
@@ -29,7 +32,17 @@ struct Commands {
  void ResourceBarrier(int,const D3D12_RESOURCE_BARRIER*){++barriers;}
  void CopyResource(int,int){++copies;}
 };
-struct Chain{int img[1]={8};};
+struct Chain{
+ int img[1]={8};
+ bool everReleased=true,succeed=true;
+ int attempts=0;
+};
+static bool release(Chain& c){
+ ++c.attempts;
+ if(!c.succeed)return false;
+ c.everReleased=true;
+ return true;
+}
 static bool acquire(Chain&,unsigned&){++acquisitions;return canAcquire;}
 namespace afw {static bool depthOut(Commands*,int,int){++exports;return canExport;}}
 struct Result { bool valid, acquired; float nearM; };
@@ -48,7 +61,36 @@ static Result run(bool warped, bool pairWarped, bool pairCheap, bool depthUse,
  return {depShown[0].valid,dAcq[0],depShown[0].nearM};
 }
 static void check(bool ok,const char*what){if(!ok){std::fprintf(stderr,"FAIL: %s\n",what);std::exit(1);}}
+// A release failure leaves a previously released image available to the runtime.
+static void afwReleaseChecks(){
+ for(int afwA=-1;afwA<=1;++afwA)for(int m=0;m<2048;++m){
+   Chain depSc[2];bool dAcq[2]{},eyeReleased[2]{};
+   struct{bool valid;}depShown[2];
+   const bool headsetListQueued=m&1;
+   for(int e=0;e<2;++e){
+     dAcq[e]=(m>>(1+e))&1;
+     depShown[e].valid=dAcq[e]&&((m>>(3+e))&1);
+     depSc[e].everReleased=(m>>(5+e))&1;
+     depSc[e].succeed=(m>>(7+e))&1;
+     eyeReleased[e]=(m>>(9+e))&1;
+   }
+''' + release_body + r'''
+   struct{const void* next;}pv[2]{};
+   bool anyDepth=false,expect=true;
+   for(int e=0;e<2;++e){
+     check(depSc[e].attempts==int(dAcq[e]),"release every acquired depth once");
+     const bool written=dAcq[e]&&((m>>(3+e))&1);
+     expect &= written && (afwA<0 ? depSc[e].everReleased :
+               (headsetListQueued&&eyeReleased[e]&&depSc[e].succeed));
+     if(depShown[e].valid && depSc[e].everReleased){pv[e].next=&depSc[e];anyDepth=true;}
+   }
+''' + pair_body + r'''
+   check(anyDepth==expect&&bool(pv[0].next)==expect&&bool(pv[1].next)==expect,
+         "AFW needs both current color and depth releases, including on a subsequent hold");
+ }
+}
 int main(){
+ afwReleaseChecks();
  // The tester's TAA path: a cheap color warp with same-size native depth.
  auto r=run(true,true,true,true,true);
  check(!r.valid&&!r.acquired&&!copies&&!exports&&!acquisitions,
@@ -77,7 +119,7 @@ int main(){
 ''' + pair_body + r'''
    check(anyDepth==(mask==3)&&bool(pv[0].next)==(mask==3)&&bool(pv[1].next)==(mask==3),"OpenXR depth is both eyes or neither");
  }
- std::puts("PASS actual host depth route: warped/native pose ownership, failures, extents, frame identity, both-eye submission");
+ std::puts("PASS actual host depth route: warped/native pose ownership, failures, extents, frame identity, both-eye submission, 6144 AFW and native release cases");
 }
 '''
 cpp = '#include <initializer_list>\n' + cpp

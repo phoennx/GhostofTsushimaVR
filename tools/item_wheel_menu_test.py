@@ -48,6 +48,12 @@ static bool assnXHeld=false,promptXHeld=false,chainXHeld=false;
 static bool blowOnCfg=false,blowgunOn=false;
 static std::atomic<bool> bowHeld{},ghostLock{},sheathTriggerReserved{};
 static bool vive=false;
+static std::atomic<int> thrHeld[2]{},gwTestKind{};
+static u64 gwL2Until=0;
+static bool aimedReleaseBusy(u64){return false;}
+"""
+cpp += section("static bool pouchOwnsSelection(", "// A quick release can arrive")
+cpp += r"""
 static int nWheelOpen=0,nWheelPick=0,nHaptic=0,nAnim=0;
 static struct {bool on=false;void xPress(u64){assert(false);}}blowSel;
 static void animHold(int type){++nAnim;}
@@ -136,6 +142,9 @@ int wmain(int argc,wchar_t**argv){
     assnXHeld=false;poll(t+540,0);
     t+=600;chainXHeld=true;poll(t,X);poll(t+500,X,0,-1);assert(!wheel.open && !poll(t+520,X).wButtons);
     chainXHeld=false;poll(t+540,0);
+    t+=1000;bowHeld=true;blowOnCfg=true;thrHeld[1]=1;
+    poll(t,X);assert(!poll(t+65,0).wButtons && !wheel.tapMask && !blowgunOn);
+    bowHeld=false;blowOnCfg=false;thrHeld[1]=0;
     load("controls_wheel_v=1\r\nleft_primary=none\r\nright_primary=wheel\r\n");stock();
     poll(t+600,0,0,0,false,true,X);poll(t+940,0,0,-1,false,true,X);
     assert(poll(t+950,0,0,0,false,true,X).wButtons==XB_START);

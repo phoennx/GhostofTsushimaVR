@@ -5,6 +5,17 @@
 namespace render_policy {
 // Reuse only the immediately preceding, successfully released gameplay
 // panel on an OFXR repeat. Layer placement still runs against the current view.
+struct PairTally {
+    uint64_t fresh=0,submissions=0, left=0,right=0;
+    uint32_t epoch=0,generation=0,frame=0;
+    void observe(uint32_t origin,uint32_t images,uint32_t gameFrame,uint64_t a,uint64_t b) {
+        if(!a || !b)return;
+        ++submissions;
+        if(origin!=epoch || images!=generation || gameFrame!=frame || a!=left || b!=right)++fresh;
+        epoch=origin;generation=images;frame=gameFrame;left=a;right=b;
+    }
+    void resetWindow(){ fresh=submissions=0; } // keep identity across windows
+};
 struct HudStamp {
     uint64_t fence=0;
     uint32_t generation=0,epoch=0,frame=0,tex=0,flags=0;

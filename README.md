@@ -53,7 +53,7 @@ Start with the shipped settings. **Make changes in the GoTVR launcher with the g
 
 | Setting | Recommended | Why |
 | --- | --- | --- |
-| Rendering mode | **Native Stereo** | Best-tested image quality. Try alternate-eye rendering (AER) for performance. Avoid AFW for now due to noise and poor performance. |
+| Rendering mode | **Native Stereo** | Best-tested image quality. Try alternate-eye rendering (AER) for performance. For more performance, try AFW. It can show noise and outlines around moving objects. |
 | Display mode | **Windowed** | Lets the launcher set the headset render size. |
 | Dynamic resolution | **Off** | Changing render size during play can break DLSS in VR. |
 | VSync | **Off** | The headset controls frame timing. |

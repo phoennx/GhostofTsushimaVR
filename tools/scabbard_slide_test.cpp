@@ -312,6 +312,7 @@ int main() {
         assert(rest.armed);
         const V hilt=end(s.blade,.10f);
         assert(!s.catchHilt(end(s.blade,-.45f),true,true,true,dt,grip,.08f));
+        assert(!s.catchHilt(hilt,true,true,false,dt,grip,.08f)); // no delayed catch even one tick later
         for(int i=0;i<hz/4;++i)assert(!s.catchHilt(end(s.blade,-.45f),true,true,false,dt,grip,.08f));
         assert(!s.catchHilt(hilt,true,true,false,dt,grip,.08f)); // already closed
         assert(!s.catchHilt(hilt,true,false,false,dt,grip,.08f));

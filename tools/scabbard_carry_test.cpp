@@ -266,7 +266,8 @@ static void replayOwnerDraw(){
     sword::In in{};in.carrySheath=true;in.valid[0]=in.valid[1]=true;in.unitsPerCm=1;in.dt=.012f;
     in.grip[0]=in.grip[1]=1;in.axis[0]=pickAxis.x;in.axis[1]=pickAxis.y;in.axis[2]=pickAxis.z;
     for(unsigned k=0;k<3;++k){in.mouth[k]=rail.t[k];in.hand[0][k]=wrist.t[k];in.hand[1][k]=rail.t[k]+pickAxis[k]*(cfg.guardCm+7);}
-    sword::Out o{};sys.step(in,cfg,o);expect(sys.onHilt,"right grip acquires the moving rendered hilt");
+    sword::Out o{};in.grip[1]=0;sys.step(in,cfg,o);in.grip[1]=1;
+    sys.step(in,cfg,o);expect(sys.onHilt,"right grip acquires the moving rendered hilt");
     squeeze[1]=1;
     // Lose the immutable publication during the pull. The player is already
     // holding their extended hand still by the time a fresh scene arrives.
@@ -338,7 +339,8 @@ static void pendingHiltOwnership(){
         sword::In input{};input.valid[0]=input.valid[1]=true;input.grip[0]=input.grip[1]=1;
         input.carrySheath=true;input.axis[0]=1;input.unitsPerCm=1;input.dt=.01f;
         input.hand[1][0]=reachedSeat?cfg.guardCm:waiting+cfg.guardCm+cfg.hiltCm;
-        sword::Out effects{};carry::stepSword(input,effects);
+        sword::Out effects{};input.grip[1]=0;carry::stepSword(input,effects);
+        input.grip[1]=1;carry::stepSword(input,effects);
         const bool expected=attachment==(reachedSeat?592:637);
         expect(sys.onHilt==expected,"a fresh grab uses the actual native hilt while exposure is pending");
         expect(intent.wantsNativeDraw(120)==expected,"only a real grip can start a hidden draw on the carried hilt");
@@ -455,7 +457,8 @@ static void bothGripsAgainstStop(int hz){
     sword::In in{};sword::Out out{};
     in.carrySheath=true;in.valid[0]=in.valid[1]=true;in.grip[0]=in.grip[1]=1;
     in.dt=1.f/hz;in.unitsPerCm=1;in.axis[2]=1;in.hand[1][2]=6;
-    carry::stepSword(in,out);
+    in.grip[1]=0;carry::stepSword(in,out);
+    in.grip[1]=1;carry::stepSword(in,out);
     expect(sys.onHilt,"grab uses the physically visible hilt");
     bool quiet=true,pivotOk=true;
     for(int i=1;i<=2*hz;++i){
@@ -673,9 +676,11 @@ static void replayHipGrab(){
         place(1,16);sample();expect(sys.onSheath,"retains within ordinary leave band");
         place(1,22);sample();expect(!sys.onSheath,"release outside both locations");
         place(1);in.alt=false;sample();expect(!sys.onSheath,"missing secondary geometry is never guessed");
-        place(0);sample();expect(sys.onSheath,"original visible socket still available");
+        place(0);sample();expect(!sys.onSheath,"returning closed cannot reacquire the visible socket");
+        in.grip[0]=0;sample();in.grip[0]=1;sample();
+        expect(sys.onSheath,"original visible socket still available");
         in.grip[0]=0;sample();in.grip[0]=1;in.alt=true;place(1);
-        auto refuse=[&]{sample();expect(!sys.onSheath,"blocked hip grab");sys.reset();};
+        auto refuse=[&]{in.grip[0]=0;sample();in.grip[0]=1;sample();expect(!sys.onSheath,"blocked hip grab");sys.reset();};
         in.leftBusy=true;refuse();in.leftBusy=false;
         in.noSword=true;refuse();in.noSword=false;
         in.valid[0]=false;refuse();in.valid[0]=true;
@@ -685,6 +690,8 @@ static void replayHipGrab(){
         twoHand=true;refuse();twoHand=false;
         fp::ridingNow=1;refuse();fp::ridingNow=0;
         in.grip[1]=1;sys.onHilt=true;sys.state=sword::S_DRAWN;
+        sample();expect(!sys.onSheath,"an unavailable grip must not be replayed");
+        in.grip[0]=0;sample();in.grip[0]=1;
         sample();expect(sys.onSheath && sys.onHilt && sys.state==sword::S_DRAWN,"available with sword in right hand");
         if(u==1.f){
             // Use the real trigger classifier with a rotated body and both the
@@ -705,6 +712,7 @@ static void replayHipGrab(){
                     in.carrySheath=carry::held;
                     sample();
                 };
+                in.grip[0]=squeeze[0]=0;tick(false);in.grip[0]=squeeze[0]=1;
                 tick(false);tick(false);tick(true);tick(false);
                 expect(sys.onSheath&&!carry::held&&carry::pickup.pending,"one press at the real hip cannot detach");
                 tick(true);

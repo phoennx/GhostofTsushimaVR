@@ -23,25 +23,39 @@ struct Scratch {
     bool busy=false;
 };
 static thread_local Scratch scratch;
-static u8* build(u8* renderer,u8* native) {
-    if(!native || !renderer || !S || !vrin::cfg.enabled || !S->inActive || scratch.busy)return native;
-    const bool replaceIcons=S->promptSeq && vrin::vrOwnsPrompts();
-    const bool observeChain=vrin::assnOn.load(std::memory_order_relaxed) && !g_playFlat && !vrin::manualThird();
-    if(!replaceIcons && !observeChain)return native;
+static u8* build(u8* renderer,u8* native,bool& suppress) {
+    suppress=false;
+    if(!native || !renderer || !S || scratch.busy)return native;
+    const bool controllers=vrin::cfg.enabled && S->inActive;
+    const bool replaceIcons=controllers && S->promptSeq && vrin::vrOwnsPrompts();
+    const bool firstPerson=controllers && !g_playFlat && !vrin::manualThird();
+    const bool watchSpring=ui::watchSpring();
+    if(!replaceIcons && !firstPerson && !watchSpring)return native;
     Layout l{};
     if(!safeCopy(&l,native,sizeof l)||!inputBounds(l))return native;
     // Copy through the existing guarded reader. Loose text layouts may have
     // incomplete vector metadata while the game replaces its font resources.
     if(!safeCopy(scratch.originalChars,l.chars,size_t(l.count)*sizeof(Character)))return native;
     l.chars=scratch.originalChars;
-    // The label and button can be separate draws. Read the guarded original
-    // text before glyph substitution. Menus, practice and pad-only input
-    // must never arm an in-world action.
-    if(observeChain && chain_prompt::displayed(l.chars,l.count) &&
-       !vrin::cinematicInput() && !activityBody() &&
-       !vrin::padFlatCtx(g_flatRender.load(),ui::fpBlockReason())) {
-        vrin::observeChainPrompt(GetTickCount64(),c_present.load(std::memory_order_relaxed),
-                                g_jinMode.load(std::memory_order_relaxed));
+    // The question can be visible while a physical pad owns the controls.
+    if(watchSpring && spring_prompt::header(l.chars,l.count))ui::springSeen();
+    // Inspect original text before icon substitution. Don't modify the game's
+    // layout, text, action state or reused font tables, even on the second eye.
+    if(firstPerson){
+        const auto actions=chain_prompt::inspect(l.chars,l.count);
+        if((actions.onlyFinish() || actions.chain || actions.ordinary) &&
+           !vrin::cinematicInput() && !activityBody() &&
+           !vrin::padFlatCtx(g_flatRender.load(),ui::fpBlockReason())){
+            if(actions.onlyFinish()){
+                suppress=true;
+                static std::atomic<bool> reported{false};
+                if(!reported.exchange(true))logf("CRAWL: suppressed native End Suffering draw in first person");
+                return native;
+            }
+            if(vrin::assnOn.load(std::memory_order_relaxed))
+                vrin::observeActions(GetTickCount64(),c_present.load(std::memory_order_relaxed),
+                                     g_jinMode.load(std::memory_order_relaxed),actions.ordinary,actions.chain);
+        }
     }
     if(!replaceIcons)return native;
     bool icons=false;

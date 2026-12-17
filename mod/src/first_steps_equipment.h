@@ -37,6 +37,8 @@ struct Hand {
     Point p;float stickX=0,stickY=0;
     bool valid=false,primary=false,upper=false,grip=false,trigger=false,stickClick=false;
     Rotation rotation{},aimRotation{};bool aimValid=false;float squeeze=-1;
+    bool activeGrip=true;
+    bool canGrip()const{return valid&&activeGrip;}
     Rotation aim()const{return aimValid?aimRotation:rotation;}
     float pressure()const{return squeeze>=0?squeeze:(grip?1.f:0.f);}
 };
@@ -150,11 +152,31 @@ struct Equipment {
         previousTime=now;if(!clockBase)clockBase=now;
         return std::min(dt,.1f);
     }
+    // Navigation, practice prerequisites and missing tracking can bypass an
+    // item's step. Still consume squeezes so none are replayed on resumption.
+    void skipGrabs(const Sample& s){
+        for(int h=0;h<2;++h){
+            const auto& hand=s.h[h];
+            const bool ok=hand.canGrip();
+            const float g=hand.pressure();
+            grab_zone::sample(blade.gripWas[h],ok,g,katana.gripOn,katana.gripOff,true);
+            grab_zone::sample(archery.gripWas[h],ok,g,bowConfig.gripOn,bowConfig.gripOff);
+            grab_zone::sample(pouch.h[h].gripWas,ok,g,throwing.gripOn,throwing.gripOff);
+        }
+        blade.sampleSupport(s.h[0].canGrip(),s.h[0].pressure());
+        grab_zone::sample(oil.gripWas,s.h[0].canGrip(),s.h[0].pressure(),flame.gripOn,flame.gripOff);
+    }
+    Point hiltPickup()const{
+        const float eye[3]{},f[3]={0,0,-1};
+        float p[3];katana.hiltZone.centerM(eye,f,p);return point(p);
+    }
     void swordTick(const Sample &s,float dt,bool inhibit=false){
         sword::In in{};sword::Out out{};
         copy(in.mouth,alongRail(-metres(katana.guardCm)));copy(in.axis,rail());
         in.dt=dt;in.unitsPerCm=metres(1);in.noDraw=inhibit;in.carrySheath=sheath.carried;
-        for(int h=0;h<2;h++){in.valid[h]=s.h[h].valid;in.grip[h]=s.h[h].pressure();copy(in.hand[h],s.h[h].p);}
+        if(katana.hiltZone.enabled() && !sheath.carried)
+            in.roomHiltCm=100.f*distance(s.h[1].p,hiltPickup());
+        for(int h=0;h<2;h++){in.valid[h]=s.h[h].canGrip();in.grip[h]=s.h[h].pressure();copy(in.hand[h],s.h[h].p);}
         const bool alreadyOn=blade.onHilt;blade.step(in,katana,out);
         if(blade.onHilt&&!alreadyOn){
             const auto q=s.h[1].rotation;railAtGrab=rotate({-q.x,-q.y,-q.z,q.w},rail());
@@ -166,11 +188,11 @@ struct Equipment {
     }
     void carrySheathTick(const Sample& s,float dt,std::uint64_t now){
         const auto& left=s.h[0];
-        if(sheath.carried&&left.valid&&left.pressure()<katana.gripOff){
+        if(sheath.carried&&left.canGrip()&&left.pressure()<katana.gripOff){
             sheath={};
-            blade={};
+            blade.reset();
         }
-        if(sheath.carried&&!left.valid){blade.pauseGeometry();return;}
+        if(sheath.carried&&!left.canGrip()){blade.pauseGeometry();return;}
         if(sheath.carried){
             sheath.guard=add(left.p,rotate(left.rotation,sheath.guardInGrip));
             sheath.axis=rotate(left.rotation,sheath.axisInGrip);
@@ -178,7 +200,7 @@ struct Equipment {
         }
         swordTick(s,dt,!sheath.carried);
         if(sheath.carried)return;
-        if(!sheath.trigger.step(blade.onSheath&&left.valid,left.trigger,now))return;
+        if(!sheath.trigger.step(blade.onSheath&&left.canGrip(),left.trigger,now))return;
         const Rotation inverse{-left.rotation.x,-left.rotation.y,-left.rotation.z,left.rotation.w};
         sheath.guard=guard();sheath.axis=rail();sheath.side=sheathSide();
         sheath.guardInGrip=rotate(inverse,subtract(sheath.guard,left.p));
@@ -213,17 +235,18 @@ struct Equipment {
     }
     int strikeTick(const Sample& s,float dt,std::uint64_t now){
         const auto &left=s.h[0],&right=s.h[1];
-        if(!right.valid||(katana.releaseHome&&right.pressure()<katana.gripOff)){resetStrikes();return -1;}
+        blade.sampleSupport(left.canGrip(),left.pressure());
+        if(!right.canGrip()||(katana.releaseHome&&right.pressure()<katana.gripOff)){resetStrikes();return -1;}
         const Point unsteered=unsteeredHandle(right),between=subtract(left.p,right.p);
         const float along=dot(between,unsteered),side=distance(between,mul(unsteered,along));
-        const bool inHilt=left.valid&&side<.12f&&along>.04f&&along<.30f;
+        const bool inHilt=left.canGrip()&&side<.12f&&along>.04f&&along<.30f;
         if(inHilt&&!supportHover&&!supportHeld)pulse(0,.12f,10);
         supportHover=inHilt;
-        if(!supportHeld&&inHilt&&left.pressure()>.65f){supportHeld=true;supportGrace={};pulse(0,.5f,25);}
+        if(!supportHeld&&inHilt&&blade.supportPressed){supportHeld=true;supportGrace={};pulse(0,.5f,25);}
         else if(supportHeld){
-            support_grip::Sample sample{};sample.squeezeActive=left.valid;sample.squeeze=left.pressure();
-            sample.leftTracked=left.valid;sample.rightTracked=true;sample.separationCm=100.f*distance(left.p,right.p);
-            const auto why=support_grip::reason(sample,true,false,false,left.valid,true,true,true);
+            support_grip::Sample sample{};sample.squeezeActive=left.canGrip();sample.squeeze=left.pressure();
+            sample.leftTracked=left.canGrip();sample.rightTracked=true;sample.separationCm=100.f*distance(left.p,right.p);
+            const auto why=support_grip::reason(sample,true,false,false,left.canGrip(),true,true,true);
             if(supportGrace.update(why,now,supportGapMs).end!=support_grip::Reason::None)supportHeld=false;
         }
         supportWeight=std::clamp(supportWeight+(supportHeld?dt:-dt)/.15f,0.f,1.f);
@@ -260,7 +283,7 @@ struct Equipment {
     bool flameTick(const Sample& s,std::uint64_t now){
         const auto &l=s.h[0],&r=s.h[1];
         flameOnRail=false;
-        if(!l.valid||!r.valid){oil.cancel();return false;}
+        if(!l.canGrip()||!r.canGrip()){oil.cancel();return false;}
         flm::In in{};in.handOk=true;in.drawnInRight=blade.state==sword::S_DRAWN;
         in.available=true;in.lit=lit;in.grip=l.pressure();in.t=now;
         const auto guard=heldGuard(r);copy(in.hand,mul(l.p,100));copy(in.guard,mul(guard,100));
@@ -273,7 +296,7 @@ struct Equipment {
     }
     void bowInput(const Sample &s,float dt,bow::In &in)const{
         in.headQ[3]=1;in.allowed=in.haveBow=true;in.arrows=1;in.dt=dt;
-        for(int h=0;h<2;h++){in.valid[h]=s.h[h].valid;in.grip[h]=s.h[h].pressure();copy(in.hand[h],s.h[h].p);}
+        for(int h=0;h<2;h++){in.valid[h]=s.h[h].canGrip();in.grip[h]=s.h[h].pressure();copy(in.hand[h],s.h[h].p);}
         in.fwdOk=in.upOk=s.h[0].valid;
         copy(in.bowFwd,rotate(s.h[0].aim(),bowForward));copy(in.bowUp,rotate(s.h[0].aim(),bowUp));
     }
@@ -298,7 +321,7 @@ struct Equipment {
     }
     bool bowTick(const Sample &s,float dt,std::uint64_t now){
         // A reported tracking loss is neither an opened grip nor a fired arrow.
-        if(!s.h[0].valid||(archery.arrow!=bow::A_NONE&&!s.h[1].valid))return false;
+        if(!s.h[0].canGrip()||(archery.arrow!=bow::A_NONE&&!s.h[1].canGrip())){skipGrabs(s);return false;}
         bow::In in{};bowInput(s,dt,in);bow::Out out{};const bool held=archery.bowSt==bow::B_HELD;archery.step(in,bowConfig,out);
         if(out.pulseHand>=0){
             if(!held&&archery.bowSt==bow::B_HELD)grab(out.pulseHand,out.pulseMs);else pulse(out.pulseHand,out.pulseAmp,out.pulseMs);
@@ -324,11 +347,11 @@ struct Equipment {
         in.gadgetKind=back?1:0;in.gadgetCount=back?1:0;
         if(back){in.gadgetList[0]=1;in.gadgetN=1;}
         for(int h=0;h<2;h++){
-            if(pouch.h[h].held!=thr::NONE&&!s.h[h].valid){
+            if(pouch.h[h].held!=thr::NONE&&!s.h[h].canGrip()){
                 // The release estimator must not bridge a missing pose.
-                pouch.h[h].n=0;pouch.h[h].peakIdx=-1;return false;
+                pouch.h[h].n=0;pouch.h[h].peakIdx=-1;skipGrabs(s);return false;
             }
-            const auto &hand=s.h[h];in.valid[h]=hand.valid;in.handFree[h]=true;in.grip[h]=hand.pressure();
+            const auto &hand=s.h[h];in.valid[h]=hand.canGrip();in.handFree[h]=true;in.grip[h]=hand.pressure();
             copy(in.hand[h],hand.p);in.handQ[h][0]=hand.rotation.x;in.handQ[h][1]=hand.rotation.y;
             in.handQ[h][2]=hand.rotation.z;in.handQ[h][3]=hand.rotation.w;
         }

@@ -62,16 +62,16 @@ static void gesture(int stepMs) {
         if (variant == 9) in.drawnInRight = false;
         if (variant == 10) in.lit = true;
         tick(in);
-        check(!out.onRail && out.reserve == (variant == 0 || variant > 10), "approach ownership");
+        check(!out.onRail && !out.reserve && !out.bladeHeld, "rejected outside press reserves nothing");
         if (variant == 11) sys.cancel();
         if (variant == 12) { in.handOk = false; tick(in); }
         tick(sample(18, 7.9f, 1, 1000 + (variant == 13 ? 121 : stepMs * 2)));
-        check(out.onRail == (variant == 0), "a pending squeeze is local, brief and cancellable");
+        check(!out.onRail && !out.reserve && !out.bladeHeld, "a rejected press cannot catch on subsequent entry");
     }
     sys = {};
     tick(sample(22, 10, 1, 1000));
     tick(sample(22, 7, .2f, 1010));
-    check(!out.reserve && !out.onRail && !sys.requestUntil, "release cancels approach");
+    check(!out.reserve && !out.onRail, "release leaves the hand free");
     tick(sample(22, 7, 1, 1020));
     check(out.onRail, "fresh grip after release");
     tick(sample(57, 50, 1, 1050));

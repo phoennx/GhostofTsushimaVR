@@ -29,10 +29,10 @@ bool borrowImage(GvShared *s,uint32_t generation,const Snapshot &p,
     if(!ok && !had)dropUnread(p.tex);
     return ok;
 }
-template<class Image,class Better,class Take,class Owns,class DropUnread>
+template<class Image,class Better,class Take,class Owns,class DropUnread,class Refresh>
 void selectIndependent(GvShared *s,uint32_t generation,uint32_t epoch,
                        Image (&candidates)[3],Image &selected,Better better,
-                       Take take,Owns owns,DropUnread dropUnread) {
+                       Take take,Owns owns,DropUnread dropUnread,Refresh refresh) {
     // Retain an already owned display image for the existing native fallback;
     // only a newly admitted source must belong to the current scene epoch.
     if(selected.valid && !owns(selected.tex))selected.valid=false;
@@ -43,6 +43,13 @@ void selectIndependent(GvShared *s,uint32_t generation,uint32_t epoch,
         if(best<0 || (selected.valid && !better(candidates[best],selected)))return;
         if(borrowImage(s,generation,candidates[best].source,take,owns,dropUnread)) {
             selected=candidates[best];return;
+        }
+        if(!attempt) {
+            Image next{};
+            if(refresh(best,candidates[best],next) &&
+               borrowImage(s,generation,next.source,take,owns,dropUnread)) {
+                selected=next;return;
+            }
         }
         candidates[best].valid=false;
     }

@@ -3,6 +3,16 @@
 #include <cassert>
 #include <cstdio>
 int main(){
+ for(unsigned hz:{60u,72u,75u,80u,90u,100u,120u,144u,165u,180u,240u}){
+    render_policy::PairTally t;
+    for(unsigned i=0;i<2*hz;++i)t.observe(1,1,i/2,1+i/2,2+i/2);
+    assert(t.fresh==hz && t.submissions==2*hz);
+    t.resetWindow();t.observe(1,1,hz-1,hz,hz+1);
+    assert(t.fresh==0 && t.submissions==1);
+    t.observe(1,2,hz-1,hz,hz+1);t.observe(2,2,hz-1,hz,hz+1);
+    t.observe(2,2,hz-1,0,hz+1);
+    assert(t.fresh==2 && t.submissions==3);
+ }
  render_policy::HudStamp lastHud{88,3,4,20,1,2,false,true,{12,25,330,155}};
  auto checkHud=[&](auto change){auto next=lastHud;change(next);assert(!next.matches(lastHud));};
  assert(lastHud.matches(lastHud));

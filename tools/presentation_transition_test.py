@@ -96,6 +96,12 @@ static u32 previousFrame[2]={100,100};
 static void reset(){++resets;previousFrame[0]=previousFrame[1]=0;}
 }
 static void captureScheduling(bool){}
+// This fixture exercises the normal, non-recording presentation path.
+// Native repeat tests exercise the live consumer and cache transitions.
+static const u32 obsMaxLayers=16;
+static bool obsNeedsPicture(u64){return false;}
+struct InactiveConsumer { template<class T> bool matches(const T&,LONG) const{return false;} };
+static InactiveConsumer obsScreen;
 struct Chain{bool everReleased=true,broken=false;u32 w=2208,h=2208;};
 static bool acquire(Chain&,u32&){++acquisitions;return true;}
 ''' +shown+r'''
@@ -115,6 +121,7 @@ static Result host(Shown (&shown)[2],Shown (&pick)[2],bool useGame=true,bool gam
  borrowed_images::begin();
  const u32 displayOrigin=S->hostRecenterSeq;
  Chain eyeSc[2];eyeSc[0].everReleased=eyeSc[1].everReleased=released;Chain *ch[2]={&eyeSc[0],&eyeSc[1]};const int afwA=-1;
+ const bool afwHold=false; // Native bridge cases start without a previous AFW projection.
  acquisitions=resets=copies=0;
 '''+snapshot+choose+leases+r'''
  const bool fgGuides=pick[0].epoch==imageEpoch&&pick[1].epoch==imageEpoch;

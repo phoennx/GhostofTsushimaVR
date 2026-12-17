@@ -68,14 +68,10 @@ static void loadConfig(){
     gear.eyeOffset=.01f*camera_height::playerOffsetCm(game(L"player_height_cm",0,0,230),gear.worldScale);
     gear.eyeForward=game(L"fp_eye_forward_cm",3,-40,60);gear.eyeLeft=game(L"fp_eye_left_cm",-3,-30,30);
     gear.eyeUp=game(L"fp_eye_up_cm",0,-60,40);
-    auto trim=[&](bool baseline,const grip_relative::Trim& def){
-        auto field=[&](const wchar_t* play,const wchar_t* base,float d,float lo,float hi){return game(baseline?base:play,d,lo,hi);};
-        return grip_relative::Trim{field(L"fp_hand_pitch_deg",L"grip_base_pitch_deg",def.pitch,-180,180),
-            field(L"fp_hand_yaw_deg",L"grip_base_yaw_deg",def.yaw,-180,180),field(L"fp_hand_roll_deg",L"grip_base_roll_deg",def.roll,-180,180),
-            field(L"fp_hand_back_cm",L"grip_base_back_cm",def.back,-10,20),field(L"fp_hand_up_cm",L"grip_base_up_cm",def.up,-10,10),
-            field(L"fp_hand_side_cm",L"grip_base_side_cm",def.side,-10,10)};};
-    relativeItems=GetPrivateProfileIntW(L"gotvr",L"grip_relative",0,ini)!=0;
-    bareNow=trim(false,{0,0,0,7,3,0});bareBase=trim(true,bareNow);
+    const auto handConfig=grip_relative::readCalibration(game);
+    relativeItems=handConfig.relative;
+    bareNow=handConfig.current;
+    bareBase=handConfig.base;
     gear.bladePitch=game(L"sword_blade_pitch_deg",0,-180,180);gear.bladeSign=game(L"sword_blade_sign",0,-1,1);
     gear.bladeForward=GetPrivateProfileIntW(L"gotvr",L"sword_blade_forward",1,ini)!=0;
     gear.capturedSword=GetPrivateProfileIntW(L"gotvr",L"sword_drawrot_ok",0,ini)!=0;
@@ -124,6 +120,14 @@ static void loadConfig(){
            std::fabs(g.pitchDeg)<=180&&std::fabs(g.rollDeg)<=180)configured=g;
     };
     readGrip(L"throw_kunai_model_grip",gear.kunaiGrip);readGrip(L"throw_gadget_grip_smoke",gear.bombGrip);
+    const auto zone=[&](const wchar_t* item) {
+        return grab_zone::load(item,[&](const wchar_t* key,wchar_t* text,int capacity) {
+            return GetPrivateProfileStringW(L"controls",key,L"",text,capacity,ini);
+        });
+    };
+    gear.katana.hiltZone=zone(L"katana");
+    gear.bowConfig.zone[0]=zone(L"bow");gear.bowConfig.zone[1]=zone(L"arrow");
+    gear.throwing.hipZone=zone(L"hip");gear.throwing.pouchZone=zone(L"pouch");
     auto &kat=gear.katana;
     kat.hiltCm=game(L"sword_hilt_cm",25,1,100);kat.bladeCm=game(L"sword_blade_cm",72,10,160);
     kat.hiltGrabCm=game(L"sword_hilt_grab_cm",10,1,60);kat.grabCm=game(L"sword_grab_cm",12,1,60);
@@ -291,6 +295,7 @@ static void sample(GvHand (&hands)[2],uint64_t now=GetTickCount64()){
             std::isfinite(rot[0])&&std::isfinite(rot[1])&&std::isfinite(rot[2])&&std::isfinite(rot[3]);
         const float norm=rot[0]*rot[0]+rot[1]*rot[1]+rot[2]*rot[2]+rot[3]*rot[3];
         h.valid=h.valid&&std::fabs(norm-1.f)<.02f;
+        h.activeGrip=(raw.poseValid&21u)==21u && std::isfinite(raw.squeeze);
         h.squeeze=std::isfinite(raw.squeeze)?std::clamp(raw.squeeze,0.f,1.f):0.f;
         h.upper=(raw.buttons&masks[i])!=0;h.primary=(raw.buttons&GV_BTN_PRIMARY)!=0;
         if(vrprompt::profileFamily(i)==Family::Vive && (raw.buttons&GV_BTN_STICK)&&std::fabs(raw.stick[0])<.4f&&std::fabs(raw.stick[1])<.4f)h.primary=true;

@@ -194,11 +194,96 @@ static void testTheatre(Gpu& g, Pipeline& renderer){
             }
         }
     }
+    // The native-height panel has a different aspect than the spare eye.
+    // Put a marker at every edge. A second crop, viewport fit-as-fill or
+    // accidental source/destination reuse must not lose any of them.
+    {
+        constexpr int w=2902,h=3104;
+        constexpr auto fmt=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        const Byte4 white{255,255,255,0},black{0,0,0,255};
+        std::vector<Byte4> pixels(w*h,white);
+        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
+            if(y<12)pixels[y*w+x]={255,0,0,0};
+            else if(y>=h-12)pixels[y*w+x]={0,255,0,0};
+            else if(x<12)pixels[y*w+x]={0,0,255,0};
+            else if(x>=w-12)pixels[y*w+x]={255,0,255,0};
+        }
+        auto input=g.texture(w,h,fmt,pixels.data());
+        auto output=g.texture(w,h,fmt,nullptr);
+        g.dev->CreateRenderTargetView(output.Get(),nullptr,rtv);
+        check(picture.prepare(g.dev.Get(),fmt),"tester capture pipeline");
+        check(picture.record(g.dev.Get(),g.cmd.Get(),0,input.Get(),{0,0,w,h},16.f/9.f,0.f,fmt,rtv,{0,0,w,h}),
+              "tester capture extent");
+        const auto captured=g.read(output.Get());
+        for(int x=0;x<w;++x){
+            check(captured[735*w+x]==black && captured[2368*w+x]==black,"outside 16:9 stays black");
+            check(captured[736*w+x]==Byte4{255,0,0,255} && captured[2367*w+x]==Byte4{0,255,0,255},
+                  "complete first and last visible row");
+        }
+        for(int y=744;y<2360;++y)check(captured[y*w]==Byte4{0,0,255,255} && captured[y*w+w-1]==Byte4{255,0,255,255},
+            "complete left and right menu edges");
+        trans(g.cmd.Get(),input.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        trans(g.cmd.Get(),output.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_DEST);
+        g.cmd->CopyResource(output.Get(),input.Get());
+        trans(g.cmd.Get(),output.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        check(g.read(output.Get())==pixels,"2902x3104 menu source unchanged by recording");
+        puts("PASS 2902x3104 menu RGB and alpha, four edges, centered 16:9 capture, unchanged source");
+    }
     puts("PASS theatre capture: opaque XR quad on RGBA/BGRA linear + sRGB and RGB10A2, exact RGB, independent desktop menu, 64 routing cases");
+}
+// Compare one physical eye as a PQ native capture, an XR-graded eye,
+// and the corresponding late warp. The seam and both preferences must
+// remain stable when the native and reconstructed sides exchange roles.
+static void testAfwPq(Gpu& g){
+    const auto pq=DXGI_FORMAT_R10G10B10A2_UNORM;
+    Pipeline p;check(p.prepare(g.dev.Get(),pq),"AFW recorder pipeline");
+    ComPtr<ID3D12PipelineState> state;
+    check(p.createAfwPq(g.dev.Get(),&state),"AFW recorder transfer");
+    auto target=g.texture(width,height,pq,nullptr); Cuts cuts{}; ID3D12Resource* layers[3]{};
+    EyeImage im[2]{};
+    for(auto& image:im){
+        auto& v=image.camera;
+        v.side[0]=v.side[3]=-atanf(1.f);
+        v.side[1]=v.side[2]=atanf(1.f);
+    }
+    View v=camera(im[0].camera,&im[1].camera);
+    SceneCB cb{};cb.view[0]=v.tx;cb.view[1]=v.ty;
+    for(int e=0;e<2;e++)cb.eye[e]=pack(v,im[e].camera);
+    int trials=0,largest=0;
+    for(float W:{40.f,200.f,1000.f}){
+        // ST.2084 reference for a neutral patch at half paper white.
+        double m=std::pow(W*.5/10000.,2610./16384.);
+        unsigned raw=(unsigned)std::lround(1023*std::pow((3424./4096.+2413./128.*m)/(1.+2392./128.*m),2523./32.));
+        unsigned rgb=raw|(raw<<10)|(raw<<20)|0xc0000000u;
+        auto src=g.texture(1,1,pq,&rgb);
+        for(auto fmt:{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,DXGI_FORMAT_R8G8B8A8_UNORM}){
+            unsigned byte=srgb(fmt)?188:128;
+            unsigned packed=byte*0x10101u|0xff000000u;
+            auto xr=g.texture(1,1,fmt,&packed);
+            for(int input:{0,1,2})for(int preferred:{0,1}){
+                for(int e=0;e<2;e++){
+                    im[e].color.tex=e==input?src.Get():xr.Get();
+                    cb.eye[e].depth[3]=e==input?-W:W;
+                }
+                cb.view[2]=2.f+preferred;
+                p.begin(g.dev.Get(),g.cmd.Get(),0,target.Get(),cb,cuts,im,layers,nullptr,state.Get());
+                auto screen=g.read(target.Get());
+                for(int y=2;y<int(height)-2;y++)for(int x=2;x<int(width)-2;x++){
+                    unsigned out;std::memcpy(&out,&screen[y*width+x],4);
+                    for(int bit:{0,10,20})
+                        largest=std::max(largest,std::abs(int(out>>bit&1023u)-int(raw)));
+                }
+                trials++;
+            }
+        }
+    }
+    std::printf("AFW HDR10 recording %d routes, worst luma code error %d/1023\n",trials,largest);
+    check(largest<=2,"AFW recorder converted both source grades to PQ");
 }
 int main(){
     Gpu g;Pipeline renderer;check(renderer.prepare(g.dev.Get(),DXGI_FORMAT_R8G8B8A8_UNORM),"scene and HUD pipelines");
     testTheatre(g,renderer);
+    testAfwPq(g);
     EyeImage eye[2]{};ComPtr<ID3D12Resource> col[2],dep[2];const float edge[2][2]={{-1.3f,.8f},{-.8f,1.3f}};
     for(int e=0;e<2;e++){
         auto& cam=eye[e].camera;cam.p.x=e?.08f:-.08f;cam.side[0]=atanf(edge[e][0]);cam.side[1]=atanf(edge[e][1]);cam.side[2]=atanf(.85f);cam.side[3]=-cam.side[2];cam.nearM=.1f;cam.dw=width;cam.dh=height;

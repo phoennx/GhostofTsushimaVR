@@ -459,6 +459,7 @@ inline bool upperArmEntry(const Hand &hand,const contact_scene::QueryContext &co
 struct BladeTurn {
     fbik::Rot rotation{};
     float angle=0,reach=0,chordError=.0005f;
+    static constexpr unsigned maxSlices=128;
     unsigned slices=1;
     bool measured=false;
     BladeTurn(const Hand &a,const Hand &b){
@@ -484,7 +485,7 @@ struct BladeTurn {
         measured=true;
         if(chordError<=.0005f)return;
         angle=std::acos(cosine);
-        slices=std::min(128u,unsigned(std::ceil(angle/std::sqrt(.004f/reach))));
+        slices=std::min(maxSlices,unsigned(std::ceil(angle/std::sqrt(.004f/reach))));
     }
     static V rotate(const fbik::Rot &r,V v){V result;fbik::rotv(r,&v.x,&result.x);return result;}
     // A fast rigid turn can go around the chord joining its two endpoints.
@@ -498,7 +499,8 @@ struct BladeTurn {
         const auto &scene=*ctx.scene;
         // Every part and body capsule samples the same rigid wrist turn.
         // Construct each sampled orientation once, only when a possible overlap needs it.
-        fbik::Rot orientations[128];unsigned ready=0;
+        // The grip correction loop includes the final endpoint.
+        fbik::Rot orientations[maxSlices+1];unsigned ready=0;
         const auto orientationAt=[&](unsigned index)->const fbik::Rot&{
             while(ready<=index){
                 orientations[ready]=fbik::scaled(rotation,float(ready)/slices);
@@ -881,6 +883,170 @@ struct BladeBody {
         return count;
     }
 };
+// The sweeps resolve individual short strips. Where the two arm capsules
+// meet, the winning strip can switch with tiny wrist movements and force
+// a different sideways correction every sample. Fit the whole cutting
+// surface to both links, starting on the side that was actually displayed.
+// The result is only a candidate: it must pass the original full sweep,
+// reach, free-hand solve and final posed-body checks before presentation.
+inline bool slideAlongArm(const Frame& in,const Frame& old,const Scene& scene,
+                          const Result& prior,V offset,const Result& result,V& refined,contact_scene::SweptBounds* area) {
+    using contact_constraints::Plane;
+    using contact_constraints::dot;
+    if(!finite(offset) || !in.playerBlade || in.support || old.support || in.holder!=old.holder ||
+       !result.valid || !result.nonWorldContact || result.externalContact ||
+       !result.count || !prior.valid || prior.externalContact ||
+       in.time<=old.time || in.time-old.time>100000000ull)return false;
+    const unsigned side=in.holder,free=1-side;
+    const auto& hand=in.hand[side];
+    if(!hand.valid || !hand.item || !hand.weapons || hand.weapons>8 ||
+       hand.item!=old.hand[side].item || hand.weapons!=old.hand[side].weapons)return false;
+    const unsigned fore=2+4*free;
+    for(unsigned i=0;i<result.count;++i){
+        const auto& c=result.contacts[i];const auto index=unsigned(c.surface&31u);
+        if((index!=fore && index!=fore-1) || c.handImpact || !(c.surface>>63))return false;
+    }
+    const auto& priorHand=old.hand[side];
+    const BladeTurn turn(priorHand,hand);
+    if(!turn.measured || turn.slices>8)return false;
+    // A free palm striking a planted blade can sweep its forearm across
+    // multiple strips in one sample. That is a palm stop, not a slide.
+    // Retain the normal solve when the arm drives a new contact. Compare
+    // in the body frame so locomotion cannot make the blade the driver.
+    const float bladeTravel=length(sub(hand.wrist,priorHand.wrist))+turn.reach*turn.angle;
+    const float freeTravel=length(sub(in.hand[free].wrist,old.hand[free].wrist));
+    if(length(offset)<.0001f && freeTravel>bladeTravel+.00005f)return false;
+    const contact_scene::Surface *links[2]{};
+    for(const auto& ptr:scene.surfaces) {
+        if(!ptr || ptr->kind!=Kind::Player || !ptr->bodyHistory || ptr->bodyTime!=in.time ||
+           ptr->bodyPreviousTime!=old.time || ptr->attachedHandMask!=(1u<<free) ||
+           !(ptr->parts&2) || ptr->form!=contact_scene::Form::Capsule)continue;
+        const auto index=unsigned(ptr->id&31u);
+        if(index==fore-1 || index==fore)links[index-(fore-1)]=ptr.get();
+    }
+    if(!links[1])return false;
+    for(unsigned i=0;i<result.count;++i){
+        const auto id=result.contacts[i].surface;
+        if(id!=links[1]->id && (!links[0] || id!=links[0]->id))return false;
+    }
+    constexpr float skin=.0008f;
+    const auto dt=float(in.time-old.time)*1.e-9f;
+    const float relax=std::exp(-dt/.046f);
+    const V keep=mul(offset,relax);
+    V trial=prior.nonWorldContact ? offset : result.translation;
+    const contact_constraints::ArmReach reach[2]={hand.reach,{}};
+    bool nearArm=false;
+    for(unsigned pass=0;pass<4;++pass){
+        Plane planes[16]{};unsigned n=0;
+        for(const auto *link:links)if(link)for(unsigned j=0;j<hand.weapons;++j){
+            auto p=hand.weapon[j];
+            if(p.gripHardware)continue;
+            const auto a=link->a,b=link->b;
+            const V shift=sub(trial,scene.origin);
+            p.a=add(p.a,shift);p.b=add(p.b,shift);
+            float t,u;V normal{},onAxis{};
+            const V delta=contact_scene::closestLinks(p.a,p.b,a,b,t,u);
+            const float r=link->radius+p.radius;
+            if(length(delta)>r+length(p.halfWidth)+.03f)continue;
+            V gap=delta;
+            if(length(p.halfWidth)>0 && !axisToBladePanel(a,b,p,gap,onAxis))return false;
+            const float dist=length(gap);
+            if(!contact_geometry::normal(gap,normal))return false;
+            // A separating tangent of a finite panel accounts for taper
+            // and endpoints. No change to the blade or capsule radii.
+            const float limit=dot(normal,trial)+(r+skin-dist);
+            if(dist<r+.006f)nearArm=true;
+            if(limit<-.004f)continue;
+            planes[n++]={normal,limit};
+        }
+        if(!n)return false;
+        V fit=keep;
+        if(!contact_constraints::project(fit,planes,n) ||
+           !contact_constraints::fitReach(fit,planes,n,reach) || length(fit)>.24f)return false;
+        const float move=length(sub(fit,trial));trial=fit;
+        if(move<.00004f)break;
+    }
+    if(!nearArm || length(sub(trial,offset))>.06f ||
+       length(sub(trial,result.translation))<.00003f)return false;
+    auto start=old,end=in;
+    translateDrawn(start.hand[side],offset);
+    translateDrawn(end.hand[side],trial);
+    if(!clearGripPath(start,end,scene,area,true,true,0,false,0,0,nullptr,nullptr,true)){
+        // A clear endpoint can have an obstructed chord crossing the end of
+        // the forearm. Find a plane for the entire sweep. An inactive
+        // neighbour (e.g. upper arm) must not apply its own old tangent
+        // to a wrist which has already slid past it.
+        const auto preferred=trial;
+        Plane planes[16]{};unsigned n=0;
+        for(const auto* link:links)if(link)for(unsigned j=0;j<hand.weapons;++j){
+            if(hand.weapon[j].gripHardware)continue;
+            auto p=start.hand[side].weapon[j],q=end.hand[side].weapon[j];
+            p.a=sub(p.a,scene.origin);p.b=sub(p.b,scene.origin);
+            q.a=sub(q.a,scene.origin);q.b=sub(q.b,scene.origin);
+            const auto a=link->bodyPreviousA,b=link->bodyPreviousB;
+            float t,u;V before{},after{},onAxis{};
+            V gap=contact_scene::closestLinks(p.a,p.b,a,b,t,u);
+            const float r=std::max(link->bodyPreviousRadius,link->radius)+p.radius;
+            if(length(gap)>r+length(p.halfWidth)+.025f)continue;
+            if(length(p.halfWidth)>0 && !axisToBladePanel(a,b,p,gap,onAxis))return false;
+            if(!contact_geometry::normal(gap,before))return false;
+            gap=contact_scene::closestLinks(q.a,q.b,link->a,link->b,t,u);
+            if(length(q.halfWidth)>0 && !axisToBladePanel(link->a,link->b,q,gap,onAxis))return false;
+            if(!contact_geometry::normal(gap,after))return false;
+            const auto margin=[&](const Capsule& c,V x,V y,V axis){
+                return std::min(dot(axis,c.a),dot(axis,c.b))-std::fabs(dot(axis,c.halfWidth))-
+                    std::max(dot(axis,x),dot(axis,y))-r;
+            };
+            // Keep the separating axis closest to the desired endpoint
+            // that still covers the entire displayed starting panel.
+            V normal=before;float low=0.f,high=1.f;
+            if(margin(p,a,b,after)>.0001f)normal=after;
+            else for(unsigned k=0;k<6;++k){
+                const float f=(low+high)*.5f;
+                V probe;if(!contact_geometry::normal(add(mul(before,1.f-f),mul(after,f)),probe))return false;
+                if(margin(p,a,b,probe)>.0001f){normal=probe;low=f;}
+                else high=f;
+            }
+            const float limit=dot(normal,trial)+skin-margin(q,link->a,link->b,normal);
+            if(limit<-.005f)continue;
+            planes[n++]={normal,limit};
+        }
+        if(!n || !contact_constraints::project(trial,planes,n) ||
+           !contact_constraints::fitReach(trial,planes,n,reach) ||
+           length(sub(trial,offset))>.06f || length(trial)>.24f)return false;
+        end=in;translateDrawn(end.hand[side],trial);
+        if(!clearGripPath(start,end,scene,area,true,true,0,false,0,0,nullptr,nullptr,true)){
+            // The detailed query can use a more conservative strip.
+            // Try small outward corrections first, bounded by wrist travel
+            // plus a millimetre, and certify the whole path each time.
+            V axis{};
+            if(!contact_geometry::normal(preferred,axis))return false;
+            const float step=length(sub(hand.wrist,priorHand.wrist));
+            const V base=trial;
+            bool found=false;
+            const float room=fminf(.016f,.16f*step+.001f);
+            for(float f:{.085f,.24f,.53f,1.f}){
+                trial=add(base,mul(axis,f*room));
+                if(!contact_constraints::fitReach(trial,planes,n,reach) ||
+                   length(sub(trial,offset))>.06f || length(trial)>.24f)return false;
+                end=in;translateDrawn(end.hand[side],trial);
+                if(clearGripPath(start,end,scene,area,true,true,0,false,0,0,nullptr,nullptr,true)){
+                    found=true;break;
+                }
+            }
+            if(!found)return false;
+        }
+        if(length(sub(trial,preferred))>.003f){
+            const V middle=mul(add(trial,preferred),.5f);
+            end=in;translateDrawn(end.hand[side],middle);
+            if(clearGripPath(start,end,scene,area,true,true,0,false,0,0,nullptr,nullptr,true))trial=middle;
+        }
+    }
+
+    refined=trial;
+    return true;
+}
+
 class Resolver {
     State state[2];
     uint64_t epoch=0,tick=0,time=0,worldSample=0,item[2]{};
@@ -1446,6 +1612,18 @@ public:
             }
             const bool placing=arrivingPalm&&!state[side].have;
             auto result=state[side].step(frame,contact_scene::query,&context);
+            V refined;
+            if(!changed && f.holder==side && f.playerBlade && !f.support && result.nonWorldContact &&
+               last.valid[side] && slideAlongArm(f,previous,*scene,last.contact[side],last.translation[side],result,refined,tested)){
+                auto display=hand;
+                translateDrawn(display,refined);
+                Group actual;
+                auto refinedContact=result;
+                refinedContact.translation=refined;refinedContact.constrained=length(refined)>.00001f;
+                if(actual.append(display,f.hands,f.weapons) && actual.count==group.count &&
+                   state[side].publish(group.points,actual.points,group.count,f.epoch,f.time,f.hands,f.weapons,refinedContact))
+                    result=refinedContact;
+            }
             if(!changed&&f.sheathedHilt&&previous.sheathedHilt&&previous.hand[side].fixedGrip&&
                !hand.fixedGrip&&!f.gripTaken[side]&&hand.shape.count&&hand.reach.radius>0&&group.count==1&&
                result.valid&&result.constrained&&length(result.translation)>.015f){

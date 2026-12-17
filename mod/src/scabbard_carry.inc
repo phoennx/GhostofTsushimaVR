@@ -376,10 +376,10 @@ static void begin(fing::Aff& sf,float dt,bool railValid,const float *rootNative=
         }
     }
     if(suspended || lastTurn!=vrin::turnSeq.load()){pickupRest={};slide.pauseRail();}
-    if(suspended || rightGap || !gripOk[1])rightHeld=squeeze[1]>=cfg.gripOn;
+    if(suspended || rightGap || !gripOk[1] || !std::isfinite(squeeze[1]))rightHeld=true;
     rightPressed=gripOk[1] && !rightHeld && squeeze[1]>=cfg.gripOn;
-    rightHeld=gripOk[1] && (rightHeld ? squeeze[1]>=cfg.gripOff : squeeze[1]>=cfg.gripOn);
-    rightGap=!gripOk[1];suspended=false;lastTurn=vrin::turnSeq.load();
+    rightHeld=gripOk[1] && std::isfinite(squeeze[1]) && (rightHeld ? squeeze[1]>=cfg.gripOff : squeeze[1]>=cfg.gripOn);
+    rightGap=!gripOk[1] || !std::isfinite(squeeze[1]);suspended=false;lastTurn=vrin::turnSeq.load();
     if(held && !placementReady()){
         caseWeight.clear();
         pickupRest={};

@@ -69,8 +69,17 @@ static DrawnBodyObservation drawnBodyObservation;
 struct HidePub{int n=0,idx[8]{},target=0;};
 constexpr int JOINT_CAP=16;
 static std::atomic<bool>armsReady{true};
-static struct{int el=0,hand=1,sh=2;}armsD[2];
-namespace wipe{struct SteelAnchor{};}
+static struct{int el=0,hand=1,sh=2,clav=-1;}armsD[2];
+static std::atomic<bool> g_afw{true};
+static std::atomic<u32> rigEpoch{21},parState{1};
+static int parents[3]{-1,0,1},published=0;static float g_nativeUnitsPerM=100;
+struct GvSurface {u32 frame,epoch,rig;int root;float tip[3];};
+namespace afw_surface{
+static void sample(GvSurface&,int,const float*,int,int,const float* = nullptr){}
+static int trunk(const int*,int,int,int){return 0;}}
+namespace afwgrip{static void placed(const GvSurface& s){if(s.rig==21 && s.epoch==7)++published;}}
+namespace wipe{struct SteelAnchor{u32 rig=21;int root=1;
+bool sample(const float*,int,float,float*,float*) const{return false;}};}
 static int wipeCalls=0;
 static void observeWipeArm(u8*,const float*,int,u32,u32,int64_t,const wipe::SteelAnchor*){++wipeCalls;}
 static void sampleBodyWorld(body_render_trace::Sample&,const float*,const float*,int){++sampleCalls;}
@@ -83,6 +92,8 @@ int main(){
  HidePub hp;
  wipe::SteelAnchor steel;
  worldFromPose(node,poses,3,hp,5,7,900,&steel);
+ check(published==1,"AFW surface publication stays live with body diagnostics disabled");
+ g_afw=false;
  check(wipeCalls==1,"gameplay wipe observation stays active with diagnostics disabled");
  check(sampleCalls==0&&bodyLocks==0,"disabled diagnostic does no body sampling or publication lock");
  check(worlds[16+12]==11&&worlds[32+12]==12&&worlds[48+12]==13,"all world matrices still updated");
@@ -93,6 +104,7 @@ int main(){
  check(sampleCalls==2&&consumerCalls==2,"bounded height trace independently enables evidence");
  clockNow=1001;worldFromPose(node,poses,3,hp,8,7,903);noteRenderedBody(8,7,903,N);
  check(sampleCalls==2&&consumerCalls==2,"trace expiry stops diagnostics only");
+ check(published==1,"non-AFW draws do not publish AFW surfaces");
  check(wipeCalls==1,"without a steel anchor there is no wipe observation");
  std::puts("PASS actual body publication: world matrices preserved; observation lock/sampling and camera reads gated");}
 '''
@@ -110,6 +122,7 @@ worker_cpp=base+r'''
 #include <atomic>
 using u64=unsigned long long;using HRESULT=long;constexpr HRESULT S_OK=0;
 static struct{int xr=4,census=0;}g_cfg;
+namespace ui{static std::atomic<u64>afwNullBinds{0},afwHudBusy{0},afwHudRejected{0};}
 static unsigned verbose=0,timing=0,foveation=0,gpuProbe=0,arrowProbe=0,health=0,particle=0,faults=0;
 static HRESULT deviceReason=S_OK;
 static bool requestGpu=false,requestArrow=false;static int g_peCensus=0;static std::atomic<int>g_s2Lv{0};

@@ -145,6 +145,28 @@ static void test(){
     for(int i=0;i<9;++i)model.R[i]*=fields[i%3];
     require(caseUpdates==beforeRaceCount+2&&near(fing::fromPose((float*)(caseMemory+0x150)),fing::mul(afterRace,model)),
             "if the pose job moves a socket during refresh, only the next consistent placement calibrates it");
+    // Belt-mounted manual insertion uses the latest rendered 592 + 637.
+    // No generic refresh for ordinary draw, pickup, combat or unheld return.
+    nativeConvention=0;
+    setup(caseMemory,caseDef,41,592,3);setup(steelMemory,steelDef,7,637,7);
+    const int cases=caseUpdates,blades=steelUpdates;
+    sp.carrySheath=false;sp.onHilt=1;sp.looseBlade=false;
+    place(592,translated(3,10));place(637,translated(8,27));
+    for(auto st:{sword::S_DRAWING,sword::S_DRAWN,sword::S_SHEATHED}){
+        sp.state=st;refreshCarriedForView();
+    }
+    sp.state=sword::S_SHEATHING;
+    sp.onHilt=0;refreshCarriedForView();sp.onHilt=1;
+    sp.looseBlade=true;refreshCarriedForView();sp.looseBlade=false;
+    sp.holdW[1]=.5f;refreshCarriedForView();sp.holdW[1]=1.f;
+    g_cineCur=1;refreshCarriedForView();g_cineCur=0;
+    sp.gameBlade=616;refreshCarriedForView();sp.gameBlade=637;
+    require(caseUpdates==cases&&steelUpdates==blades,"inactive belt guards leave native entities alone");
+    refreshCarriedForView();refreshCarriedForView();
+    require(caseUpdates==cases+1&&steelUpdates==blades+1,"stale belt entities update once");
+    require(near(fing::fromPose((float*)(steelMemory+0x150)),translated(15,29,-3)),"native blade follows the returning wrist");
+    place(637,fing::Aff{});refreshCarriedForView();
+    require(steelUpdates==blades+1,"invalid rendered joint never refreshes steel");
     // A stationary guard can rotate the socket without moving its origin.
     // Check the attached model itself, including the return to neutral.
     sp.carrySheath=false;sp.state=sword::S_DRAWN;sp.looseBlade=false;

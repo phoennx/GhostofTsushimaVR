@@ -37,25 +37,34 @@ int main(){
  assert(!modes.step(2,false,21400)); // bounded bridge cannot trap ownership
  assert(!modes.step(11,false,21430));
  scene_transition::CinematicYaw yaw;
- scene_transition::TrainingShotEntry entry;
- assert(!entry.step(true,4,false,1000)); // first frame has the bars but the body is being restored
- assert(entry.step(true,4,true,1200));
- assert(!entry.step(true,4,true,1240));
- assert(!entry.step(true,4,false,1300));
- assert(!entry.step(true,4,true,1400)); // same shot, even if the player looks away
- assert(!entry.step(false,0,false,2000));
- assert(!entry.step(true,4,false,2010));
- assert(!entry.step(true,5,true,2050)); // changed rig before body readiness
- assert(!entry.step(true,4,true,2060));
- assert(!entry.step(false,0,false,3000));
- assert(!entry.step(true,0,false,3010)); // mode-6 native camera owns this shot
- assert(!entry.step(true,4,true,3060));
- assert(!entry.step(false,0,false,4000));
- assert(!entry.step(true,4,false,4010));
- assert(!entry.step(true,4,true,4940)); // lost tracking is not a late instruction to turn
- assert(!entry.step(false,0,false,5000));
- assert(entry.step(true,4,true,5020)); // subsequent real conversation starts normally
- scene_transition::TrainingLetterboxFacing training;
+ scene_transition::FirstPersonShot entry;
+ entry.observe(true,4,1000,1);
+ assert(!entry.settled(1000,0,0,0)); // bars precede first person
+ entry.observe(true,4,1200,1);
+ assert(entry.current(4,1200,1,0));
+ assert(!entry.settled(1200,1200,20,0));
+ assert(!entry.settled(1300,1300,20,0));
+ assert(entry.settled(1350,1350,20,0));
+ float once=0;
+ assert(entry.take(4,0,1,20,25,once));
+ entry.observe(true,4,1400,1);
+ assert(!entry.current(4,1400,1,0)); // same shot, even if the player looks away
+ entry.observe(false,0,2000,1);
+ entry.observe(true,4,2010,1);
+ entry.observe(true,5,2050,1); // changed rig before body readiness
+ entry.observe(true,4,2060,1);
+ assert(!entry.current(4,2060,1,0));
+ entry.observe(false,0,3000,1);
+ entry.observe(true,0,3010,1); // native camera owns this shot
+ entry.observe(true,4,3060,1);
+ assert(!entry.current(4,3060,1,0));
+ entry.observe(false,0,4000,1);
+ entry.observe(true,4,4010,1);
+ assert(!entry.current(4,4940,1,0)); // late tracking cannot turn the view
+ entry.observe(false,0,5000,1);
+ entry.observe(true,4,5020,1);
+ assert(entry.current(4,5020,1,0)); // subsequent real conversation
+ scene_transition::FirstPersonShot training;
  float adjustment=0;
  const auto cue=[&](uint64_t rig,float head,float actor){
   const float a=head*.01745329252f;

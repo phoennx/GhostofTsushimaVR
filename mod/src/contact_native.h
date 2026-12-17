@@ -9,7 +9,8 @@
 // Feature requests come from the body adapter; no request means no acquisition.
 namespace contact_native {
 using Fn=int (*)(u8 *,unsigned,unsigned,const float *,const void *,u8 **,unsigned,u8 *);
-static Fn original=nullptr,observer=nullptr;
+static Fn original=nullptr;
+static std::atomic<Fn> observer{nullptr};
 using WorldRay=bool (*)(void *,const float *,const float *,const void *,float *,float *,void **,int *,float *);
 static WorldRay originalWorldRay=nullptr;
 static std::atomic<u32> primaryFrame{0};
@@ -258,7 +259,8 @@ static bool worldRay(void *world,const float *from,const float *to,const void *f
 static int hook(u8 *manager,unsigned flags,unsigned count,const float *rays,
                 const void *filter,u8 **heads,unsigned capacity,u8 *storage){
     const auto saved=callerAddress;callerAddress=(uintptr_t)__builtin_return_address(0);
-    const auto next=observer&&!acquiring?observer:original;
+    const Fn observe=observer.load(std::memory_order_acquire);
+    const Fn next=observe&&!acquiring?observe:original;
     const int result=next(manager,flags,count,rays,filter,heads,capacity,storage);
     acquire(manager,flags,count,filter,capacity,result);
     callerAddress=saved;return result;
@@ -340,7 +342,8 @@ static void poll(){ // worker only
              queries,cutRays.load(),cutWorld.load(),cutClassRaw.load(),cutClassSeen.load(),cutDoorHits.load(),cutBlocked.load(),cutQueued.load(),cutErrors.load(),
              deliveries,cutSubmitted.load(),cutAdvanced.load(),cutUnchanged.load());
     }
-    logf("CONTACT/5s: stage %u requests %llu captured %llu failed %llu missing %llu solved %llu moved %llu refused %llu | accepted world blade %llu hand %llu | latest source world %u incl terrain %u (ordinary ray refreshes %llu) | worker prepared %llu published %llu invalid %llu superseded %llu bounded gaps %llu | paths through unresolved bounds %llu missing both hand solutions %llu missing blade solution %llu rejected rig %llu | peak us pose %llu world copy %llu worker %llu",
+    const auto poseCost=contact_control::poseDuration.total.take();
+    logf("CONTACT/5s: stage %u requests %llu captured %llu failed %llu missing %llu solved %llu moved %llu refused %llu | accepted world blade %llu hand %llu | latest source world %u incl terrain %u (ordinary ray refreshes %llu) | worker prepared %llu published %llu invalid %llu superseded %llu bounded gaps %llu | paths through unresolved bounds %llu missing both hand solutions %llu missing blade solution %llu rejected rig %llu | peak us pose %llu world copy %llu worker %llu | pose calls %u mean %.1f us total %.2f ms",
         contact_control::stage.load(),(unsigned long long)contact_control::requests.load(),
         (unsigned long long)captures.load(),(unsigned long long)failed.load(),
         (unsigned long long)contact_control::missing.load(),(unsigned long long)contact_control::solved.load(),
@@ -351,6 +354,7 @@ static void poll(){ // worker only
         (unsigned long long)service.boundedGaps.load(),(unsigned long long)contact_control::partialQueries.load(),
         (unsigned long long)contact_control::invalidHands.load(),(unsigned long long)contact_control::invalidBlade.load(),
         (unsigned long long)contact_control::rejectedRig.load(),contact_control::poseDuration.takeMicroseconds(),
-        contact_control::copyDuration.takeMicroseconds(),contact_control::workerDuration.takeMicroseconds());
+        contact_control::copyDuration.takeMicroseconds(),contact_control::workerDuration.takeMicroseconds(),
+        poseCost.count,poseCost.meanUs(),poseCost.ms());
 }
 }

@@ -8,6 +8,7 @@
 // This records the joints actually moved; it never places/calibrates an item.
 namespace contact_items {
 inline constexpr contact_constraints::V adultSteelGuard{0.f,-.52f,8.54f};
+inline constexpr contact_constraints::V adultGripStart{0.f,-.40f,6.68f},adultGripEnd{0.f,2.80f,-19.38f};
 inline constexpr contact_constraints::V adultSteelTip{0.f,5.30f,84.75f};
 enum Kind : unsigned { Sword=1,TrainingSword=2,Bow=4,Blowgun=8,Arrow=16,Throwable=32 };
 struct SwordDimensions {
@@ -47,7 +48,7 @@ inline bool adultGrip(PointAt point,contact_constraints::V x,contact_constraints
     const float rx=length(x),rz=length(z);
     if(rx<.00001f||rz<.00001f)return false;
     const V guard=point(V{.02f,-.47f,8.08f});
-    const V a=point(V{0,-.40f,6.68f}),b=point(V{0,2.80f,-19.38f});
+    const V a=point(adultGripStart),b=point(adultGripEnd);
     if(!finite(guard)||!finite(a)||!finite(b)||
        !emit(0u,contact_runtime::Capsule{a,b,1.4f*rx,0,true,mul(y,.53f)}))return false;
     return guardStrips(guard,mul(x,1.f/rz),mul(y,1.f/rz),rz,

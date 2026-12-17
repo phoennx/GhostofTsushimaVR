@@ -23,6 +23,7 @@ end=source.index('    for(int e=0;e<2;e++) if(shown[e].valid)',begin)
 discover=source[begin:end]
 begin=source.index('    if (afwWant) {} else if (S->mode == 4) {')
 end=source.index('    // A world0-only',begin) if '    // A world0-only' in source[begin:] else source.index('    for(const auto &p:pick)',begin)
+if '    // AFW -> theatre.' in source[begin:end]:end=source.index('    // AFW -> theatre.',begin)
 select=source[begin:end]
 if '    if(afwWant || S->mode!=4)' in source:
     begin=source.index('    if(afwWant || S->mode!=4)')
@@ -96,6 +97,17 @@ static void independentRoute(int kind,int race){
     seed();if(kind==0)S->afwOn=1;else S->mode=2;
     const bool afwWant=kind==0;const LONG imageEpoch=7;Shown pick[2]{};
     for(int b=0;b<3;++b)S->slot[1][b].frame++; // no simultaneous pair in this mode
+    if(race>=5)for(int e=0;e<2;++e){
+        auto &s=S->slot[e][2];auto &x=S->slotX[e][2];
+        s.flags=GV_SLOT_CUT_VALID;s.ticket=5;s.dFrame=s.frame;s.dW=s.dH=64;s.dNear=.1f;
+        x.ancOk=1;x.rebFrame=s.frame;x.guideCutSerial=1;
+        if(race==20)s.seq=-2;
+        if(race==21)s.flags|=GV_SLOT_NATIVE;
+        if(race==22)s.flags|=GV_SLOT_THEATER;
+        if(race==23)s.flags|=GV_SLOT_FLAT;
+        if(race==24)s.flags=0;
+        if(race==25)x.ancOk=0;
+    }
 ''' + discover + r'''
     int readers=0;for(unsigned i=0;i<6;++i)readers+=borrowed_images::owns(i);
     check(readers==0,"AER/AFW metadata discovery must not monopolize copy destinations");
@@ -106,17 +118,57 @@ static void independentRoute(int kind,int race){
         if(race==2)for(auto &row:S->slot)for(auto &slot:row){gvWriteBegin(&slot.seq);gvWriteEnd(&slot.seq);}
         if(race==3)S->renderEpoch=8;
         if(race==4)for(int e=0;e<2;++e){pick[e].rebFrame=1;cand[e][2].rebFrame=9;}
+        if(race>=5)for(int e=0;e<2;++e){
+            auto &s=S->slot[e][2];auto &x=S->slotX[e][2];
+            gvWriteBegin(&s.seq);
+            ++x.rebFrame;s.pose.p[1]=4;
+            switch(race){
+            case 6: ++x.guideCutSerial;break;
+            case 7: ++s.ticket;break;
+            case 8: ++s.dFrame;break;
+            case 9: ++S->slotLocalOrigin[e][2];break;
+            case 10: s.flags|=GV_SLOT_NATIVE;break;
+            case 11: ++S->slotEpoch[e][2];break;
+            case 12: --s.tex;break;
+            case 13: ++s.gen;break;
+            case 14: ++s.frame;break;
+            case 15: ++s.fence;break;
+            case 16: x.rebFrame+=8;break;
+            case 17: continue; // writer in flight
+            case 18: --x.rebFrame;break;
+            case 19: x.ancOk=0;break;
+            case 26: ++s.dW;break;
+            case 27: ++s.dH;break;
+            case 28: s.dNear=1;break;
+            case 29: --x.rebFrame;--x.rebFrame;break;
+            }
+            gvWriteEnd(&s.seq);
+            if(race==30){gvWriteBegin(&s.seq);gvWriteEnd(&s.seq);}
+        }
     }
 ''' + independent + r'''
     check(pick[0].valid&&pick[1].valid,"independent routes retain a usable image per eye");
     check(pick[0].frame+1==pick[1].frame,"independent eye times are not forced into a fake simultaneous pair");
-    const u32 expected=race==1?102:race==2||race==3?100:104;
+    const bool restored=afwWant && (race==5 || race==20);
+    const u32 expected=race>=5?(restored?104:102):race==1?102:race==2||race==3?100:104;
+    if(restored)for(int e=0;e<2;++e) {
+        const auto &p=pick[e];
+        check(p.rebFrame==p.imgFrame+1 && p.pose.p[1]==4 && p.imgPose.p[1]==4 &&
+              p.source.seq==u32(S->slot[e][2].seq),"AFW rebase admits only the complete revalidated snapshot");
+    }
     check(pick[0].frame==expected,"independent route newest/retry/owned fallback selection");
     check(borrowed_images::owns(pick[0].tex)&&borrowed_images::owns(pick[1].tex),"every selected independent source is owned");
     if(race==4)check(pick[0].rebFrame==(afwWant?9u:1u),"AFW equal-fence anchor refresh and ordinary strict-newer preference retained");
     for(const auto &p:pick)borrowed_images::use(p.tex,true);
     borrowed_images::retire();
     readers=0;for(unsigned i=0;i<6;++i)readers+=borrowed_images::owns(i);
+    if(race>=5) {
+        check(readers==4,"in-flight prior images stay claimed until GPU completion");
+        gpu.completed=1200;borrowed_images::begin();
+        for(const auto &p:pick)borrowed_images::use(p.tex,true);
+        borrowed_images::retire();readers=0;
+        for(unsigned i=0;i<6;++i)readers+=borrowed_images::owns(i);
+    }
     check(readers==2,"unselected independent sources do not retain CPU inspection claims");
     std::printf("%s independent admission case%d checked\n",afwWant?"AFW":"AER",race);
 }
@@ -128,7 +180,7 @@ static bool borrow(const native_candidate::Snapshot (&p)[2]){
 }
 int main(){
     for(int mode:{0,1,2,3}){production(mode);if(@DEFERRED@){production(mode,1);production(mode,2);}}
-    for(int kind=0;kind<2;++kind)for(int race=0;race<5;++race)independentRoute(kind,race);
+    for(int kind=0;kind<2;++kind)for(int race=0;race<31;++race)independentRoute(kind,race);
     for(int field=0;field<6;++field){seed();native_candidate::Snapshot p[2];snapshots(p);auto &slot=S->slot[1][0];
         switch(field){case 0:slot.seq+=2;break;case 1:slot.gen++;break;case 2:S->slotEpoch[1][0]++;break;
         case 3:slot.frame+=2;break;case 4:slot.fence++;break;case 5:slot.tex=4;break;}

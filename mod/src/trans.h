@@ -18,13 +18,57 @@
 // Fail closed: nothing is copied or folded until the target, its record, the pipeline and the two images are all there and the sizes match; a missing
 // piece leaves the depth as it was (cover 0 = the host's warp as before). afw_trans_cover (gotvr.ini, 1) - the host's switch is the same key.
 namespace trans {
+// Only a measured pair can label a slot as having coverage. All 32-bit
+// depth sequence numbers are usable, including zero after wrap.
+static std::atomic<u64> coverSeq{UINT64_MAX};
+static void invalidateCover() {coverSeq.store(UINT64_MAX,std::memory_order_relaxed);}
+static u32 preFrame=0,preEpoch=0;
+static u64 preCut=0;
+static int preEye=-1;
+static bool thisPair() {
+    return preFrame==frameCtr() && preEpoch==g_renderEpoch.load() &&
+           preCut==c_engineCuts.load() && preEye==g_camEye.load();
+}
+static constexpr u32 tableCount=16;
+static u32 nextTable=0;
 static u8 *aaSeen = nullptr; static std::atomic<int> scanLeft{0}; static std::atomic<ID3D12Resource *> colour{nullptr}; static std::atomic<u64> colourAt{0}, nColourStale{0};
 // 0.22.116 (owner: "switching DLSS off mid game crashed it"; his log: c0000005 executing 0x64b in hRT -> trans::onBind - GetDesc on the DLSS colour
 // remembered from DLSS's last evaluate, released with DLSS): the colour counts only while DLSS keeps evaluating (the last one within 1 s) and only while
 // it is still a resource of the same kind as the one it is compared with (its vtable)
 static inline bool colourFresh(u64 now, u64 at) { return at && now >= at && now - at <= 1000; }
-static ID3D12Resource *liveColour(const void *likeVt = nullptr) { ID3D12Resource *c = colour.load(); if (!c) return nullptr;
-    if (!colourFresh(GetTickCount64(), colourAt.load()) || ((u64)c & 7) || !readable(c, 8) || !readable(*(void **)c, 0x60) || (likeVt && *(void **)c != likeVt)) { nColourStale++; return nullptr; } return c; } static u8 *colourRT = nullptr; static ID3D12Resource *colourRTNat = nullptr; static u8 *hdrRT = nullptr; static ID3D12Resource *hdr = nullptr;   /* 0.22.72b pass 56's HDR target (the DLSS colour is 8-bit, after the tone map) */ static std::atomic<u64> nScan{0};
+// A matching vtable can outlive the COM object. The DLSS colour from
+// the preceding evaluation is an identity only. Read dimensions and type
+// while the evaluation owns the resource, never by calling the saved pointer.
+struct SceneColour {
+    ID3D12Resource *id;
+    const void *vt;
+    u64 width;
+    u32 height;
+};
+static SceneColour scene{};
+static SRWLOCK sceneLock=SRWLOCK_INIT;
+static ID3D12Resource *liveColour(const void *likeVt=nullptr, SceneColour *info=nullptr) {
+    auto *c=colour.load();
+    if(!c)return nullptr;
+    if(!colourFresh(GetTickCount64(),colourAt.load())) {nColourStale++;return nullptr;}
+    AcquireSRWLockShared(&sceneLock);
+    const SceneColour current=scene;
+    ReleaseSRWLockShared(&sceneLock);
+    if(info) {
+        // Rendering needs a complete snapshot. Never mix a new resource
+        // with the dimensions of the one it replaced.
+        if(current.id!=c || !current.vt || (likeVt && current.vt!=likeVt)) {
+            nColourStale++;return nullptr;
+        }
+        *info=current;
+    } else {
+        // Pointer-only diagnostics do not require a texture descriptor.
+        if(((u64)c&7) || !readable(c,8) || !readable(*(void**)c,0x60) ||
+           (likeVt && *(void**)c!=likeVt)) {nColourStale++;return nullptr;}
+    }
+    return c;
+}
+static u8 *colourRT = nullptr; static ID3D12Resource *colourRTNat = nullptr; static u8 *hdrRT = nullptr; static ID3D12Resource *hdr = nullptr;   /* 0.22.72b pass 56's HDR target (the DLSS colour is 8-bit, after the tone map) */ static std::atomic<u64> nScan{0};
 // Cached native pointers do not own an engine render target. A loading/DLSS
 // transition can replace HDR independently of the DLSS colour texture. Resolve
 // the engine record FIRST; never call GetDesc through the remembered pointer.
@@ -33,8 +77,8 @@ static bool currentResource(u8 *rec, ID3D12Resource *expected, const void *vt) {
     return !((u64)expected&7) && readable(expected,8) && *(void**)expected==vt;
 }
 static bool currentHdr() {
-    ID3D12Resource *c=liveColour();
-    return c && currentResource(taa::resOf(hdrRT),hdr,*(void**)c);
+    SceneColour info{};
+    return liveColour(nullptr,&info) && currentResource(taa::resOf(hdrRT),hdr,info.vt);
 }
 static ID3D12Device *dev = nullptr; static ID3D12RootSignature *rs = nullptr; static ID3D12PipelineState *pso = nullptr; static ID3D12DescriptorHeap *heap = nullptr; static u32 step = 0;
 static ID3D12Resource *pre = nullptr, *post = nullptr, *stB = nullptr, *rbB = nullptr; static u32 *rbP = nullptr; static u32 cw = 0, ch = 0; static DXGI_FORMAT cf = DXGI_FORMAT_UNKNOWN;
@@ -100,7 +144,7 @@ static bool init(ID3D12Device *d) {
     sig->Release();
     D3D12_COMPUTE_PIPELINE_STATE_DESC cd{}; cd.pRootSignature = rs; cd.CS = {bl->GetBufferPointer(), bl->GetBufferSize()}; const HRESULT hr = dev->CreateComputePipelineState(&cd, IID_PPV_ARGS(&pso)); bl->Release();
     if (FAILED(hr)) { logf("TRANS: pipeline failed 0x%08lx -> off", (unsigned long)hr); pso = nullptr; return false; }
-    D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = 4; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = 4*tableCount; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&heap)))) { logf("TRANS: descriptor heap failed -> off"); heap = nullptr; return false; }
     step = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     auto buf = [&](D3D12_HEAP_TYPE ht, UINT64 n, D3D12_RESOURCE_STATES st, D3D12_RESOURCE_FLAGS fl) { D3D12_HEAP_PROPERTIES hp{}; hp.Type = ht; D3D12_RESOURCE_DESC dd{}; dd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; dd.Width = n; dd.Height = 1; dd.DepthOrArraySize = 1; dd.MipLevels = 1; dd.SampleDesc.Count = 1; dd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR; dd.Flags = fl;
@@ -111,18 +155,38 @@ static bool init(ID3D12Device *d) {
     ready = true; logf("TRANS: ready - pass 56's cover goes into the depth's low bits for the host (afw_trans_cover %d)", enabled.load()); return true; }
 // the evaluate's parameters: the colour DLSS is given (the scene colour the transparents are drawn into). NVSDK_NGX_Parameter: Get(void **) is vtable slot 8
 static void onEvalParams(void *params) {
-    if (!params || !readable(params, 8)) return; void **vt = *(void ***)params; if (!vt || !readable(vt, 16 * 8)) return;
+    if (!params || !readable(params, 8)) return; void **vt = *(void ***)params; if (!vt || !readable(vt, 16 * 8) || !vt[8]) return;
     typedef int (*FnGetP)(void *, const char *, void **); void *r = nullptr; const int g = ((FnGetP)vt[8])(params, "Color", &r);
-    if (g == 1 && r && !((u64)r & 7) && readable(r, 8)) { colourAt = GetTickCount64(); ID3D12Resource *was = colour.exchange((ID3D12Resource *)r); if (was != r) { static int told = 0; if (told++ < 6) { const D3D12_RESOURCE_DESC dd = ((ID3D12Resource *)r)->GetDesc(); logf("TRANS: the scene colour DLSS is given: %p %llux%u format %d", r, (unsigned long long)dd.Width, dd.Height, (int)dd.Format); } } } }
+    if(g!=1 || !r || ((u64)r&7) || !readable(r,8))return;
+    const u64 now=GetTickCount64(),last=colourAt.load();
+    auto *c=(ID3D12Resource*)r;
+    if(colour.load()!=c || (last && !colourFresh(now,last))) {
+        const auto dd=c->GetDesc();
+        AcquireSRWLockExclusive(&sceneLock);
+        scene={c,*(void**)c,dd.Width,dd.Height};
+        colour=c;
+        ReleaseSRWLockExclusive(&sceneLock);
+        static int told=0;
+        if(told++<6)logf("TRANS: the scene colour DLSS is given: %p %llux%u format %d",
+                         r,(unsigned long long)dd.Width,dd.Height,(int)dd.Format);
+    }
+    colourAt=now;
+}
 // the colour's engine record on the AA object (as aa + 0xEA90 is the velocity's): scanned once per colour resource
+static bool compatibleTarget(const D3D12_RESOURCE_DESC& d) {
+    // CopyResource requires identical subresource layouts. Our pair
+    // consists of single-sample, single-mip 2D textures.
+    return d.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.DepthOrArraySize==1 &&
+           d.SampleDesc.Count==1 && d.MipLevels==1;
+}
 static void findRT(u8 *aa) {
     // Flat loading/menu frames publish no AFW depth. Avoid target scans and
     // discard incomplete coverage before entering another rendering context.
     if(g_flatRender.load()) {havePre=havePost=0;pairFrame=0xFFFFFFFFu;return;}
     static u64 scanAt=0;
     const bool sameAA=aaSeen==aa;aaSeen = aa;
-    ID3D12Resource *c = liveColour(); if (!c || !aa) {hdr=nullptr;hdrRT=nullptr;havePre=havePost=0;pairFrame=0xFFFFFFFFu;return;}
-    const void *currentVt=*(void**)c;
+    SceneColour cd{}; ID3D12Resource *c = liveColour(nullptr,&cd); if (!c || !aa) {hdr=nullptr;hdrRT=nullptr;havePre=havePost=0;pairFrame=0xFFFFFFFFu;return;}
+    const void *currentVt=cd.vt;
     if(sameAA && colourRTNat==c && currentResource(taa::resOf(colourRT),c,currentVt)
        && currentResource(taa::resOf(hdrRT),hdr,currentVt)) return;
     // A failed lookup during loading must not scan 128 KiB every game frame.
@@ -139,14 +203,15 @@ static void findRT(u8 *aa) {
     if (!colourRT) { nNoRT++; logf("TRANS: the scene colour %p is not on the AA object - no cover (the depth as before)", (void *)c); return; }
     // 0.22.72b (simulator scan: the DLSS colour is R8G8B8A8 - after the tone map; the AA object's only render-size float colour is R16G16B16A16_FLOAT at
     // + 0x680): pass 56's HDR target - a record pointer on the AA object (its rt = that slot - 0x10), the DLSS colour's size, a float RGB(A) format
-    hdrRT = nullptr; hdr = nullptr; const void *vt = *(void **)c; const D3D12_RESOURCE_DESC cd = c->GetDesc();
+    hdrRT = nullptr; hdr = nullptr; const void *vt = cd.vt;
     for (u32 off = 0x10; off + 8 <= 0x20000; off += 8) { u8 *rec = *(u8 **)(aa + off); if (!rec || ((u64)rec & 7) || (u64)rec < 0x10000 || !readable(rec, 0x80)) continue;
         ID3D12Resource *r = taa::nativeRec(rec); if (!r || ((u64)r & 7) || !readable(r, 8) || *(void **)r != vt) continue; const D3D12_RESOURCE_DESC d = r->GetDesc();
-        if (d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.Width == cd.Width && d.Height == cd.Height && (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || d.Format == DXGI_FORMAT_R11G11B10_FLOAT || d.Format == DXGI_FORMAT_R32G32B32A32_FLOAT)) {
+        if (compatibleTarget(d) && d.Width == cd.width && d.Height == cd.height && (d.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || d.Format == DXGI_FORMAT_R11G11B10_FLOAT || d.Format == DXGI_FORMAT_R32G32B32A32_FLOAT)) {
             hdrRT = aa + off - 0x10; hdr = r; logf("TRANS: pass 56's HDR target taken: AA + 0x%X, %p format %d", off, (void *)r, (int)d.Format); return; } }
     logf("TRANS: no render-size float colour on the AA object - no cover"); }
-static bool images(ID3D12Resource *c) {
-    const D3D12_RESOURCE_DESC dd = c->GetDesc(); const DXGI_FORMAT sf = srvOf(dd.Format); if (sf == DXGI_FORMAT_UNKNOWN || dd.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) { static int t = 0; if (!t++) logf("TRANS: the scene colour's format %d is not handled -> no cover", (int)dd.Format); return false; }
+static bool images(const D3D12_RESOURCE_DESC& dd) {
+    if(!compatibleTarget(dd))return false;
+    const DXGI_FORMAT sf = srvOf(dd.Format); if (sf == DXGI_FORMAT_UNKNOWN) { static int t = 0; if (!t++) logf("TRANS: the scene colour's format %d is not handled -> no cover", (int)dd.Format); return false; }
     if (pre && post && cw == dd.Width && ch == dd.Height && cf == dd.Format) return true;
     if (pre) { taa::bury(pre); pre = nullptr; } if (post) { taa::bury(post); post = nullptr; }
     D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT; D3D12_RESOURCE_DESC d{}; d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = dd.Width; d.Height = dd.Height; d.DepthOrArraySize = 1; d.MipLevels = 1; d.Format = dd.Format; d.SampleDesc.Count = 1;
@@ -157,11 +222,11 @@ static bool images(ID3D12Resource *c) {
 // pass context and the AA object point to (as an rt: +0x10 -> record, or as a record) that is a render-size 2D texture, logged with its format - pass 56's
 // HDR target is among them. A resource is trusted only when its vtable is the scene colour's (an ID3D12Resource), as dep::onVel checks the depth
 static void candidates(u8 *base, u32 len, const char *nm) {
-    ID3D12Resource *c = liveColour(); if (!base || !c || !readable(base, len)) return; const void *vt = *(void **)c; const D3D12_RESOURCE_DESC cd = c->GetDesc(); int n = 0;
+    SceneColour cd{}; ID3D12Resource *c = liveColour(nullptr,&cd); if (!base || !c || !readable(base, len)) return; const void *vt = cd.vt; int n = 0;
     for (u32 off = 0; off + 8 <= len && n < 24; off += 8) { u8 *p = *(u8 **)(base + off); if (!p || ((u64)p & 7) || (u64)p < 0x10000 || !readable(p, 0x48)) continue;
         for (int kind = 0; kind < 2; kind++) { u8 *rec = kind == 0 ? (readable(p + 0x10, 8) ? *(u8 **)(p + 0x10) : nullptr) : p; if (!rec || ((u64)rec & 7) || !readable(rec, 0x80)) continue;
             ID3D12Resource *r = taa::nativeRec(rec); if (!r || ((u64)r & 7) || !readable(r, 8) || *(void **)r != vt) continue; const D3D12_RESOURCE_DESC d = r->GetDesc();
-            if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.Width != cd.Width || d.Height != cd.Height) continue;
+            if (d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || d.Width != cd.width || d.Height != cd.height) continue;
             logf("TRANS SCAN %s + 0x%X (%s): %p format %d flags 0x%x%s", nm, off, kind == 0 ? "rt" : "record", (void *)r, (int)d.Format, (unsigned)d.Flags, r == c ? " = the DLSS colour" : ""); n++; break; } } }
 // pass 56's body on the main view: the colour copied before (`before` true) and after it - on the pass's own command list, through the engine's transitions
 // 0.22.72d (simulator: the before / after copies around pass 56's BODY were identical - the before image lit, not one pixel changed): the body
@@ -182,16 +247,18 @@ static u8 *lRec[NL]; static ID3D12Resource *lNat[NL]; static ID3D12Resource *lFo
 static u8 *mainV() { return g_base + GV_RVA(0x1EBD2C0) + 0x1ED70; }   // r1::mainView()
 static bool mainCtx(u8 *ctx) { u8 *v = *(u8 **)(ctx + 0x2A60); if (v == mainV()) return true; return v && !((u64)v & 7) && readable(v + 0x10, 8) && *(u8 **)(v + 0x10) == mainV(); }
 static void onBind(u8 *ctx) {   // after RT_Bind, any context
-    if(g_flatRender.load()) return;
+    // The production HDR target and the DLSS color use engine records
+    // directly. Only the alternate diagnostic targets need bind tracking.
+    if(g_flatRender.load() || (g_afw.load() && tgtMode.load()>=100))return;
     if (!ctx || *(int *)(ctx + 0x2A50) != 56 || !mainCtx(ctx)) return; nBind56++;   /* hRT reads the pass there itself */
     if (!colour.load()) return;
     u8 *att = readable(ctx + 0x2C8, 8) ? *(u8 **)(ctx + 0x2C8) : nullptr; u8 *rr = (att && readable(att + 0x18, 8)) ? *(u8 **)(att + 0x18) : nullptr; ID3D12Resource *n = rr ? taa::nativeRec(rr) : nullptr; if (!n || ((u64)n & 7) || !readable(n, 8)) return;
-    ID3D12Resource *col = liveColour(*(void **)n); if (!col) return;
+    SceneColour cd{}; ID3D12Resource *col = liveColour(*(void **)n,&cd); if (!col) return;
     AcquireSRWLockExclusive(&lLock);
     if (lFor != col) { lFor = col; nL = 0; curIdx = -1; }   // the render targets were recreated (a new DLSS colour): learn again
     int k = nL.load(); bool known = false; for (int i = 0; i < k; i++) if (lNat[i] == n) { known = true; break; }
-    if (!known && k < NL) { const D3D12_RESOURCE_DESC d = n->GetDesc(), cd = col->GetDesc();
-        if (d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.Width == cd.Width && d.Height == cd.Height && d.SampleDesc.Count == 1 && d.DepthOrArraySize == 1 && srvOf(d.Format) != DXGI_FORMAT_UNKNOWN) {
+    if (!known && k < NL) { const D3D12_RESOURCE_DESC d = n->GetDesc();
+        if (compatibleTarget(d) && d.Width == cd.width && d.Height == cd.height && srvOf(d.Format) != DXGI_FORMAT_UNKNOWN) {
             lRec[k] = rr; lNat[k] = n; nL = k + 1;
             if (bindLog.load() > 0) { bindLog--; logf("TRANS BIND: pass 56 (main view) target #%d = %p %llux%u format %d mips %u (ctx %p thread %lu)%s%s", k, (void *)n, (unsigned long long)d.Width, d.Height, (int)d.Format, d.MipLevels, (void *)ctx, (unsigned long)GetCurrentThreadId(), n == hdr ? " = AA + 0x680" : "", n == col ? " = the DLSS colour" : ""); } } }
     ReleaseSRWLockExclusive(&lLock); }
@@ -199,7 +266,7 @@ static void recTrans(u8 *ctx, u8 *rec, int st) { ((void (*)(u8 *, u8 *, int))(g_
 static void copyAt(u8 *ctx, bool before) {
     if(g_flatRender.load()) {havePre=havePost=0;pairFrame=0xFFFFFFFFu;return;}
     if (!enabled.load() || !g_afw.load() || g_zPhase.load() >= 0) return;
-    ID3D12Resource *col = liveColour(); if (!col) return; u8 *rec = nullptr; ID3D12Resource *c = nullptr;
+    SceneColour cd{}; ID3D12Resource *col = liveColour(nullptr,&cd); if (!col) return; u8 *rec = nullptr; ID3D12Resource *c = nullptr;
     if (before) {   // the target is chosen at the before copy and kept for its after copy
         const int tm = tgtMode.load(); int idx = -1;
         AcquireSRWLockShared(&lLock); const int k = lFor == col ? nL.load() : 0;
@@ -207,18 +274,24 @@ static void copyAt(u8 *ctx, bool before) {
         else if (k > 0) { idx = tm >= 0 ? (tm < k ? tm : -1) : (int)((GetTickCount64() / 10000) % (u64)k); if (idx >= 0) { c = lNat[idx]; rec = lRec[idx]; } }
         ReleaseSRWLockShared(&lLock);
         curNat = c; curRec = rec; curIdx = tm >= 100 ? tm : idx; havePre = havePost = 0;
-    } else { if (!havePre.load()) return; c = curNat; rec = curRec; }
-    if (!currentResource(rec,c,*(void**)col)) {
+    } else {
+        if(!havePre.load() || !thisPair()) {havePre=havePost=0;return;}
+        c=curNat; rec=curRec;
+    }
+    if (!currentResource(rec,c,cd.vt)) {
         havePre=havePost=0;pairFrame=0xFFFFFFFFu;nColourStale++;return;
     }
-    const D3D12_RESOURCE_DESC d = c->GetDesc(), cd = col->GetDesc(); if (d.Width != cd.Width || d.Height != cd.Height) return;   // never a different size
+    const D3D12_RESOURCE_DESC d = c->GetDesc(); if (d.Width != cd.width || d.Height != cd.height) return;   // never a different size
     ID3D12GraphicsCommandList *gl = taa::listOf(ctx); if (!gl || ((u64)gl & 7) || !readable(gl, 8)) { nSkipList++; return; }
-    if (!dev) { ID3D12Device *dv = nullptr; if (FAILED(c->GetDevice(IID_PPV_ARGS(&dv))) || !dv) return; init(dv); dv->Release(); } if (!ready || !images(c)) return;
+    if (!dev) { ID3D12Device *dv = nullptr; if (FAILED(c->GetDevice(IID_PPV_ARGS(&dv))) || !dv) return; init(dv); dv->Release(); } if (!ready || !images(d)) return;
     ID3D12Resource *dst = before ? pre : post; D3D12_RESOURCE_STATES &st = before ? preSt : postSt;
     recTrans(ctx, rec, D3D12_RESOURCE_STATE_COPY_SOURCE); barrier(gl, dst, st, D3D12_RESOURCE_STATE_COPY_DEST); st = D3D12_RESOURCE_STATE_COPY_DEST;
     gl->CopyResource(dst, c); recTrans(ctx, rec, D3D12_RESOURCE_STATE_RENDER_TARGET);
     barrier(gl, dst, st, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); st = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    if (before) { havePre = 1; nPre++; pairFrame = 0xFFFFFFFFu; } else { havePost = 1; nPost++; if (curNat == hdr) pairFrame = frameCtr(); } }   // 0.22.108 the pair of this tick (Plan B: only for the HDR target, ttgt 100)
+    if (before) {
+        preFrame=frameCtr();preEpoch=g_renderEpoch.load();
+        preCut=c_engineCuts.load();preEye=g_camEye.load();
+        havePre = 1; nPre++; pairFrame = 0xFFFFFFFFu; } else { havePost = 1; nPost++; if (curNat == hdr) pairFrame = frameCtr(); } }   // 0.22.108 the pair of this tick (Plan B: only for the HDR target, ttgt 100)
 // 0.22.72g (simulator dumps of AA + 0x680 - the HDR scene the DLSS input is made from - between the start of pass A and pass 57, A swept 30 .. 56):
 // pass 56 adds only a sky glow; the smoke plume and the ground mist are drawn in pass 52, embers and sparks in 50 .. 52, lantern glows in
 // 47 .. 49; from pass 45 on nothing opaque changes (the image is black but for those). So the transparency layer is everything passes 45 .. 56 add:
@@ -282,9 +355,15 @@ static void fold(ID3D12GraphicsCommandList *gl, ID3D12Resource *z, u32 zw, u32 z
     if (!enabled.load() || !gl || !z || !zw || !zh) return;
     if (!dev) { ID3D12Device *dv = nullptr; if (FAILED(gl->GetDevice(IID_PPV_ARGS(&dv))) || !dv) return; init(dv); dv->Release(); }
     if (!ready) return;
-    bool pair = havePre.load() && havePost.load() && pre && post; havePre = havePost = 0;
+    const u32 seq=dep::seq.load();
+    const bool afw=g_afw.load() && g_zPhase.load()<0;
+    if(afw && (dep::captureRenderFrame.load(std::memory_order_relaxed)!=frameCtr() || coverSeq.load()==seq))return;
+    bool pair = havePre.load() && havePost.load() && pre && post && (!afw || thisPair()); havePre = havePost = 0;
     if (pair && (zw != cw || zh != ch)) { pair = false; nSkipSize++; static int t = 0; if (t++ < 3) logf("TRANS: the colour %ux%u and the depth %ux%u differ - no cover", cw, ch, zw, zh); }
-    const D3D12_CPU_DESCRIPTOR_HANDLE base = heap->GetCPUDescriptorHandleForHeapStart(); auto at = [&](u32 i) { D3D12_CPU_DESCRIPTOR_HANDLE h = base; h.ptr += (SIZE_T)i * step; return h; };
+    // A clear, a measured pair and a resize can all be in flight. Do
+    // not rewrite a descriptor table just recorded on the preceding list.
+    const u32 table=4*(nextTable++%tableCount);
+    auto base=heap->GetCPUDescriptorHandleForHeapStart();base.ptr+=(SIZE_T)table*step; auto at = [&](u32 i) { D3D12_CPU_DESCRIPTOR_HANDLE h = base; h.ptr += (SIZE_T)i * step; return h; };
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.Format = pair ? srvOf(cf) : DXGI_FORMAT_R16G16B16A16_FLOAT; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
     dev->CreateShaderResourceView(pair ? pre : nullptr, &sv, at(0)); dev->CreateShaderResourceView(pair ? post : nullptr, &sv, at(1));   // null views when clearing
     D3D12_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.Format = DXGI_FORMAT_R32_UINT; uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D; dev->CreateUnorderedAccessView(z, nullptr, &uv, at(2));
@@ -295,11 +374,17 @@ static void fold(ID3D12GraphicsCommandList *gl, ID3D12Resource *z, u32 zw, u32 z
     const float kf[4] = {0.05f, pair ? 1.0f : 0.0f, pair ? 0.0f : 1.0f, g_transAbs.load()};
     gl->SetComputeRoot32BitConstants(0, 4, k, 0);
     gl->SetComputeRoot32BitConstants(0, 4, kf, 4);
-    gl->SetComputeRootDescriptorTable(1, heap->GetGPUDescriptorHandleForHeapStart());
+    auto gpu=heap->GetGPUDescriptorHandleForHeapStart();gpu.ptr+=(UINT64)table*step;
+    gl->SetComputeRootDescriptorTable(1,gpu);
     gl->Dispatch((zw + 7) / 8, (zh + 7) / 8, 1);
     D3D12_RESOURCE_BARRIER u{}; u.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; u.UAV.pResource = nullptr; gl->ResourceBarrier(1, &u);
     barrier(gl, z, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     if (!pair) { nClear++; return; }
+    if(afw) {
+        coverSeq=seq;
+        static bool noted=false;
+        if(!noted){noted=true;logf("AFW guides: measured transparency at %ux%u",zw,zh);}
+    }
     barrier(gl, stB, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE); gl->CopyBufferRegion(rbB, 0, stB, 0, kStatsCount * sizeof(u32)); barrier(gl, stB, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);   // cumulative counts (1 pixel in 16 x 16), the TRANS/10s line
     if (dumpWait > 0 && --dumpWait == 0) { dumpWrite(); dumpWait = -1; }
     if (dumpReq.exchange(0) && dumpWait < 0) dumpRecord(gl);

@@ -3,6 +3,24 @@
 #include <cstring>
 namespace grip_relative {
 struct Trim { float pitch=0,yaw=0,roll=0,back=0,up=0,side=0; };
+// The reference is the rig used to calibrate the shipped item poses. Never
+// derive a missing reference from the player's current wrist. That cancels
+// the player's entire correction whenever a partial profile is reloaded.
+inline constexpr Trim reference{20,10,-10,6,5,-1};
+struct Calibration { Trim current,base; bool relative; };
+template<class Reader> inline Calibration readCalibration(const Reader &read) {
+    auto trim=[&](bool base) {
+        return Trim{
+            read(base?L"grip_base_pitch_deg":L"fp_hand_pitch_deg",reference.pitch,-180,180),
+            read(base?L"grip_base_yaw_deg":L"fp_hand_yaw_deg",reference.yaw,-180,180),
+            read(base?L"grip_base_roll_deg":L"fp_hand_roll_deg",reference.roll,-180,180),
+            read(base?L"grip_base_back_cm":L"fp_hand_back_cm",reference.back,-15,20),
+            read(base?L"grip_base_up_cm":L"fp_hand_up_cm",reference.up,-15,15),
+            read(base?L"grip_base_side_cm":L"fp_hand_side_cm",reference.side,-15,15)};
+    };
+    return {trim(false),trim(true),read(L"grip_relative",1,0,1)!=0};
+}
+
 struct Q { float x=0,y=0,z=0,w=1; };
 inline Q mul(Q a,Q b) { return {a.w*b.x+a.x*b.w+a.y*b.z-a.z*b.y,a.w*b.y-a.x*b.z+a.y*b.w+a.z*b.x,a.w*b.z+a.x*b.y-a.y*b.x+a.z*b.w,a.w*b.w-a.x*b.x-a.y*b.y-a.z*b.z}; }
 inline Q inv(Q a) { return {-a.x,-a.y,-a.z,a.w}; }

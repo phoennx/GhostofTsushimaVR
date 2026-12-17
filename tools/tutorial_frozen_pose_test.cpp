@@ -80,7 +80,7 @@ static bool hideValid=true;
 static bool hideSnapshot(HidePub&o){o={actor,0,1};return hideValid;}
 struct ArmPub{struct{int ok=1;}ref;int64_t sourceTime=100;unsigned sourceGripMask=3;int ok[2]{1,1};};
 static ArmPub apub[2];static SRWLOCK apubLock;static std::atomic<int>apubIdx{0};
-struct SwordPub{avatar_rig::Owner owner;int state=sword::S_DRAWN;int gameBlade=637;bool carrySheath=false,onHilt=false,looseBlade=false;u64 floorReturn=0;};
+struct SwordPub{avatar_rig::Owner owner;int state=sword::S_DRAWN;int gameBlade=637,joint=591,blade=592;float holdW[2]{};bool carrySheath=false,onHilt=false,looseBlade=false;u64 floorReturn=0;};
 static std::atomic<int>homeOk{1},parState{1},hideGameBlade{0},gameDrawn{0};
 static katana_gadget::Shared katanaShared;
 static int swordState=sword::S_DRAWN;

@@ -22,9 +22,11 @@
 //    best one is accepted only inside BOTH cones, and the throw is turned toward it by at most maxAssistDeg (the game's homing does the
 //    rest) - outside them it flies where you threw it, an honest miss (Budget Cuts)
 #pragma once
+#include "grab_zone.h"
 #include <cstring>
 #include <cmath>
 #include <cstdint>
+#include <initializer_list>
 namespace thr {
 enum Hand { LEFT = 0, RIGHT = 1 };
 enum Kind { NONE = 0, KUNAI = 1, GADGET = 2 };
@@ -71,6 +73,7 @@ struct Cfg {
     // Now: above the shoulder (30 cm under the eyes), within 60 deg, slower than 1 m/s (not a swing), kept 0.25 s after it ends
     float arcTiltDeg = 35.0f, arcRaiseM = 0.30f, arcConeDeg = 60.0f, arcStillMps = 1.0f, arcOnS = 0.120f, arcOffS = 0.250f;
     float arcGateDeg = 60.0f, snapM = 1.5f, arcSmoothHz = 10.0f, arcStepS = 0.025f, arcMaxS = 3.0f; int arcSnap = 1;
+    grab_zone::Zone hipZone{},pouchZone{};
     int cycleMode = 1;                           // X / Y cycle the ghost weapons while one is held (throw_cycle_buttons: 1 xy, 0 off)
 };
 struct Enemy { float p[3]; bool attacking; int id; };   // p: where to aim (room), e.g. the chest
@@ -93,6 +96,7 @@ struct In {
     // gives the quick selection - QK_KUNAI or a quick gadget's kind - cycled with X / Y while one from the hip is held. quickN 0 = off (the hip: the kunai only)
     int quickKind, quickCount;                   // the hip's selection (QK_KUNAI, a gadget kind, 0 none) and a gadget's stock (the kunai's is in.kunai)
     int quickList[4], quickN;                    // the quick throwables you can take now, in cycling order
+    bool permitPress[2]={true,true};
     float quickSpeed;                            // a quick gadget's launch speed for the arc (0 = no arc)
 };
 struct Out {
@@ -121,14 +125,25 @@ static inline void bodyBasis(const In &in, float right[3], float fwd[3]) {
     float f[3] = {in.bodyFwd[0], 0.0f, in.bodyFwd[2]}; float l = sqrtf(f[0] * f[0] + f[2] * f[2]);
     if (l < 1e-3f) { headFwd(in.headQ, f); f[1] = 0; l = sqrtf(f[0] * f[0] + f[2] * f[2]); if (l < 1e-4f) { f[0] = 0; f[2] = -1; l = 1; } }
     fwd[0] = f[0] / l; fwd[1] = 0; fwd[2] = f[2] / l; right[0] = -fwd[2]; right[1] = 0; right[2] = fwd[0]; }
-static inline void hipPoint(const In &in, const Cfg &c, float o[3]) { float r[3], f[3]; bodyBasis(in, r, f); for (int k = 0; k < 3; k++) o[k] = in.head[k] + r[k] * c.hipSideM - f[k] * c.hipBackM; o[1] -= c.hipDownM; }
+static inline void hipPoint(const In &in, const Cfg &c, float o[3]) {
+    float r[3], f[3]; bodyBasis(in,r,f);
+    if (c.hipZone.enabled()) { c.hipZone.centerM(in.head,f,o); return; }
+    for (int k = 0; k < 3; k++) o[k] = in.head[k] + r[k] * c.hipSideM - f[k] * c.hipBackM;
+    o[1] -= c.hipDownM;
+}
 // 0.22.60 how far p is from the hip zone: from the upright segment hipDownM +- hipSpanM under the headset through the hip point (0 = on it)
 static inline float hipDist(const In &in, const Cfg &c, const float *p, const float hip[3]) {
+    if(c.hipZone.enabled())return dist3(p,hip);
     const float top = hip[1] + c.hipSpanM, bot = hip[1] - c.hipSpanM; const float y = p[1] > top ? top : p[1] < bot ? bot : p[1];
     { float r[3], f[3]; bodyBasis(in, r, f); const float q[3] = {p[0] - in.head[0], 0.0f, p[2] - in.head[2]};
       if (q[0] * f[0] + q[2] * f[2] > c.hipFwdMaxM || q[0] * r[0] + q[2] * r[2] < c.hipInMinM) return 1.0f; }   // 0.22.139 in front of the body / toward the middle: never the hip (1 m = out of the zone)
     const float d[3] = {p[0] - hip[0], p[1] - y, p[2] - hip[2]}; return len3(d); }
-static inline void pouchPoint(const In &in, const Cfg &c, float o[3]) { float r[3], f[3]; bodyBasis(in, r, f); for (int k = 0; k < 3; k++) o[k] = in.head[k] - f[k] * c.pouchBackM; o[1] -= c.pouchDownM; }
+static inline void pouchPoint(const In &in, const Cfg &c, float o[3]) {
+    float r[3], f[3]; bodyBasis(in,r,f);
+    if (c.pouchZone.enabled()) { c.pouchZone.centerM(in.head,f,o); return; }
+    for (int k = 0; k < 3; k++) o[k] = in.head[k] - f[k] * c.pouchBackM;
+    o[1] -= c.pouchDownM;
+}
 // 0.22.97 how far p is from the pouch box (0 = inside): behind the headset at least pouchBackMinM (up to 0.6 m), pouchDownM +- pouchHalfHM under it,
 // within pouchHalfWM to either side, in the body frame
 static inline float pouchBoxDist(const In &in, const Cfg &c, const float *p) {
@@ -166,12 +181,70 @@ static inline void turnToward(const float *v, const float *t, float maxDeg, floa
     const float f = maxDeg / a, th = a * 0.01745329f, s = sinf(th);   // slerp by f
     const float wa = sinf((1 - f) * th) / s, wb = sinf(f * th) / s; const float lv = len3(v), lt = len3(t);
     for (int k = 0; k < 3; k++) o[k] = wa * v[k] / lv + wb * t[k] / lt; const float l = len3(o); for (int k = 0; k < 3; k++) o[k] /= l; }
+// The host uses LOCAL space. Its origin can be at the eyes, at the floor,
+// or elsewhere after a recenter. Use the mapped actor root in *that* space.
+// Until the first held-item tick, use a head-relative estimate rather than
+// treating y=0 as ground. Reject a previous room's sample and stale poses.
+struct RoomFloor {
+    float y{};
+    uint32_t origin{};
+    uint64_t at{};
+    bool usable(float headY, uint32_t room, uint64_t now) const {
+        const float height=headY-y;
+        return at && now>=at && now-at<500 && origin==room &&
+               height>.15f && height<4.5f;
+    }
+    float resolve(float headY, uint32_t room, uint64_t now) const {
+        return usable(headY,room,now) ? y : headY-1.69f;
+    }
+};
 // where a lob from p at velocity v (m/s) meets the floor (room y = floorY); a drop (v ~ 0) lands below the hand
 static inline void landingG(const Cfg &c, float gIn, const float *p, const float *v, float *o) {
     const float h = p[1] - c.floorY; const float g = gIn > 0.1f ? gIn : c.gravity > 0.1f ? c.gravity : 9.81f; const float vy = v[1];
     float tt = (vy + sqrtf(vy * vy + 2 * g * (h > 0 ? h : 0))) / g; if (!(tt >= 0)) tt = 0;
     o[0] = p[0] + v[0] * tt; o[1] = c.floorY; o[2] = p[2] + v[2] * tt; }
 static inline void landing(const Cfg &c, const float *p, const float *v, float *o) { landingG(c, 0.0f, p, v, o); }
+// Manual pouch releases only. The last part of a forward toss often dips
+// a few degrees as the fingers open. Give a near-level release a small
+// lift, tapering it away for an intentional downward drop or a high lob.
+// Keep speed and horizontal bearing, including vertical/short tosses.
+static inline void pouchLift(float *dir) {
+    const float up=dir[1];
+    if (!(up>-.42f && up<.60f)) return;
+    float w=up<-.10f ? (up+.42f)/.32f : up>0.f ? 1.f-up/.60f : 1.f;
+    w=w*w*(3.f-2.f*w);
+    const float a=.255f*w; // at most 14.6 degrees
+    const float side=hypotf(dir[0],dir[2]);
+    if (!(side>1e-5f)) return;
+    const float cs=cosf(a),sn=sinf(a);
+    const float ratio=cs-sn*up/side;
+    dir[0]*=ratio; dir[1]=up*cs+side*sn; dir[2]*=ratio;
+}
+
+// Solve in world coordinates at the verified hand (Z up). The game's
+// point solver uses straight-line distance / speed as flight time unless
+// given an explicit time. Recovering that time from the landing alone
+// loses the high arc, and the template speed makes short throws dive.
+struct PouchFlight {
+    float point[3]{}, seconds{};
+};
+static inline bool pouchFlight(const float *hand,float groundZ,const float *dir,
+                               float speed,float gravityZ,PouchFlight &flight) {
+    const float h=hand[2]-groundZ,g=-gravityZ;
+    if (!(h>0 && speed>0 && g>0) || !std::isfinite(h+speed+g)) return false;
+    const float n=len3(dir);
+    if (!(n>.99f && n<1.01f)) return false;
+    const float along=speed/n,up=dir[2]*along;
+    const float root=sqrtf(up*up+2.f*g*h);
+    // Conjugate form avoids cancellation for a low downward release.
+    const float t=up>=0.f ? (up+root)/g : 2.f*h/(root-up);
+    if (!(t>.001f && t<30.f)) return false;
+    PouchFlight next{{hand[0]+dir[0]*along*t,hand[1]+dir[1]*along*t,groundZ},t};
+    if (!std::isfinite(next.point[0]+next.point[1]+next.point[2])) return false;
+    flight=next;
+    return true;
+}
+
 // ---- 0.22.80 the estimator's parts, the arc, cycling (pure)
 static inline bool qOk(const float *q) { const float l = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]; return l > 0.5f && l < 1.5f; }
 static inline void qRotV(const float *q, const float *v, float *o) { const float x = q[0], y = q[1], z = q[2], w = q[3]; const float t[3] = {2 * (y * v[2] - z * v[1]), 2 * (z * v[0] - x * v[2]), 2 * (x * v[1] - y * v[0])};
@@ -245,12 +318,17 @@ struct Sys {
         auto pulse = [&](int hd, float a, int ms) { o.pulse[hd] = true; if (a > o.pulseAmp[hd]) { o.pulseAmp[hd] = a; o.pulseMs[hd] = ms; } };
         float hip[3], pouch[3]; hipPoint(in, c, hip); pouchPoint(in, c, pouch);
         for (int hd = 0; hd < 2; hd++) {
-            HandSt &x = h[hd]; const bool g = in.valid[hd] && (x.gripWas ? in.grip[hd] > c.gripOff : in.grip[hd] > c.gripOn); const bool press = g && !x.gripWas;
+            HandSt &x = h[hd];
+            const auto grip=grab_zone::sample(x.gripWas,in.valid[hd],in.grip[hd],c.gripOn,c.gripOff);
+            const bool g=grip.down,press=grip.pressed && in.permitPress[hd];
             if (in.valid[hd]) push(x, in.t, in.hand[hd], in.grip[hd], in.handQ[hd]);
             if (!in.allowed && x.held != NONE) { x.held = NONE; o.cancelled = true; o.hand = hd; o.ev = "throwable put away (not allowed now)"; }
             if (!in.valid[hd] && x.held != NONE) { x.held = NONE; o.cancelled = true; o.hand = hd; o.ev = "throwable put away (the controller lost tracking)"; }
             // 0.22.58 either hand, either place: z = 0 the right hip (kunai), 1 the pouch behind your back (gadget)
-            const float *zp[2] = {hip, pouch}; const float zr[2] = {c.grabM, c.pouchGrabM};
+            const float *zp[2] = {hip, pouch}; const float zr[2] = {
+                c.hipZone.enabled()?c.hipZone.radiusM():c.grabM,
+                c.pouchZone.enabled()?c.pouchZone.radiusM():c.pouchGrabM
+            };
             const bool qOn = in.quickN > 0; const Kind hipK = !qOn || in.quickKind == QK_KUNAI ? KUNAI : in.quickKind > 0 ? GADGET : NONE;   // 0.22.92 the hip gives the quick selection
             const Kind zk[2] = {hipK, GADGET};
             const int stock[2] = {hipK == KUNAI ? in.kunai : hipK == GADGET ? in.quickCount : 0, in.gadgetKind > 0 ? in.gadgetCount : 0};
@@ -259,9 +337,16 @@ struct Sys {
             if (x.held == NONE) {
                 int zt = -1; float best = 1e9f;
                 for (int z = 0; z < 2; z++) {
-                    const bool box = z == 1 && c.pouchBox;   // 0.22.97 the pouch: its box (d is how far outside it), the nearer of two by the distance to its centre
+                    const bool box = z == 1 && c.pouchBox && !c.pouchZone.enabled();   // 0.22.97 the pouch: its box (d is how far outside it), the nearer of two by the distance to its centre
                     const float d = !in.valid[hd] ? 1e9f : z == 0 ? hipDist(in, c, in.hand[hd], hip) : box ? pouchBoxDist(in, c, in.hand[hd]) : dist3(in.hand[hd], zp[z]);
-                    const float zrz = box ? c.pouchEdgeM : zr[z], rank = box ? (d < zrz ? (pouchYieldsToHip(in, c, in.hand[hd]) ? 1e8f : -1.0f) : d) : d;   // in the box: the pouch first (0.22.99: but the hip on its side, not deep behind)
+                    const float zrz = box ? c.pouchEdgeM : zr[z];
+                    // Preserve the old box/capsule priority unless a target was explicitly moved.
+                    // A custom sphere wins over the default shape. For two spheres, use the nearer.
+                    float rank = d;
+                    if (z == 1 && d < zrz) {
+                        if (c.pouchZone.enabled() != c.hipZone.enabled()) rank = c.pouchZone.enabled() ? -1.f : 1e8f;
+                        else if (box) rank = pouchYieldsToHip(in,c,in.hand[hd]) ? 1e8f : -1.f;
+                    }
                     const bool usable = handOk && stock[z] != 0 && !(zk[z] == GADGET && otherG), inz = d < zrz;   // 0.22.60 the hip: its upright capsule
                     if (d > zrz * c.leaveMul + (box ? 0.06f : 0.0f)) x.armed[z] = true;
                     if (inz && usable && stock[z] > 0 && x.armed[z] && !g) { if (z == 1) { pulse(hd, c.pouchEnterAmp, c.pouchEnterMs); x.hoverAt = in.t; } else pulse(hd, 0.3f, 20); x.armed[z] = false; }   // Unknown stock may permit a grab attempt, but never advertises an available item.
@@ -275,7 +360,6 @@ struct Sys {
                 const bool eased = in.valid[hd] && in.grip[hd] < x.peak * (1.0f - c.releaseDrop);
                 if ((eased || !g) && !(o.threw || o.dropped)) release(in, c, en, nEn, hd, o, pulse);   // 0.22.58 one release per step (Out holds one): the other hand's waits a step
             }
-            x.gripWas = g;
         }
         arcStep(in, c, en, nEn, o, pulse);
     }
@@ -783,7 +867,41 @@ static inline bool selfTestGripNudge() {
     g = gripNudge(g, GK_RESET, d); ok &= g.fwdCm == 5.0f && g.leftCm == 0.0f && g.upCm == 0.0f && g.pitchDeg == 0.0f && g.yawDeg == 0.0f && g.rollDeg == 0.0f;
     Grip u = gripNudge(d, GK_N, d); ok &= u.fwdCm == 5.0f;                                                   // no key: unchanged
     return ok; }
-static inline bool selfTest() { return selfTestFlick() && selfTestCarryDrop() && selfTestJiggle() && selfTestAssist() && selfTestBusyHand() && selfTestStock() && selfTestZones() && selfTestHover() && selfTestPouchHover() && selfTestTracking() && selfTestGadget() && selfTestDirect()
+// A forward toss below LOCAL zero must be the same throw after an
+// arbitrary shift of the tracking origin, also with the other hand busy.
+static inline bool selfTestRoomThrow() {
+    for (float hz : {60.f,72.f,80.f,90.f,120.f,144.f}) for (int hd=0;hd<2;++hd)
+    for (bool busy : {false,true}) for (float vy : {-2.3f,0.f,2.f}) {
+        float reference=0;
+        for (float floorY : {0.f,-1.682f,-2.42f,.75f}) {
+            Rig r; r.in.head[1]=floorY+1.69f;
+            RoomFloor ground{floorY,7,100};
+            r.c.floorY=ground.resolve(r.in.head[1],7,120);
+            r.in.gadgetGravity=12.6f;
+            r.in.handFree[1-hd]=!busy;
+            r.in.hand[1-hd][1]=floorY+.9f;
+            pouchPoint(r.in,r.c,r.pouch);
+            if (!takeGadget(r,hd)) return false;
+            const float dt=1.f/hz;
+            for(int i=0;i<24;++i) {
+                const float t=float(i-23)*dt;
+                float p[3]={hd?.2f:-.2f,floorY+1.5f+vy*t,-.6f-7.f*t};
+                r.at(hd,p);r.tick(dt);
+            }
+            r.in.grip[hd]=.1f;r.tick(dt);
+            const auto &o=r.o;
+            const float travel=o.from[2]-o.landing[2];
+            if(!o.threw || o.kind!=GADGET || o.hand!=hd || o.usedArc ||
+               !(travel>2.f) || fabsf(o.landing[1]-floorY)>.001f) return false;
+            if (floorY==0.f) reference=travel;
+            else if (!(fabsf(reference-travel)<.002f)) return false;
+        }
+    }
+    const RoomFloor stale{.5f,3,100};
+    return !stale.usable(1.6f,3,600) && !stale.usable(1.6f,4,101)
+        && !stale.usable(0,3,101) && fabsf(stale.resolve(.008f,4,101)+1.682f)<.001f;
+}
+static inline bool selfTest() { return selfTestRoomThrow() && selfTestFlick() && selfTestCarryDrop() && selfTestJiggle() && selfTestAssist() && selfTestBusyHand() && selfTestStock() && selfTestZones() && selfTestHover() && selfTestPouchHover() && selfTestTracking() && selfTestGadget() && selfTestDirect()
     && selfTestPeakWindow() && selfTestDeadZone() && selfTestScale() && selfTestArcGesture() && selfTestArcEnd() && selfTestArcSnap() && selfTestArcRelease() && selfTestCycle() && selfTestSpeedAssist() && selfTestLeverAll() && selfTestGripPlace(); }
 } // namespace thr
 

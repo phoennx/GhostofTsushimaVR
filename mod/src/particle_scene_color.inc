@@ -76,8 +76,10 @@ using DescriptorIndex=u32 (*)(u8 *);
 static DescriptorIndex original=nullptr;
 __attribute__((noinline)) static u32 descriptor(u8 *rt) {
     const void *caller=__builtin_return_address(0);
+    // The history patch belongs to this scene-colour call site alone.
+    if (caller!=g_base+GV_RVA(0x74a497)) return original(rt);
     const u32 index=original(rt);
-    if(caller!=g_base+GV_RVA(0x74a497) || !enabled || !mode() || !rt ||
+    if(!enabled || !mode() || !rt ||
        !index || index>=1000000u || !readable(rt+0x1c,4)) return index;
     u8 *source=g_base+RVA_AA_OBJ+0x193a8;
     u8 *record=resOf(rt);

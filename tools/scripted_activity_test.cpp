@@ -1,6 +1,7 @@
 #include "../mod/src/scripted_activity.h"
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 using namespace scripted_activity;
 int main(){State s;Observation o;o.valid=o.alive=true;o.hero=1;o.count=1;o.members[0]={131,2};
  assert(s.observe(o)==None);s.launch(1,10,haikuStart);assert(s.observe(o)==Haiku);
@@ -41,6 +42,35 @@ int main(){State s;Observation o;o.valid=o.alive=true;o.hero=1;o.count=1;o.membe
  btn=3;t=g=1;gate.filter(0,false,btn,t,g);assert(btn==3&&t==1&&g==1);
  changed=gate.transition(false);gate.filter(0,changed,btn,t,g);assert(!btn&&!t&&!g);
  assert(gazeAxis(0)==0&&gazeAxis(20)>0&&gazeAxis(-20)<0&&gazeAxis(90)==.65f);
+ // An ordinary "use" shares the activity id. Only the stand has this
+ // additional live owner, even while waiting on the very first prompt.
+ State native{};
+ Observation obs{};obs.hero=1;obs.valid=obs.alive=true;obs.count=1;obs.members[0]={138,2};
+ native.launch(1,20,bambooStart);assert(native.observe(obs)==Bamboo&&!native.standActive());
+ native.launch(2,21,bambooStand);assert(!native.standActive());
+ native.launch(1,22,bambooStand);assert(native.standActive());
+ native.stop(20);assert(native.observe(obs)==Bamboo&&native.standActive());
+ native.stop(22);assert(!native.standActive());
+ native.launch(1,23,bambooRound);assert(native.standActive());
+ native.launch(1,23,haikuStart);assert(!native.standActive());
+ obs.alive=false;assert(native.observe(obs)==None&&!native.standActive());
+ assert(!rightToLeft(None)&&!rightToLeft(Bamboo)&&!rightToLeft(Clash|readFromRight));
+ assert(rightToLeft(Bamboo|readFromRight));
+ for(int hz:{20,30,45,60,72,80,90,100,120,144}){
+    StandView v;
+    for(int i=0;i<=hz;++i){
+        const auto ms=1000+i*1000/hz;
+        // Native flat camera vs Jin's unmodified root +X in the stand capture.
+        assert(v.update(1,2,138,ms,.183386f,.945083f,-58.338f)==(ms>=1120));
+    }
+    assert(!v.update(1,2,138,2010,.183386f,.945083f,80));
+    assert(!v.update(1,2,138,2300,1,0,90));
+    assert(!v.update(1,2,138,2500,1,0,180));
+    assert(!v.update(1,3,138,2800,1,0,180)); // new stand
+    assert(v.update(1,3,138,3000,1,0,180));
+    assert(!v.update(1,3,138,3100,1,0,NAN));
+    assert(!v.update(1,3,138,3300,0,0,45));
+ }
  assert(profile("/interaction_profiles/valve/frame_controller_valve")==FramePad);
  assert(strstr(prompt(FramePad,2),"D-pad down")&&strstr(prompt(IndexAB,2),"left A")&&strstr(prompt(VivePad,0),"right pad"));
  Facing f;f.begin(350);float sum=0;for(int i=0;i<120;i++)sum+=f.step(1.f/90);assert(fabsf(sum+10)<.001f&&!f.active);

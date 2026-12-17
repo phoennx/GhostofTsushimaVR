@@ -30,8 +30,8 @@ uiWrite=next(x for x in game.splitlines() if 'S->wuiLocalOrigin[k]=origin;' in x
 uiRead=next(x for x in host.splitlines() if 'wuiOrigin=S->wuiLocalOrigin[uiPick.tex];' in x).removesuffix(' }')
 boundary=between(host,'    static u32 presentedOrigin=0;static bool originWasValid=true;','\n    openShared(); openUi();')
 screen=between(host,'static void screenPose(','\n// v7 UI layer placement:')
-follow=between(game,'static void follow(bool entered) {','\nstatic void placeWorld(')
-panelWrite=between(game,'            gvWriteBegin(&S->uiPoseSeq);S->uiPanelLocalOrigin=','\n        }\n        ui::mode =')
+follow=between(game,'static u32 wOrigin=0;','\nstatic void placeWorld(')
+panelWrite=between(game,'            const bool afwFollow=S->afwOn','\n        }\n        ui::mode =')
 panelRead=next(x for x in host.splitlines() if 'pOrigin=S->uiPanelLocalOrigin;' in x)
 panelGate=next(x for x in host.splitlines() if 'if (panelRead && pok && pw > 0.05f && originTimeValid' in x).split(' {')[0].strip().removeprefix('if (').removesuffix(')')
 cpp=r'''
@@ -114,7 +114,6 @@ struct{float followDeg=30,followSpeed=45,hudDist=1.6f,hudDown=0;}g_ui;
 static float yawOf(const float*q){return std::atan2(2*(q[3]*q[1]+q[0]*q[2]),1-2*(q[1]*q[1]+q[0]*q[0]));}
 namespace ui{
 struct{bool on=false;float P[3]{};float w=1;}wp;
-static u32 wOrigin=0;static float wYaw=0;static u64 wLastMs=0,wAwaySince=0;static bool wEasing=false;
 static std::atomic<int> placeReq{0};static std::atomic<float> hudDeg{55};
 ''' + follow + r'''
 }
@@ -122,6 +121,7 @@ static void publishPanel(){
 ''' + panelWrite + r'''
 }
 static bool panelAllowed(u32 displayOrigin,bool originTimeValid=true){float pp[3]{},yaw=0,pw=0;u32 pok=0,pOrigin=UINT32_MAX;
+    uint8_t serial=0,reach=0;int16_t rate=0;
 ''' + panelRead + '\nreturn '+panelGate+r''';}
 static void publishRight(Packet pk,u32 frame=100){u32 b=0,ti=3;u64 v=10;
 ''' + right + r'''

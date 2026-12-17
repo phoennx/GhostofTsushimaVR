@@ -25,13 +25,22 @@ static std::atomic<uint64_t> c_present{12};
 static std::atomic<int> g_jinMode{16};
 #include <cassert>
 #include <cstdio>
+#include <initializer_list>
 using u64=unsigned long long;using u32=unsigned;
 static u64 clockNow=1;
 #define GetTickCount64() clockNow
 static void logf(const char*,...){}
+static bool inThird=false;
+static bool manualThird(){return inThird;}
+static std::atomic<int> bowHeld{};
+static std::atomic<u64> animUntil{},raisedUntil{},travUntil{};
+static int animations=0;static void animHold(int){++animations;animUntil=clockNow+2500;}
 '''
 cpp += section("static std::atomic<u64> forceFrom", "// 0.18.63 (review)")
 cpp += section("static std::atomic<u64> lSecAt", "// 0.22.120 an input")
+impl=(root/"mod/src/gotvr.cpp").read_text(encoding="utf-8")
+pose=impl.index("static bool animationOwnsPose(u64 now) {")
+cpp+="\nnamespace vrin { using ::chainOwnsPose; }\n"+impl[pose:impl.index("\n}",pose)+2]+"\n"
 cpp += r'''
 enum {GV_BTN_PRIMARY=1,GV_BTN_SECONDARY=2,XB_X=0x4000,XB_Y=0x8000,C_LPRIMARY=0,C_LSECONDARY=1,
       OX_WHEEL=1,OX_HUD=2,OX_RECENTER=4,OX_ANIM=8,OX_ANIMS=16};
@@ -39,10 +48,9 @@ struct Pad{unsigned wButtons=0;};struct Map{unsigned m;};
 static struct{Map out[2]{{0},{XB_X}},menuLSecondary{XB_Y};}cfg;
 static void apply(unsigned mask,Pad&g){g.wButtons|=mask;}
 static bool stanceY(){return false;} static bool stSwHeld=false,promptXHeld=false,promptYHeld=false,mode7=false;
-static std::atomic<int> bowHeld{};static std::atomic<u64> nPromptXY{},nYQuiet{};
+static std::atomic<u64> nPromptXY{},nYQuiet{};
 static unsigned buttons=0;static bool btn(int,unsigned bit){return (buttons&bit)!=0;}
 static bool useAnimNow(bool flat){return mode7 && !flat;}
-static int animations=0;static void animHold(int){++animations;}
 static unsigned build(bool ctxFlat=false,bool quietLeftSecondary=true) {
     bool lsecAssn=false,consumedAssnY=false,selectionY=false;Pad g;
     {
@@ -69,7 +77,9 @@ int main(){
     assert(!armGuardButton(clockNow,clockNow+61) && !guardButtonUntil.load());
     assert(!guardInputReserved(clockNow+300));
     // Explicit X must still reach the game even when a helper was cancelled.
-    buttons=GV_BTN_PRIMARY;assert(build()==XB_X && assnPressTarget==victim && animations==1);
+    buttons=GV_BTN_PRIMARY;assert(build()==XB_X && assnPressTarget==victim && animations==0);
+    assassinationLaunch(kAssassinationAction,clockNow);
+    assert(animations==1);
     buttons=0;++clockNow;assert(build()==0);
     clockNow=80963578;chainUntil=chainAfterKill(clockNow,lSecAt,3500);assert(chainUntil>clockNow);
     clockNow=80966343;publishAssnOffers(0,0,0,0,0);buttons=GV_BTN_SECONDARY;
@@ -89,7 +99,9 @@ int main(){
     assert(!draw(u"Unlock Chain Assassinate now"));
     buttons=GV_BTN_SECONDARY;assert(build(false,false)==0);buttons=0;build();
     assert(draw(u"\uf30b CHAIN ASSASSINATE"));
-    buttons=GV_BTN_SECONDARY;assert(build()==XB_Y && assnChosenTarget==second && animations==2);
+    buttons=GV_BTN_SECONDARY;assert(build()==XB_Y && assnChosenTarget==second && animations==1);
+    assassinationLaunch(0x9d4803325e4956beULL,clockNow);
+    assert(animations==1 && chainOwnsPose(clockNow));
     ++clockNow;assert(build()==XB_Y);publishAssnOffers(0,0,0,0,0);assert(build(false,false)==0);
     buttons=0;build();++clockNow;buttons=GV_BTN_SECONDARY;assert(build()==0);
     buttons=0;build();publishAssnOffers(third,third,assnPressAt,clockNow,clockNow);
@@ -221,6 +233,162 @@ int main(){
         tickChainSelection(clockNow,t+1,.1f,false,false);
         assert(!readAssnOffers(clockNow).selecting); // re-entry into the same numbered mode
     }
+    // Dec 15. A real hostile marker, 11.3 m away and 6 m below,
+    // may provide an owner even while the ordinary two-marker scan is empty.
+    assert(chain_prompt::belowPlayer(-600,1130,2));
+    assert(!chain_prompt::belowPlayer(-600,1130,1));
+    assert(!chain_prompt::belowPlayer(-600,1130,-1));
+    assert(!chain_prompt::belowPlayer(-3,1130,2));
+    assert(!chain_prompt::belowPlayer(300,1130,2));
+    assert(!chain_prompt::belowPlayer(-600,2501,2));
+    for(int hz:rates){
+        const u64 dt=(1000+hz/2)/hz;
+        clockNow+=6000;buttons=0;build();g_jinMode=1;
+        clearChainPrompt();beginAssn(0,0,false);chainUntil=0;
+        publishAssnOffers(0,0,0,0,0,victim,clockNow+300);
+        assert(!readAssnOffers(clockNow).first);
+        assert(armGuardButton(clockNow,clockNow+60));
+        observeActions(clockNow,c_present,g_jinMode,true,false);
+        assert(!guardButtonUntil.load() && guardInputReserved(clockNow));
+        ++c_present;clockNow+=dt;
+        assert(readAssnOffers(clockNow).first==victim && !readAssnOffers(clockNow).chain);
+        buttons=GV_BTN_SECONDARY;assert(build(false,false)==0);
+        buttons=0;build();
+        buttons=GV_BTN_PRIMARY;assert(build()==XB_X);
+        buttons=0;build();
+        clockNow+=6000;clearChainPrompt();beginAssn(0,0,false);
+        assert(draw(u"\uf30b CHAIN ASSASSINATE"));
+        assert(!readAssnOffers(clockNow).first && !readAssnOffers(clockNow).chain);
+        publishAssnOffers(0,0,0,0,0,second,clockNow+300);
+        ++c_present;clockNow+=dt;
+        assert(readAssnOffers(clockNow).chain==second);
+        buttons=GV_BTN_SECONDARY;assert(build()==XB_Y);
+        ++c_present;clockNow+=dt;
+        assert(build()==(dt>=50?0:XB_Y));
+        c_present+=3;assert(build(false,false)==0);
+        buttons=0;build();
+        beginAssn(0,0,false);assert(draw(u"Chain Assassinate"));
+        g_jinMode=7;assert(!readAssnOffers(clockNow).first);
+        clearChainPrompt();g_jinMode=1;assert(!readAssnOffers(clockNow).first);
+        publishAssnOffers(0,0,0,0,0,second,clockNow);
+        observeActions(clockNow,c_present,1,true,true);
+        assert(!readAssnOffers(clockNow).first && !readAssnOffers(clockNow).chain);
+        clearChainPrompt();
+    }
+    // Dec 15. During a combat dodge an interaction anchor happened to be
+    // nearest a hostile. An unlabelled guess must not own the X or the arms.
+    clockNow=371482437;g_jinMode=16;buttons=0;build();beginAssn(0,0,false);clearChainPrompt();
+    const int holds=animations;
+    publishAssnOffers(victim,0,0,clockNow+300,0,0,0,true);
+    assert(!readAssnOffers(clockNow).first && guardInputReserved(clockNow));
+    buttons=GV_BTN_PRIMARY;assert(build()==0 && !assnXHeld && !assnPressAt.load());
+    buttons=0;build();observeActions(clockNow,c_present,16,true,false);
+    buttons=GV_BTN_PRIMARY;assert(build()==XB_X && assnXHeld && animations==holds);
+    buttons=0;build();
+    assassinationLaunch(0xa1d1449af2a95cf1ULL,clockNow);
+    assassinationLaunch(0x82c9ecb17be316f9ULL,clockNow+94);
+    assassinationLaunch(0x096c2dfb4a13f724ULL,clockNow+200);
+    assassinationLaunch(kAssassinationAction,clockNow+501);
+    assert(animations==holds && !assnArmsRequested.load());
+    // Prompt loss at the next tick does not invalidate an accepted button.
+    for(int delta:{0,16,109}) {
+        clockNow+=1000;g_jinMode=1;clearChainPrompt();beginAssn(0,0,false);
+        publishAssnOffers(victim,0,0,clockNow+300,0);
+        buttons=GV_BTN_PRIMARY;assert(build()==XB_X);
+        buttons=0;build();publishAssnOffers(0,0,0,0,0);
+        const int beforeLaunch=animations;
+        assassinationLaunch(kAssassinationAction,clockNow-1);
+        assert(animations==beforeLaunch);
+        assassinationLaunch(delta==109?0x08d8c77cee5bda6fULL:kAssassinationAction,clockNow+delta);
+        assassinationLaunch(kAssassinationAction,clockNow+delta);
+        assert(animations==beforeLaunch+1);
+    }
+    const int confirmed=animations;
+    beginAssn(victim,clockNow,false,true);beginAssn(0,0,false);
+    assassinationLaunch(kAssassinationAction,clockNow);
+    beginAssn(victim,clockNow,false,true);build(true);assassinationLaunch(kAssassinationAction,clockNow);
+    beginAssn(victim,clockNow,false,true);bowHeld=1;assassinationLaunch(kAssassinationAction,clockNow);
+    bowHeld=0;inThird=true;beginAssn(victim,clockNow,false,true);assassinationLaunch(kAssassinationAction,clockNow);
+    inThird=false;assert(animations==confirmed && !assnArmsRequested.load());
+    puts("PASS inferred prompt, rejected X, native launches, stale presses and ownership resets");
+
+    // Dec 15. A different opener landed a native kill 1453 ms after Y,
+    // yet the arms stayed in VR. Two full sequences, no generic mode-16
+    // fallback and no fresh short hold for every tick in the selector.
+    for(u64 opener:{0xe13223d55f00779aULL,0x9d4803325e4956beULL}) for(int hz:rates){
+        const int base=animations;
+        clockNow=373613718;g_jinMode=1;buttons=0;build();
+        clearChainPrompt();beginAssn(0,0,false);chainUntil=0;
+        const u64 pressed=clockNow,dt=(1000+hz-1)/hz;
+        publishAssnOffers(victim,0,0,clockNow+300,0);
+        assert(draw(u"Chain Assassinate"));
+        buttons=GV_BTN_SECONDARY;assert(build()==XB_Y && assnPressTarget==victim);
+        g_jinMode=16;
+        assassinationLaunch(0xa1d13458236f7621ULL,pressed);
+        assassinationLaunch(opener,pressed-1);
+        assert(animations==base && !chainOwnsPose(pressed));
+        assassinationLaunch(opener,pressed);
+        assassinationLaunch(opener,pressed+1);
+        assert(animations==base && !assnArmsRequested.load() && animationOwnsPose(pressed));
+        buttons=0;build();publishAssnOffers(0,0,0,0,0);clearChainPrompt();
+        auto sample=[&](u64 offset,float scale,bool hidden=false) {
+            clockNow=pressed+offset;
+            ++c_present;tickChainSelection(clockNow,pressed,scale,hidden,false);
+        };
+        sample(100,1.f);
+        chainKilled(second,pressed+120,opener,pressed-1);
+        sample(150,.1f);assert(animationOwnsPose(clockNow) && !readAssnOffers(clockNow).selecting);
+        sample(1453,1.f);chainKilled(opener==0xe13223d55f00779aULL?victim:second,clockNow,opener,pressed);
+        sample(2110,.892f);assert(chainOwnsPose(clockNow));
+        for(u64 i=2110+dt;i<3672;i+=dt){
+            sample(i,.1f);assert(chainOwnsPose(clockNow));
+        }
+        assert(!chainOwnsPose(clockNow+151));
+        sample(3672,.1f);buttons=GV_BTN_SECONDARY;assert(build()==XB_Y && animations==base && animationOwnsPose(clockNow));
+        sample(3703,.275f);buttons=0;build();assert(!readAssnOffers(clockNow).selecting && chainOwnsPose(clockNow));
+        sample(4344,1.f);chainKilled(third,clockNow,0x1801e8b0af73727cULL,pressed+3688);
+        sample(5094,.892f);sample(6266,.1f);
+        buttons=GV_BTN_SECONDARY;assert(build()==XB_Y && animations==base && animationOwnsPose(clockNow));
+        sample(6485,.269f);buttons=0;build();
+        sample(6985,1.f);chainKilled(0x4455,clockNow,0xa1d13458236f7621ULL,pressed+6453);
+        sample(9000,1.f,true);assert(!chainOwnsPose(clockNow));
+        sample(9100,1.f);assert(chainOwnsPose(clockNow));
+        bowHeld=1;assert(!chainOwnsPose(clockNow));bowHeld=0;
+        inThird=true;assert(!chainOwnsPose(clockNow));inThird=false;
+        g_jinMode=1;assert(!chainOwnsPose(clockNow));
+        sample(9235,1.f);g_jinMode=16;assert(!chainOwnsPose(clockNow));
+        assert(animations==base && !animationOwnsPose(clockNow));
+        // A cancelled chain cannot leave a generic 2.5 s hold. Other owners
+        // of the body (traversal, flute, stance) must still get their turns.
+        clockNow+=500;
+        beginAssn(victim,clockNow,true,true);
+        assassinationLaunch(opener,clockNow);
+        tickChainSelection(clockNow,clockNow,1.f,false,false);
+        assert(animationOwnsPose(clockNow));
+        g_jinMode=1; clockNow+=50;
+        tickChainSelection(clockNow,clockNow,1.f,false,false);
+        assert(!animationOwnsPose(clockNow));
+        g_jinMode=16;assert(!animationOwnsPose(clockNow));
+        beginAssn(victim,clockNow,true,true);
+        assassinationLaunch(opener,clockNow);
+        animUntil=clockNow+300;
+        tickChainSelection(clockNow,clockNow,1.f,false,true);
+        assert(!chainOwnsPose(clockNow) && animationOwnsPose(clockNow));
+        assert(!animationOwnsPose(clockNow+300) && animations==base);
+        animUntil=0;
+    }
+    // The chain-only variant must not take VR ownership on plain X,
+    // on an expired press or after flat/menu takeover.
+    const int beforeChainReject=animations;
+    beginAssn(victim,clockNow+10,false,true);
+    assassinationLaunch(0xe13223d55f00779aULL,clockNow+10);
+    beginAssn(victim,clockNow+20,true,true);
+    assassinationLaunch(0xe13223d55f00779aULL,clockNow+521);
+    beginAssn(victim,clockNow+600,true,true);build(true);
+    assassinationLaunch(0xe13223d55f00779aULL,clockNow+600);
+    assert(animations==beforeChainReject && !assnArmsRequested.load());
+    puts("PASS both chain openers, selector gaps, final recovery and VR ownership resets at 20-144 Hz");
+    puts("PASS prompted air X/Y, lower enemy, false offers, expiry, mode and guard cancellation");
     puts("PASS 20-144 Hz selection, third target, no repeats on hold, pause, stale/changed action, unrelated slow motion, scene reset");
     puts("PASS actual X/Y output incl. Dec 13 marker-only replay, explicit chain, menu, world use, mode, scene, time, frame and held-release checks");
 }

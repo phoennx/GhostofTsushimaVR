@@ -54,7 +54,7 @@ int main(int argc,char **argv){
     const int channel=eye?2:0;(eye?heldRgb:rgb)[3*i+channel]=(eye?heldRgba:rgba)[4*i+channel]=hit?.9f:0.f;
   }
   Src src{},held{};src.d={W,H,depth.data()};src.c={W,H,rgb.data()};held.d={W,H,heldDepth.data()};held.c={W,H,heldRgb.data()};
-  afwseed::SCfg cfg;cfg.disabled=getenv("AFW_DISABLED")?(uint32_t)strtoul(getenv("AFW_DISABLED"),nullptr,0):0;cfg.grid=3;cfg.early=.5f;constants[99]=.5f;cfg.movingHandsOwn=mode!=7&&!getenv("AFW_LIGHT_OFF");cfg.handsStill=mode==6;std::vector<float> packed[2];
+  afwseed::SCfg cfg;cfg.disabled=getenv("AFW_DISABLED")?(uint32_t)strtoul(getenv("AFW_DISABLED"),nullptr,0):0;cfg.grid=3;cfg.worldColorFootprint=cfg.enabled(afw_live::WorldColorFootprint);cfg.early=.5f;constants[99]=.5f;cfg.movingHandsOwn=mode!=7&&!getenv("AFW_LIGHT_OFF");cfg.handsStill=mode==6;std::vector<float> packed[2];
   for(int eye=0;eye<2;eye++){afwseed::SrcCam cam{eye?&held:&src,eye?CB_:CA_,W,H,.1f,hero,.6f};cam.g=eye?&g:nullptr;afwseed::SStats stats;std::vector<afwseed::Seed> seeds;
     afwseed::seedMap(K{constants},cam,W/2,H/2,cfg,seeds,stats,eye);
     packed[eye].resize(seeds.size()*4);for(size_t i=0;i<seeds.size();i++){auto &s=seeds[i];auto&p=packed[eye];p[4*i]=s.u;p[4*i+1]=s.v;p[4*i+2]=std::isfinite(s.z)?s.z:1e30f;p[4*i+3]=s.ok?float(1|(s.sheet?2:0)|(s.fg?4:0))+s.key*.999f:0;}

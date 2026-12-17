@@ -57,6 +57,7 @@ static std::atomic<u64>guardButtonUntil{0},guardButtonReadUntil{0};
 ACTUAL_FORCED
 static bool trainingCinematic(){return cinematic;}
 static bool manualThird(){return false;}
+static void filterChoiceSticks(XINPUT_GAMEPAD&,const XINPUT_GAMEPAD&){}
 static bool cinematicInput(){return cinematic;}
 static bool build(XINPUT_GAMEPAD &v,bool){v={};return true;}
 static XINPUT_GAMEPAD last{};static DWORD packet=0;

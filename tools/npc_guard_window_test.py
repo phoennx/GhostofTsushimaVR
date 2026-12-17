@@ -73,6 +73,7 @@ enum{HIT,BLOCK,EVADE,PROTECTED};
 static unsigned gRun[NR]{},cnt[NR]{},nGameBroken=0;static u64 last[NR]{};static int windowMs=2000;
 static int contact(int i,float decrease=22.5f){
   if(invulnerable)return PROTECTED;
+    const bool dodgeCounter=false;
   u8 *en=reg[i];const char*src="katana";const auto broken=[](const char*){return HIT;};
   DECL
   PLAN {if(plan){block(i,decrease);return BLOCK;}}

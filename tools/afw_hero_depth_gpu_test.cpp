@@ -40,8 +40,14 @@ int main() {
    check(dev->CreateShaderResourceView(t,nullptr,&srv[i]));t->Release();}
  ctx->CSSetShaderResources(0,2,srv);
  int bad=0;
- for(UINT native=0;native<2;native++) {
-   struct K {UINT w,h,write,pad; float tol,rest[3];} k{W,H,native,0,.02f};
+ // Stage 1 may use bit 5 for slow motion, but bit 5 must always
+ // identify the real hero after the final mask pass. Preserve bit 6
+ // except on clear, non-hero world geometry inside the allowed range.
+ for(UINT native=0;native<2;native++)for(UINT slow=0;slow<2;slow++)
+ for(UINT temporary=0;temporary<2;temporary++)for(UINT low=0;low<2;low++) {
+   for(UINT y=0;y<H;y++)for(UINT x=0;x<W;x++)
+      sceneZ[y][x]=(bits(scene[x])&~64u)|y|(temporary*32u)|(low*64u);
+   struct K {UINT w,h,write,pad; float tol,rest[3];} k{W,H,native,0,.02f,{slow?.025f:0.f}};
    D3D11_BUFFER_DESC bd{};bd.ByteWidth=sizeof(k);bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
    D3D11_SUBRESOURCE_DATA data{&k};ID3D11Buffer *cb{};check(dev->CreateBuffer(&bd,&data,&cb));ctx->CSSetConstantBuffers(0,1,&cb);
    ID3D11UnorderedAccessView *u[2]{},*nil[2]{};
@@ -56,7 +62,12 @@ int main() {
       for(UINT y=0;y<H;y++)for(UINT x=0;x<W;x++) {
         auto row=(BYTE*)m.pData+m.RowPitch*y;
         bool marked=x==0||x==1||x==3||x==7;
-        if(!i)bad+=((UINT*)row)[x]!=(bits(expected[x])|y|(marked?32u:0u));
+        if(!i) {
+          bool replaced=x==0||x==1||x==7;
+          bool slowWorld=slow && x>=4 && x<=6 && y==0;
+          UINT raw=replaced?bits(expected[x]):((bits(expected[x])&~64u)|((slowWorld?temporary:low)*64u));
+          bad+=((UINT*)row)[x]!=(raw|y|(marked?32u:0u));
+        }
         else bad+=((float*)row)[4*x]!=(native?.125f:0.f);
       }
       ctx->Unmap(r,0);r->Release();u[i]->Release();
@@ -65,6 +76,6 @@ int main() {
  }
  ctx->ClearState();for(auto s:srv)s->Release();cs->Release();code->Release();if(err)err->Release();
  ctx->Release();dev->Release();
- printf("AFW hero depth / coverage / optional layer: %d failures across 1024 checks\n",bad);
+ printf("AFW hero depth / coverage / optional layer: %d failures across 8192 checks\n",bad);
  return bad!=0;
 }

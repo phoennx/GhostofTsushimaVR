@@ -215,13 +215,25 @@ static int hook(u8 *manager,unsigned flags,unsigned count,const float *rays,
 }
 static void install() {
     if(!contact_native::install())return;
-    original=contact_native::original;contact_native::observer=hook;
+    original=contact_native::original;
     logf("CONTACT PROBE: observing shared native query hook; inactive until requested");
-    static const u8 terrainSig[]={0x48,0x8b,0xc4,0x48,0x89,0x58,0x10,0x4c,0x89,0x48,0x20,0x4c,0x89,0x40,0x18};
-    if(!memcmp(g_base+GV_RVA(0x62adc0),terrainSig,sizeof terrainSig)){
-        const auto ts=MH_CreateHook(g_base+GV_RVA(0x62adc0),(void*)terrainHook,(void**)&terrainOriginal);
-        logf("CONTACT PROBE: passive terrain triangle hook %s; mode 4 only",MH_StatusToString(ts));
+}
+// The native terrain query can fire thousands of times per frame. It is
+// unrelated to the collision solver. Only arm its diagnostic detour in
+// response to a mode 4 request on the polling worker, never in a game hook.
+static bool enableTerrain() {
+    void *const target=g_base+GV_RVA(0x62adc0);
+    if(!terrainOriginal) {
+        static const u8 terrainSig[]={0x48,0x8b,0xc4,0x48,0x89,0x58,0x10,0x4c,0x89,0x48,0x20,0x4c,0x89,0x40,0x18};
+        if(memcmp(target,terrainSig,sizeof terrainSig))return false;
+        const auto made=MH_CreateHook(target,(void*)terrainHook,(void**)&terrainOriginal);
+        if(made!=MH_OK) {
+            logf("CONTACT PROBE: terrain hook unavailable %s",MH_StatusToString(made));return false;
+        }
     }
+    const auto state=MH_EnableHook(target);
+    logf("CONTACT PROBE: terrain diagnostic %s",MH_StatusToString(state));
+    return state==MH_OK || state==MH_ERROR_ENABLED;
 }
 static void dump() {
     deadline=0;unsigned count=std::min(taken.load(),N),complete=0,hits=0;
@@ -281,17 +293,27 @@ static void poll() {
         for(unsigned i=0;i<std::min(terrainTaken.load(),N);++i)all=all&&terrainReady[i].load(std::memory_order_acquire)!=0;
         const bool done=deadline.load()==0 && all;
         ReleaseSRWLockExclusive(&reserveLock);
-        if(done)dump();
+        if(done) {
+            contact_native::observer=nullptr;
+            // Keep the trampoline alive for outstanding workers. Only suspend
+            // threads for a hook change after an explicit diagnostic request.
+            if(mode.load()==4 && terrainOriginal) {
+                const auto state=MH_DisableHook(g_base+GV_RVA(0x62adc0));
+                if(state!=MH_OK)logf("CONTACT PROBE: terrain disable %s",MH_StatusToString(state));
+            }
+            dump();
+        }
         return;
     }
     wchar_t path[MAX_PATH];swprintf(path,MAX_PATH,L"%ls\\contact-probe.txt",g_dir);
     FILE *f=_wfopen(path,L"r");if(!f)return;int request=0;fscanf(f,"%d",&request);fclose(f);_wremove(path);
-    if((request<1 || request>5) || !original || (request==4&&!terrainOriginal))return;
+    if((request<1 || request>5) || !original || (request==4&&!enableTerrain()))return;
     AcquireSRWLockExclusive(&reserveLock);
     for(auto &r:ready)r=0;taken=0;sampleAt=0;pending=true;mode=request;deadline=GetTickCount64()+4000;
     for(auto &r:terrainReady)r=0;terrainTaken=0;
     for(auto &batch:batches)batch.reset();for(auto &us:copyMicros)us=0;
     ReleaseSRWLockExclusive(&reserveLock);
+    contact_native::observer=hook;
     logf("CONTACT PROBE: armed for at most %u queries / four seconds; mode %d (1 passive, 2 private controls, 3 candidates, 4 terrain comparison, 5 owned geometry)",request==5?4u:24u,request);
 }
 }

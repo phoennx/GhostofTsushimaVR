@@ -65,6 +65,9 @@ static bool owns(void *renderer,void *ctx,void *record){
         (link==hero+0x500||link==hero+0x518)&&sceneDepth((const u8*)ctx);
 }
 static void draw(void *renderer,void *ctx,void *record){
+#ifdef GOTVR_GAME_MODULE
+    if(!top && part_view::draw(renderer,ctx,record,originalDraw))return;
+#endif
     const bool eligible=owns(renderer,ctx,record);
     if(!eligible&&!top){originalDraw(renderer,ctx,record);return;}
     if(eligible)++applied;

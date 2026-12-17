@@ -167,6 +167,14 @@ struct EnemyAttack {
     Time attack = 0, first = 0, last = 0, windup = 0, plain = 0;
     Time nativeBlock = 0, nativeParry = 0, nativePerfect = 0, learned = 0;
     bool nextWindup = false;
+    // plain is the first 10, while the contact record keeps the highest
+    // proposal. Neither identifies what this attack was offered most recently.
+    Time latestPlain = 0;
+    void offer(int outcome,Time when) {
+        if(!activeAt(when)) return;
+        if(outcome==10 && !plain) plain=when;
+        latestPlain=outcome==10 ? when : 0;
+    }
     void query(Time key, Time now) {
         if (!first || key != attack || nextWindup || now < last || now-last >= 600) {
             const Time start = nextWindup ? windup : 0;
@@ -232,6 +240,105 @@ inline bool defensiveBrush(const EnemyAttack &incoming, const void *actor, Time 
         recognizedAt && now>=recognizedAt && now-recognizedAt<400) return false;
     return trackedSpeed>=0.f && trackedSpeed<clearSwingSpeed;
 }
+
+// A late, still-pending incoming parry can be confused with a light cut
+// when the opponent supplies most of the closing speed. This is a reason
+// to wait briefly for a receipt, never proof on its own. Only the matching
+// native outcome can turn that touch into defense. All times are game ms.
+struct LateIntercept {
+    const void *actor=nullptr;
+    Time attack=0, first=0;
+    bool ordinaryOffer=false,alsoSlow=false,early=false;
+    static constexpr Time waitMs=63;
+    enum class Decision { Pending, Defended, Deliver };
+
+    static LateIntercept candidate(const EnemyAttack &a,const void *actor,Time attack,Time first,
+                                   Time defenseAt,int outcome,Time now,const BladePass &pass,
+                                   Time stroke,Time recognizedAt,float trackedSpeed,
+                                   float closingSpeed,float clearSwingSpeed) {
+        if (!actor || !attack || !first || a.actor!=actor || a.attack!=attack ||
+            a.first!=first || !a.activeAt(now) || a.last>now || outcome!=10 ||
+            !a.plain || a.plain>defenseAt || defenseAt<first || defenseAt>now ||
+            now-defenseAt>waitMs || !stroke || stroke!=pass.id || pass.rearmed ||
+            !pass.recognizedPass || !recognizedAt || recognizedAt<first || recognizedAt>now ||
+            now-recognizedAt>100 || a.nativeBlock || a.nativeParry || a.nativePerfect || a.learned ||
+            !(trackedSpeed>0 && trackedSpeed<clearSwingSpeed && closingSpeed>2.f*trackedSpeed))
+            return {};
+        return {actor,attack,first};
+    }
+    // Defensive movement can be faster than a cut. An earlier 11 can
+    // remain latched when the actual incoming query has switched to 10.
+    // Only the live ordinary proposal is eligible to wait for a receipt.
+    static LateIntercept overlap(const EnemyAttack &a,const void *actor,Time attack,Time first,
+                                 Time offered,Time touched,Time stroke) {
+        if(!actor || !attack || !first || !stroke || a.actor!=actor || a.attack!=attack ||
+           a.first!=first || !a.activeAt(touched) || a.last>touched ||
+           !offered || a.latestPlain!=offered || offered<first || offered>touched ||
+           touched-offered>waitMs || a.nativeBlock || a.nativeParry || a.nativePerfect || a.learned)
+            return {};
+        return {actor,attack,first,true};
+    }
+    // The blade can enter the opponent's body before the first animation
+    // phase is published. The game already accepted a timed parry for this
+    // exact motion. A new cut, an unanswered query or a perfect cannot inherit it.
+    bool sameDefensivePass(const EnemyAttack &a,const BladePass &pass,Time stroke,
+                           Time recognized,Time touched,Time lead) const {
+        return actor && ordinaryOffer && actor==a.actor && attack==a.attack && first==a.first &&
+            a.activeAt(touched) && !a.nativeParry && !a.nativeBlock && !a.nativePerfect && !a.learned &&
+            stroke && pass.id==stroke && pass.recognizedPass && !pass.rearmed && lead &&
+            recognized>=first && recognized<=a.plain && a.plain-recognized<=waitMs &&
+            a.plain<=a.latestPlain && a.latestPlain>=a.last && a.latestPlain<=touched &&
+            touched-a.latestPlain<=waitMs && touched-recognized<=lead;
+    }
+    bool overdue(Time touched,Time windup,Time grace) const {
+        return actor && windup && touched>=first && touched-first>windup+grace;
+    }
+    // Reuse the original adult damage test if this exact attack is STILL
+    // offering an ordinary parry when damage would be delivered. A queue
+    // timeout, an unanswered poll or a stored high score is not a new offer.
+    Time refreshed(const EnemyAttack &a,Time touched,Time now) const {
+        if (!early || !ordinaryOffer || !actor || a.actor!=actor || !attack || a.attack!=attack ||
+            !first || a.first!=first || touched<first || !a.activeAt(now) || a.last>now ||
+            a.nativeBlock || a.nativeParry || a.nativePerfect || a.learned ||
+            a.latestPlain<=touched || a.latestPlain<a.last || a.latestPlain>now ||
+            now-a.latestPlain>=150) return 0;
+        // A slow drain can observe a response outside the actual wait.
+        // Never extend the bound by one game frame, even at low rates.
+        return a.latestPlain-touched<=waitMs ? a.latestPlain : 0;
+    }
+    Decision decide(const EnemyAttack *a,Time touched,Time now) const {
+        if(!actor || !a || a->actor!=actor || a->attack!=attack || a->first!=first ||
+           now<touched || touched<first) return Decision::Deliver;
+        // Inspect proof before the timeout. A slow tick may see an on-time
+        // receipt only after the deadline. Ignore an unrelated next wind-up.
+        auto within=[&](Time at){return at && at>=touched && at<=now && at-touched<=waitMs;};
+        if(ordinaryOffer && (a->nativePerfect || a->nativeBlock)) return Decision::Deliver;
+        if(within(a->nativeParry) || within(a->nativeBlock) || within(a->nativePerfect))
+            return Decision::Defended;
+        return !a->nextWindup && now-touched<waitMs ? Decision::Pending : Decision::Deliver;
+    }
+};
+
+// Preserve the original identity only for ordinary contacts returned to
+// judgment after waiting for a receipt. No global change to parry timing.
+struct DeferredTouch {
+    const void *actor=nullptr;
+    Time attack=0,first=0,stroke=0,touched=0,epoch=0;
+    bool early=false;
+    bool matches(const void *enemy,Time pass,Time at,Time scene) const {
+        return actor && actor==enemy && stroke && stroke==pass && touched==at && epoch==scene;
+    }
+    DeferredTouch forPass(const void *enemy,Time pass,Time at,Time scene) const {
+        return matches(enemy,pass,at,scene) ? *this : DeferredTouch{};
+    }
+};
+struct DeferredScope {
+    DeferredTouch &slot, previous;
+    DeferredScope(DeferredTouch &to,const DeferredTouch &value) : slot(to),previous(to) { slot=value; }
+    ~DeferredScope() { slot=previous; }
+    DeferredScope(const DeferredScope&)=delete;
+    DeferredScope& operator=(const DeferredScope&)=delete;
+};
 
 struct AttackBook {
     EnemyAttack rows[32]{};

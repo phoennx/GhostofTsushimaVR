@@ -102,6 +102,15 @@ static bool drawGot(u64 now) {
         Gdiplus::Pen enso(Gdiplus::Color(140, 232, 224, 204), 3.0f); enso.SetStartCap(Gdiplus::LineCapRound); enso.SetEndCap(Gdiplus::LineCapRound); g.DrawArc(&enso, cx - 30, cy - 30, 60.0f, 60.0f, -70.0f, 300.0f);   // open ring
     }
     const float ix = (float)HALF;
+    if(cur.activity){
+        Gdiplus::SolidBrush ink(Gdiplus::Color(212,15,16,17));
+        g.FillRectangle(&ink,10,218,492,76);
+        Gdiplus::Pen gold(Gdiplus::Color(255,216,184,122),4.f);
+        g.DrawLine(&gold,52,256,126,256);
+        g.DrawLine(&gold,52,256,74,241);
+        g.DrawLine(&gold,52,256,74,271);
+        gpText(g,"RIGHT TO LEFT",302,255,36.f,true);
+    }
     if (cur.dbg) {   // the head-gesture test indicator, same data, same place
         Gdiplus::SolidBrush bg(Gdiplus::Color(235, 16, 17, 18)); g.FillRectangle(&bg, ix + 16, 16.0f, (float)W - ix - 32, (float)H - 32);
         gpText(g, "HEAD GESTURES (test)", ix + 256, 60, 30, false);

@@ -19,15 +19,19 @@ int main(){
         if(x*x+y*y>25)continue;
         auto c=run(.1f*x,.1f*y);
         assert(c.ok && !c.fg);
-        before+=hypotf(c.su.x-t.x,c.su.y-t.y)*W;
+        before+=hypotf(.1f*x,.1f*y);
+        assert(hypotf(c.su.x-t.x,c.su.y-t.y)*W<1e-4f);
         after+=hypotf(c.colorUV.x-t.x,c.colorUV.y-t.y)*W;
     }
     assert(before>10 && after<.001f);
     auto same=[](Cand c){return c.su.x==c.colorUV.x && c.su.y==c.colorUV.y;};
-    assert(same(run(.3f,.1f,false)));
+    const auto unchanged=run(.3f,.1f,false);
+    assert(same(unchanged) && fabsf((unchanged.su.x-t.x)*W-.3f)<1e-4f);
     depth[32*W+31]|=32u;
-    assert(same(run(.3f,.1f)));
+    const auto adjacent=run(.3f,.1f);
+    assert(!adjacent.fg && same(adjacent) && adjacent.su.x==t.x);
     depth[32*W+32]|=32u;
-    assert(same(run(.3f,.1f)));
+    const auto foreground=run(.3f,.1f);
+    assert(foreground.fg && same(foreground) && foreground.su.x==t.x);
     printf("Flat world patch summed sampling error %.6f -> %.6f px, hand and edge controls passed\n",before,after);
 }

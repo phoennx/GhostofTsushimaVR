@@ -11,9 +11,11 @@ const app=fs.readFileSync(path.join(ui,'app.js'),'utf8').replace(/\r\n/g,'\n');
 const boot=app.indexOf('  applyConfig();\n  go();');
 assert.ok(boot>0);
 vm.runInContext(app.slice(0,boot)+`
-  window.test={decide,scheme,play,controls,syncHandSet,profileName,draft:()=>draft,
+  window.test={decide,scheme,play,controls,syncHandSet,profileName,pimaxPitch,pimaxPanel,handValue,editHand,patchList,
+    fromFile:values=>{iniData.gotvr={exists:true,entries:Object.entries(values).map(([key,value])=>({key,value,section:'gotvr'}))};applyConfig();},
+    draft:()=>draft,
     session:raw=>{detRaw=raw;det=decide(raw);},
-    open:values=>{draft=values;iniData.gotvr={exists:true};}};
+    open:values=>{draft=values;iniData.gotvr={exists:true,entries:[]};}};
 })();`,sandbox);
 const t=window.test,hs=window.GOTVR_HEADSETS,keys=window.GOTVR_HAND_KEYS;
 const session=(system,leftProfile,rightProfile=leftProfile)=>({lastSession:{found:true,system,leftProfile,rightProfile}});
@@ -59,3 +61,58 @@ assert.equal(t.scheme(),window.GOTVR_SCHEMES.steamvr);assert.equal(t.syncHandSet
 prefs.set('gotvr.headset','quest3s');t.draft().fp_hand_set_quest3s='41 42 43 44 45 46';
 assert.equal(t.syncHandSet(),'saved');assert.equal(t.draft()[keys[0]],'41');
 console.log('PASS: Beyond 2/2e, Quest 2/3S, unrelated SteamVR controllers, existing calibrations, independent Index/wand placements and physical button guides');
+// Exercise the real patch list, not just the six fields shown on screen.
+const original={fp_hand_headset:'quest3',fp_hand_set_quest3:'20 10 -10 6 5 -1',grip_relative:'1',
+  ...Object.fromEntries(keys.map((k,i)=>[k,['20.0','10.0','-10.0','6.0','5.0','-1.0'][i]]))};
+Object.assign(window.GOTVR_OWNER_DEFAULTS.values,original);
+const changes=()=>[...t.patchList()].filter(c=>c.key.startsWith('fp_hand_')||c.key.startsWith('grip_'));
+prefs.set('gotvr.headset','auto');
+t.fromFile(original);
+t.session(session('Meta Quest 3','/interaction_profiles/oculus/touch_controller'));
+assert.equal(t.pimaxPanel(),'');
+t.syncHandSet();
+assert.equal(changes().length,0);
+for(const p of [index,'/interaction_profiles/oculus/touch_controller','']){
+  t.fromFile(original);
+  t.session(session('Pimax Crystal Light',p));
+  assert.match(t.pimaxPanel(),/Pimax \(20&deg;\).*Valve Index \(48&deg;\)/);
+  assert.equal(+t.handValue(keys[0]),20);
+  assert.equal(changes().length,0); // Neither detection nor drawing settings edits the file.
+  assert.equal(t.syncHandSet(),'start');
+  assert.equal(t.draft().fp_hand_set_crystal,'20 10 -10 6 5 -1');
+  assert.equal(t.draft().fp_hand_set_quest3,original.fp_hand_set_quest3);
+  assert.ok(!changes().some(c=>keys.includes(c.key)));
+}
+const cust='48 14 -17.5 8.5 12 -13';
+t.fromFile({...original,fp_hand_set_crystal:cust});
+t.session(session('Pimax Crystal Light',index));
+assert.equal(t.handValue(keys[0]),'48'); // Do not guess if a saved value was a starting value.
+assert.equal(t.handValue(keys[4]),'12');
+assert.equal(changes().length,0);
+t.editHand(keys[2],'-14');
+t.syncHandSet(); // Play after a late auto-detection should not replace the edit.
+assert.equal(t.draft().fp_hand_set_crystal,'48 14 -14 8.5 12 -13');
+assert.equal(t.draft().fp_hand_set_quest3,original.fp_hand_set_quest3);
+t.editHand(keys[0],t.pimaxPitch(false));
+assert.equal(t.draft().fp_hand_set_crystal,'20 14 -14 8.5 12 -13');
+for(let i=0;i<2;i++)t.editHand(keys[0],t.pimaxPitch(true));
+assert.equal(t.draft().fp_hand_set_crystal,'48 14 -14 8.5 12 -13');
+assert.ok(!changes().some(c=>c.key.startsWith('grip_')||c.key==='fp_hand_set_quest3'));
+// In-game hotkeys only change the live fields. Remember these before switching.
+t.draft()[keys[5]]='9.5';
+prefs.set('gotvr.headset','quest3');
+assert.equal(t.syncHandSet(),'saved');
+assert.equal(t.draft().fp_hand_set_crystal,'48 14 -14 8.5 12 9.5');
+assert.equal(keys.map(k=>Number(t.draft()[k])).join(' '),original.fp_hand_set_quest3);
+prefs.set('gotvr.headset','index');
+assert.equal(t.syncHandSet(),'start');assert.equal(t.draft()[keys[0]],'48');
+prefs.set('gotvr.headset','crystal');
+assert.equal(t.syncHandSet(),'saved');assert.equal(t.draft()[keys[5]],'9.5');
+t.fromFile({...original,grip_relative:'0',grip_base_pitch_deg:'14.5',fp_hand_set_crystal:cust});
+assert.equal(t.pimaxPitch(false),'14.5');assert.equal(t.pimaxPitch(true),'42.5');
+assert.equal(t.draft().grip_relative,'0');
+assert.equal(changes().length,0);
+t.syncHandSet();
+assert.equal(t.draft().fp_hand_set_crystal,cust);
+assert.ok(!changes().some(c=>c.key.startsWith('grip_')));
+console.log('PASS: Pimax grip pitch, no automatic bias, auto detection, explicit old profiles, Quest, Index and in-game changes preserved');

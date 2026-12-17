@@ -244,6 +244,141 @@ static unsigned testGripRotation(const std::vector<float> &rest,int hz,bool pivo
     return stalls;
 }
 
+// Move the player into geometry while the wrist is held at rest, then
+// slide, stop and withdraw. Exercise real skeleton correction and both
+// eye copy paths. A still controller must not orbit a curved contact.
+enum class PressFixture { Palm, Hilt, Wall, DeepWall, Ground, Trunk };
+static void testContactSlide(const std::vector<float>& rest,int hz,PressFixture fixture,bool joined){
+    using namespace contact_constraints;
+    fp::contacts::clear(++clockMs);++fp::rigEpoch;
+    const auto previous=fp::published;const int oldParent=fp::parents[592];
+    fp::parents[592]=591;
+    constexpr int n=655;
+    fp::published={};fp::published.owner=fp::rigOwner(fp::node,n);
+    fp::published.state=sword::S_DRAWN;fp::published.twoHand=joined;fp::published.twoW=joined?1.f:0.f;
+    fp::published.contactGrip[0]=joined;fp::published.contactGrip[1]=true;
+    fp::armSolvedJob[0]=fp::armSolvedJob[1]=true;fp::armW[0]=fp::armW[1]=1;fp::fingState=1;
+    contact_control::hands=contact_control::weapons=contact_control::enabled=true;
+    auto node=reinterpret_cast<float*>(fp::node+0x150);
+    std::fill(node,node+16,0.f);node[0]=node[5]=node[10]=node[15]=1;node[14]=65;
+    const bool palm=fixture==PressFixture::Palm || fixture==PressFixture::Hilt;
+    const bool trunk=fixture==PressFixture::Trunk, ground=fixture==PressFixture::Ground;
+    const bool deep=fixture==PressFixture::DeepWall;
+    const auto surface=trunk?WorldShape::Trunk:(ground||palm)?WorldShape::Ground:WorldShape::Wall;
+    std::vector<float> pose(n*16);
+    const auto start=sampleNs();
+    V previousTip{};
+    float drift=0,travel=0;
+    bool challenged=false;
+    for(int step=0;step<3*hz;++step){
+        const u64 ns=start+u64(std::llround((step+1)*1.e9/hz));
+        clockMs=ns/1000000;fineNs=ns%1000000;
+        std::copy(rest.begin(),rest.end(),pose.begin());
+        const float t=float(step)/hz;
+        auto smooth=[](float v){v=std::clamp(v,0.f,1.f);return v*v*(3.f-2.f*v);};
+        const bool fast=fixture==PressFixture::Palm;
+        const float push=smooth((t-.2f)/(fast?.09f:.48f))*smooth((2.9f-t)/(fast?.12f:.50f));
+        const float slide=smooth((t-1.12f)/.75f);
+        const float pitch=palm?-1.57079632f:ground?-.10f:-1.56f,yaw=deep?.25f:0;
+        const V up{std::sin(pitch)*std::cos(yaw),std::sin(pitch)*std::sin(yaw),std::cos(pitch)};
+        const V right{-std::sin(yaw),std::cos(yaw),0};
+        if(!palm&&!ground){
+            const float noise=(!deep&&!trunk)?.12f*std::sin(43*t):0;
+            node[12]=-46+(deep?41:trunk?34:26)*push+noise;
+            node[13]=26.f*slide+(trunk?-24.f:0.f);
+        }else if(ground){
+            node[14]=20-41*push;node[13]=29.f*slide;
+        }
+        const V holder=palm?V{36,-23,130}:V{39,-6,128};
+        const V off{fast?52.f:39.f,10-46*push,130};
+        for(int h=(joined||palm)?0:1;h<2;++h){
+            auto arm=fp::armsD[h];arm.nSub[0]=0;arm.nTw=0;
+            const auto wrist=h?holder:joined?add(add(holder,mul(up,12.12f)),mul(contact_geometry::cross(right,up),7.f)):off;
+            fbik::Target goal{};std::memcpy(goal.pos,&wrist.x,12);
+            fbik::Params param;param.clavMaxDeg=param.stretch=param.twist=0;
+            fbik::solveArm(pose.data(),arm,h,goal,1,param);
+            if(!h&&!joined)continue;
+            auto *socket=pose.data()+16*arm.hand;float pivot[3];std::memcpy(pivot,socket+12,12);
+            fbik::moveSet(pose.data(),arm.sub[3],arm.nSub[3],fbik::frameTo(socket+8,socket,&up.x,&right.x),pivot);
+        }
+
+        float *blade=pose.data()+20*16;
+        std::memcpy(blade,pose.data()+8*16,64);
+        float model[16];std::memcpy(model,blade,64);
+        for(int k=0;k<3;++k){
+            blade[12+k]-=9.f*up[k];model[k]=-blade[k];model[8+k]=-blade[8+k];model[12+k]=blade[12+k]+8.54f*blade[8+k];
+        }
+        fp::contactItems.begin(true,fp::published.owner,frameCtr(),pose.data(),fp::parents);
+        assert(fp::contactItems.subtree(1,contact_items::Sword,20));
+        assert(fp::contactItems.swordModel(1,20,fing::fromPose(model),node,100));
+        const auto raw=pose;
+        const bool moved=fp::applyContact(fp::node,pose.data(),n,7,false);
+        auto read=[&](const std::vector<float>& g){
+            contact_runtime::Frame f;f.holder=1;f.playerBlade=true;f.hands=true;f.support=joined;
+            fp::contacts::readHands(f,g.data(),n,node,100,true);
+            assert(fp::contactItems.geometry(pose.data(),node,100,f,g.data()));
+            return f;
+        };
+        const auto actual=read(pose);
+        assert(fp::contacts::drawn.shown.time==ns);
+        const auto tip=actual.hand[1].weapon[3].b;
+        if(step){
+            const float delta=length(sub(tip,previousTip));
+            assert(delta*hz<6.f);
+            if((t>.86f&&t<1.10f)||(t>2.05f&&t<2.35f))drift+=delta;
+            if(t>1.15f&&t<1.86f)travel+=delta;
+        }
+        previousTip=tip;
+        if(palm){
+            const auto controller=read(raw);
+            const auto& edge=actual.hand[1].weapon[0];
+            assert(actual.hand[0].palm.y>edge.a.y+edge.radius);
+            challenged|=controller.hand[0].palm.y<edge.a.y-.04f;
+        }else{
+            for(unsigned i=0;i<actual.hand[1].weapons;++i){
+                const auto& p=actual.hand[1].weapon[i];
+                if(ground)assert(std::min(p.a.z,p.b.z)-fabsf(p.halfWidth.z)-p.radius>=.4499f);
+                else if(!trunk)assert(std::max(p.a.x,p.b.x)+fabsf(p.halfWidth.x)+p.radius<=.8601f);
+                else{
+                    // The tree is an inscribed 12-gon. Check the centre
+                    // segment against the inscribed circle, not the corners.
+                    auto flat=[](V v){v.z=0;return v;};
+                    V center{1.02f,-.30f,0};float u,v;
+                    const V nearest=contact_scene::closestLinks(flat(p.a),flat(p.b),center,center,u,v);
+                    assert(length(nearest)>=.12f*cosf(3.14159265f/12)+p.radius-.0001f);
+                }
+            }
+            if(t>.8f && t<1.1f)challenged|=length(sub(tip,read(raw).hand[1].weapon[3].b))>.01f;
+        }
+        const auto stamp=fp::contacts::drawn.shown.time,grip=fp::contacts::shownGrip.time;
+        const auto feedback=vrin::calls;
+        const contact_stereo::Tick tick{fp::published.owner,++fp::g_simTicks,7};
+        fp::contacts::stereoPair.remember(tick,node,raw.data(),pose.data(),moved,false);
+        for(bool alternate:{false,true}){
+            auto partner=raw;fp::g_freezeNow=alternate;fp::g_zPhase=alternate?-1:1;
+            fp::contacts::applyForView(fp::node,partner.data(),n,7,false,false,true);
+            assert(partner==pose);
+        }
+        fp::g_freezeNow=0;fp::g_zPhase=-1;
+        auto other=pose;other[8*16+12]+=.01f;
+        fp::contacts::applyCopiedAt(fp::node,other.data(),n,7,false,ns+2000000,false,true);
+        assert(fp::contacts::drawn.shown.time==stamp&&fp::contacts::shownGrip.time==grip&&vrin::calls==feedback);
+        if(step<2 || step%std::max(1,hz/24)==0)provideWorld(surface);
+    }
+    assert(challenged && drift<(fixture==PressFixture::Wall?.035f:.005f));
+    if(!palm)assert(travel>.035f);
+    fp::contacts::clear(++clockMs);fp::contacts::stereoPair.clear();fp::published=previous;fp::parents[592]=oldParent;
+}
+static void testContactSlideMatrix(const std::vector<float>& rest){
+    for(int hz:{30,36,45,60,72,75,80,90,120,144,165}){
+        for(auto surface:{PressFixture::Palm,PressFixture::Hilt})testContactSlide(rest,hz,surface,false);
+        for(bool joined:{false,true})
+            for(auto surface:{PressFixture::Wall,PressFixture::DeepWall,PressFixture::Ground,PressFixture::Trunk})
+                testContactSlide(rest,hz,surface,joined);
+    }
+    puts("PASS: held grip, free palm, fast crossings, wall, floor, rounded trunk, still and sliding, 30-165 Hz both eye paths");
+}
+
 static bool testFastGrip(const std::vector<float>& rest){
     unsigned stalls=0;
     // The headset can present twice per newly solved pose, e.g. 90/45.
@@ -562,6 +697,75 @@ static void testSwordTurnsAroundBody(const std::vector<float> &rest,unsigned hz,
 }
 
 
+// Slide the one-hand grip over the opposite arm along, across and around
+// the junction of the two links. The fixture uses centimetres for the rig,
+// metres for the scene. Check every new pose including uneven intervals.
+static void testFastForearmSlide(const std::vector<float>& rest,unsigned hz,int variant,float rate,float shake){
+ using namespace contact_constraints;
+ fp::contacts::clear(++clockMs);++fp::rigEpoch;
+ const auto joint=[](int j){const float *p=fbik::P(fp::pose,j);return V{p[0],p[1],p[2]};};
+ constexpr float extent=78;
+ auto *node=reinterpret_cast<float*>(fp::node+0x150);contact_control::hands=contact_control::weapons=contact_control::enabled=true;
+ fp::published={};fp::published.state=sword::S_DRAWN;fp::published.owner=fp::rigOwner(fp::node,fp::count);
+ V previousTip{},previousRaw{};
+ fp::published.contactGrip[1]=true;
+ const u64 start=clockMs*1000000;
+ for(unsigned step=0;step<2*hz+10;++step){
+   const float t=(step+(step%2?shake:0))/hz;
+   const u64 ns=start+u64(std::llround(t*1.e9));
+   clockMs=ns/1000000;fineNs=ns%1000000;
+   std::memcpy(fp::pose,rest.data(),rest.size()*sizeof(float));
+   float q=(t-.40f)*(rate/.11f);
+   const float along=t>.40f&&t<1.65f?(t<.65f?(t-.4f)*4.f:(t>1.4f?4.f*(1.65f-t):1.f)):0;
+   float wave=sinf(q)*along;
+   V axis;assert(contact_geometry::normal(sub(joint(4),joint(3)),axis));
+   const V rise={.31622777f,0,.9486833f};
+   V slip=mul(axis,11.f*wave);
+   if(variant==1||variant==5)slip=V{0,14.f*wave,0};
+   if(variant==2)slip={};
+   if(variant==3||variant==4||variant>=6)slip=mul(axis,8.f*wave);
+   if(variant==7)slip=mul(axis,-8.f*wave);
+   for(int j:{5,6,7,8,17,18})for(unsigned k=0;k<3;++k)fp::pose[16*j+12+k]+=slip[k];
+   const V wr=joint(8),target=add(mul(add(joint(3),joint(4)),.5f),slip);
+   float elev=variant==4?-3.f:variant==5?1.f:variant==6?3.f:variant==7?-2.f:0.f;
+   if(variant==3||variant==2)elev+=2.f*wave;
+   const float ramp=std::clamp((t-.05f)*5.f,0.f,1.f)-std::clamp((t-1.7f)*5.f,0.f,1.f);
+   elev=elev*ramp+(variant==4||variant==7?-25:25)*(1.f-ramp);
+   V alongAxis=mul(axis,variant==2?11.f*wave:0.f);
+   V up=sub(wr,add(add(target,alongAxis),mul(rise,elev)));assert(contact_geometry::normal(up,up));
+   V side{0,0,1};
+
+   const auto arm=fp::armsD[1];float *hand=fp::pose+16*arm.hand;
+   fbik::moveSet(fp::pose,arm.sub[3],arm.nSub[3],fbik::frameTo(hand+8,hand,&up.x,&side.x),&wr.x);
+   const V guard=sub(wr,mul(up,8));float *blade=fp::pose+20*16;memcpy(blade,fp::pose+8*16,64);memcpy(blade+12,&guard.x,12);
+   fp::contactItems.begin(true,fp::published.owner,frameCtr(),fp::pose,fp::parents);assert(fp::contactItems.subtree(1,contact_items::Sword,20));
+   assert(fp::contactItems.sword(1,20,guard,up,{0,extent,24,1},node,100));
+
+   fp::applyContact(fp::node,fp::pose,fp::count,7,false);
+   const auto *w=fp::pose+20*16;
+   const auto tip=sub(joint(20),mul(V{w[8],w[9],w[10]},extent));const auto rawtip=sub(guard,mul(up,extent));
+   contact_runtime::Frame shown;assert(fp::contactItems.geometry(fp::pose,node,100,shown));
+   const V a=contact_scene::worldPoint(joint(3),node,{},100),b=contact_scene::worldPoint(joint(4),node,{},100);
+   const float armRadius=length(sub(b,a))*contact_avatar::forearmRadiusRatio;
+   float gap=10.f;
+   for(unsigned k=0;k<shown.hand[1].weapons;++k){
+       const auto &piece=shown.hand[1].weapon[k];V separation{},onArm{};
+       if(length(piece.halfWidth)>0)contact_runtime::axisToBladePanel(a,b,piece,separation,onArm);
+       else {float u,v;separation=contact_scene::closestLinks(piece.a,piece.b,a,b,u,v);}
+       gap=std::min(gap,length(separation)-armRadius-piece.radius);
+   }
+   if(t>.28f && t<1.66f){
+       assert(fp::contacts::drawn.shown.time==ns);
+       assert(gap>=-.0005f);
+       const float raw=length(sub(rawtip,previousRaw)),shownDelta=length(sub(tip,previousTip));
+       assert(shownDelta<=raw*1.6f+.5f);
+       assert(raw<=.2f||shownDelta>=.005f);
+   }
+   previousRaw=rawtip;previousTip=tip;
+   provideWorld(WorldShape::Ground);
+ }
+ fp::contacts::clear(++clockMs);
+}
 static void testDefenseView(const std::vector<float> &rest) {
     using namespace contact_constraints;
     const auto who=fp::rigOwner(fp::node,fp::count);
@@ -900,6 +1104,13 @@ static bool testCarriedHilt(){
 }
 int main(int argc,char** argv){
     {
+        activity_sample::Total sample;
+        sample.record(1499);sample.record(1500);sample.record(0);
+        auto w=sample.take();
+        assert(w.count==3 && w.us==3 && w.meanUs()==1.0);
+        assert(!sample.take().count && !sample.take().meanUs());
+    }
+    {
         using fp::contacts::PosePublication;
         fp::SwordPub job{},read{};
         job.carrySerial=9;job.carrySheath=true;job.contactGrip[1]=true;
@@ -939,6 +1150,9 @@ int main(int argc,char** argv){
         assert(length(sub(add(base.origin,solved->surfaces[3]->b),visible.hand[1].wrist))<.0005f);
         assert(length(sub(add(base.origin,solved->surfaces[4]->a),visible.hand[1].palm))<.0005f);
         assert(base.surfaces[3]->b.x==.01f); // immutable acquired scene, never the moving hand
+    }
+    if(argc==2&&std::strcmp(argv[1],"--contact-slide")==0){
+        fp::initialize();testContactSlideMatrix(std::vector<float>(fp::pose,fp::pose+fp::count*16));return 0;
     }
     if(argc==2&&std::strcmp(argv[1],"--fast-grip")==0){
         fp::initialize();const auto rest=std::vector<float>(fp::pose,fp::pose+fp::count*16);
@@ -1370,5 +1584,12 @@ int main(int argc,char** argv){
     testReleasedScabbardFloor();
     for(int hz:{45,90})for(bool fixed:{false,true})testGripRotation(before,hz,fixed);
     assert(testFastGrip(before));
+    testContactSlideMatrix(before);
+    auto *testNode=reinterpret_cast<float*>(fp::node+0x150);
+    std::fill(testNode,testNode+16,0.f);
+    testNode[0]=testNode[5]=testNode[10]=testNode[15]=1;
+    for(unsigned hz:{24u,45u,72u,90u,120u,144u})for(float skew:{0.f,.22f})
+        for(int v:{0,1,3,5})testFastForearmSlide(before,hz,v,3.f,skew);
+    puts("PASS: fast forearm slides across rates and uneven frame intervals");
     puts("PASS: joined grip rotates at 11/22 ms, native and alternate eye copies preserve the physical grip");
 }

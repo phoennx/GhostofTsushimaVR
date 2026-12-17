@@ -43,6 +43,9 @@ else:
 audio_obj = out / 'contact_sounds.o'
 run(rc, '-I', sound_dir, sound_dir / 'contact.rc', '-O', 'coff', '-o', audio_obj)
 objects = [audio_obj]
+effect_obj = out / 'fragment_call.o'
+run(cc, '-O2', '-fms-extensions', '-c', root / 'mod/src/fragment_call.c', '-o', effect_obj)
+objects.append(effect_obj)
 for name in ('buffer', 'hook', 'trampoline', 'hde/hde64'):
     obj = out / (Path(name).name + '.o')
     run(cc, '-O2', '-c', mh / 'src' / (name + '.c'), '-I' + str(mh / 'include'), '-o', obj)

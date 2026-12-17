@@ -20,12 +20,18 @@
 #include "gpu_conditions.h"
 
 namespace gpu_load {
+// PDH_FMT_NOCAP100 preserves additive utilization across engines. Each
+// pid/LUID/physical-engine entry still covers only one engine. Drop an
+// invalid interval (observed a counter reset returning trillions of percent)
+// instead of inventing zero or reporting a full engine for that sample.
+// Allow small rounding and adjacent sample time skew on individual counters.
+inline bool plausibleEngine(double v) { return v >= 0.0 && v <= 105.0; }
 struct Program { unsigned pid = 0; double sum = 0, peak = 0; unsigned n = 0; };
 struct Window {
     static const int MAXP = 96;
     Program p[MAXP]; int np = 0;
     double all3dSum = 0, all3dPeak = 0, encSum = 0, encPeak = 0, otherAdapterSum = 0, otherAdapterPeak = 0, memGb = 0, costMsSum = 0;
-    unsigned samples = 0;
+    unsigned samples = 0, discarded = 0;
     void add(unsigned pid, double v) {
         for (int i = 0; i < np; i++) if (p[i].pid == pid) { p[i].sum += v; if (v > p[i].peak) p[i].peak = v; p[i].n++; return; }
         if (np < MAXP) { p[np].pid = pid; p[np].sum = v; p[np].peak = v; p[np].n = 1; np++; }
@@ -85,10 +91,14 @@ struct Sampler {
                 const PDH_FMT_COUNTERVALUE_ITEM_W *it = (const PDH_FMT_COUNTERVALUE_ITEM_W *)buf; double all3d = 0, enc = 0, other = 0;
                 for (DWORD i = 0; i < count; i++) { unsigned pid; unsigned long hi, lo; const wchar_t *type; const double v = it[i].FmtValue.doubleValue;
                     if (it[i].FmtValue.CStatus != 0u && it[i].FmtValue.CStatus != 1u) continue;   // PDH_CSTATUS_VALID_DATA / PDH_CSTATUS_NEW_DATA
-                    if (!(v > 0.0) || !parse(it[i].szName, pid, hi, lo, type)) continue;
+                    if (v == 0.0 || !parse(it[i].szName, pid, hi, lo, type)) continue;
                     const bool ours = (LONG)hi == adapter.HighPart && lo == adapter.LowPart;
-                    if (!wcscmp(type, L"3D")) { if (ours) { all3d += v; one.add(pid, v); } else other += v; }
-                    else if (ours && !wcsncmp(type, L"VideoEncode", 11)) enc += v; }
+                    const bool graphics = !wcscmp(type, L"3D");
+                    const bool encoding = ours && !wcsncmp(type, L"VideoEncode", 11);
+                    if (!graphics && !encoding) continue;
+                    if (!plausibleEngine(v)) { one.discarded = 1; break; }
+                    if (graphics) { if (ours) { all3d += v; one.add(pid, v); } else other += v; }
+                    else enc += v; }
                 one.all3dSum = all3d; one.encSum = enc; one.otherAdapterSum = other;
             } else { failed.fetch_add(1); continue; }
             size = bufSize; count = 0; double mem = 0;
@@ -100,6 +110,7 @@ struct Sampler {
             QueryPerformanceCounter(&b); const double cost = (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)f.QuadPart;
             AcquireSRWLockExclusive(&lock);
             conditions[nextCondition]=reading;nextCondition=(nextCondition+1)%6;
+            if (one.discarded) { ++win.discarded; ReleaseSRWLockExclusive(&lock); continue; }
             win.samples++; win.all3dSum += one.all3dSum; if (one.all3dSum > win.all3dPeak) win.all3dPeak = one.all3dSum;
             win.encSum += one.encSum; if (one.encSum > win.encPeak) win.encPeak = one.encSum;
             win.otherAdapterSum += one.otherAdapterSum; if (one.otherAdapterSum > win.otherAdapterPeak) win.otherAdapterPeak = one.otherAdapterSum;
@@ -124,6 +135,10 @@ struct Sampler {
     // One line for the last window; false = nothing to say (not running yet / no sample).
     bool report(char *out, size_t cap) {
         Window w; AcquireSRWLockExclusive(&lock); w = win; win = Window(); ReleaseSRWLockExclusive(&lock);
+        if (!w.samples && w.discarded) {
+            snprintf(out, cap, "GPU LOAD/5s: no valid engine readings (%u invalid intervals discarded)", w.discarded);
+            return true;
+        }
         if (!w.samples) { const unsigned f = failed.exchange(0); if (!f) return false; snprintf(out, cap, "GPU LOAD/5s: no sample - Windows did not hand over the GPU counters %u times", f); return true; }
         int o = snprintf(out, cap, "GPU LOAD/5s: 3D, all programs, mean %.0f %% max %.0f %% | video encode mean %.0f %% max %.0f %% | dedicated memory %.1f GB | other adapters 3D max %.0f %% | by program, 3D mean / max %%:",
                          w.all3dSum / w.samples, w.all3dPeak, w.encSum / w.samples, w.encPeak, w.memGb, w.otherAdapterPeak);
@@ -134,6 +149,8 @@ struct Sampler {
             const wchar_t *exe = wcsrchr(path, L'\\'); exe = exe ? exe + 1 : path;
             if (o > 0 && (size_t)o < cap) o += snprintf(out + o, cap - (size_t)o, " %ls %.0f/%.0f,", exe, w.p[best].sum / w.samples, w.p[best].peak);
             w.p[best].pid = 0; }
+        if (w.discarded && o > 0 && (size_t)o < cap)
+            o += snprintf(out + o, cap - (size_t)o, " | %u invalid intervals discarded", w.discarded);
         if (o > 0 && (size_t)o < cap) snprintf(out + o, cap - (size_t)o, " | %u samples, %.1f ms each", w.samples, w.costMsSum / w.samples);
         return true;
     }
@@ -144,6 +161,10 @@ inline bool selfTest() {
     if (!parse(L"pid_51932_luid_0x00000000_0x00015244_phys_0_eng_0_engtype_3D", pid, hi, lo, type) || pid != 51932 || hi != 0 || lo != 0x15244 || wcscmp(type, L"3D")) return false;
     if (!parse(L"pid_4_luid_0x0000000A_0x0001FFFF_phys_0_eng_5_engtype_VideoEncode", pid, hi, lo, type) || pid != 4 || hi != 10 || lo != 0x1ffff || wcsncmp(type, L"VideoEncode", 11)) return false;
     if (parse(L"luid_0x00000000_0x00015244_phys_0", pid, hi, lo, type) || parse(L"pid_x", pid, hi, lo, type) || parse(nullptr, pid, hi, lo, type)) return false;
+    if (!plausibleEngine(0.0) || !plausibleEngine(100.01) ||
+        plausibleEngine(-1.0) || plausibleEngine(36669780483495.0)) return false;
+    Window multi; multi.add(42, 85); multi.add(42, 80);
+    if (multi.p[0].sum != 165) return false;
     Window w; w.add(7, 10); w.add(7, 30); w.add(9, 5); return w.np == 2 && w.p[0].sum == 40 && w.p[0].peak == 30 && w.p[0].n == 2;
 }
 }

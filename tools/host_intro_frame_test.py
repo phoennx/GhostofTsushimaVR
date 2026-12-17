@@ -24,6 +24,7 @@ bool XR_SUCCEEDED(int result){return result>=0;}
 int main(){
  unsigned skipped=0;
  for(unsigned i=0;i<1048576;i++){
+ bool nativeRoom=false;
  bool fgContext=i&1,uiFresh=i&2,skipTheatreHud=i&4,presentationHold=i&8,fgFlat=i&16;
  unsigned uiFlags=(i>>5)&63;
  wrist::shownNow=i&2048;

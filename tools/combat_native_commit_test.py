@@ -91,7 +91,7 @@ static gdg::Cfg cfg;static gdg::Tel tel;
 static bool enemyGuard=false;
 static bool g_playFlat=false,injecting=false,parryReplay=false,scripted=false;
 static bool activityBody(){return scripted;}
-static constexpr int NR=2;static u8 *reg[NR]={enemy,second};static u32 regGen[NR]={9,12};
+static constexpr int NR=2;static u8 *reg[NR]={enemy,second};static u32 regGen[NR]={9,12};static u64 regBornAt[NR]={1,1};
 static std::atomic<u8*> helperEnemy{}; static std::atomic<int> helperSlot{-1};
 static std::atomic<u32> helperGeneration{}; static std::atomic<u64> helperScene{},helperButtonEnd{};
 namespace gtr { static bool secondGuard=false; int enemyGuardNow(u8 *e){return (e==enemy && enemyGuard) || (e==second && secondGuard);} }
@@ -104,7 +104,7 @@ template<class Native> static void observeReturnedChoice(u8*,u8*,u8**,bool,Nativ
 }
 '''
 pad=(root/"mod/src/vrinput.h").read_text(encoding="utf-8")
-fixture += "namespace pad { enum : u32 { XB_X=0x4000 }; static bool manualThird(){return false;}\n"
+fixture += "namespace pad { enum : u32 { XB_X=0x4000 }; static std::atomic<int> bowHeld{0}; static bool manualThird(){return false;}\n"
 fixture += pad[pad.index("static std::atomic<u32> forceMask"):pad.index("static std::atomic<u32> blockMask")]
 fixture += pad[pad.index("static std::atomic<u64> lSecAt"):pad.index("static void beginAssn(")]
 fixture += "}\nnamespace vrin = pad;\n"
@@ -377,6 +377,209 @@ static void prepare(u8 *,u8 *request,u8 *,u8 *,u8 *) {
     preselected=r;
     if(r)chosen=*(int*)(r+0x28);else {u8 *out=nullptr;u64 key=17;chooseGuardAction(combat,&desc,nullptr,&key,target,nullptr,&out);}
 }
+'''
+fixture += r'''
+namespace lateFixture {
+static bool g_realBlowOnly=true,g_windupThird=true,g_parryImpact=true;
+static std::atomic<bool> g_flatRender{},g_mythNoHits{};
+static bool alive(u8*){return true;}
+static unsigned nDeflectDrops=0,released=0,returned=0;
+static bool khotunDefFree(u8*){return false;}
+static u32 learnedLength=1281;
+static u32 windupMsFor(u64){return learnedLength;}
+namespace gtr{static int dueMs=200,dueDiv=4;}
+using physicalDamage::BladeDelivery;
+using physicalDamage::settleBlade;
+using physicalDamage::deliveringStroke;
+using physicalDamage::deliveringTouch;
+struct CtRec {u64 atk,queryBegan,first,at;int outcome;};
+static CtRec testRecord{};
+static const CtRec *ctRec(u8*){return &testRecord;}
+static std::atomic<u64> g_lastSwingBeganAt{},g_lastSwingAt{},g_lastSwingBeganTick{};
+static u64 pcPostDefMs=300,ppInvulnMs=40,g_freshMs=1000,realImpact=0;
+static u64 recImpact(const CtRec*,u64){return realImpact;}
+static bool windupOpenEnemy(u8*,u64){return false;}
+static bool blowDueRec(const CtRec *r,u8 *,u64 now){
+    return combat_policy::blowDue(now,r->queryBegan,learnedLength,200,4);
+}
+'''
+fixture += "using physicalDamage::releasedTouch;\n"
+fixture += between("static bool adultDefenseBlocks(u8 *en, u64 now) {","static bool noDefDropFor(int i) {")
+fixture += r'''
+static void unhitAskFor(int slot,u64 pass){assert(slot==0 && pass);++returned;}
+static void request(int i,float mult,bool kill,int kind,const char *src,const float *c,u64 stroke,u64 at,u64 physicalBegan=0){
+    assert(!i && !kill && !kind && !strcmp(src,"katana") && c && c[4]==11.f && mult==1.02f);
+    if(stroke==373658726) {
+        const BladeDelivery delivery(stroke,at);
+        const u64 later=at+63;
+        testRecord={0x5aaff71d1cecac23ULL,373652906,373652906,later,10};
+        assert(blowDueRec(&testRecord,enemy,later));
+        assert(!adultDefenseBlocks(enemy,later));
+        auto deferred=releasedTouch.forPass(enemy,stroke,at,fp::rigEpoch.load());
+        assert(deferred.early && !deferred.forPass(second,stroke,at,fp::rigEpoch.load()).actor);
+        assert(!deferred.forPass(enemy,stroke,at,fp::rigEpoch.load()+1).actor);
+        { const combat_contact::DeferredScope unrelated(releasedTouch,{});
+          assert(adultDefenseBlocks(enemy,later));
+          { const combat_contact::DeferredScope held(releasedTouch,deferred);
+            assert(!adultDefenseBlocks(enemy,later));
+          }
+          assert(adultDefenseBlocks(enemy,later));
+        }
+        assert(!adultDefenseBlocks(enemy,later));
+        assert(adultDefenseBlocks(second,later));
+        { const BladeDelivery next(stroke+1,at);assert(adultDefenseBlocks(enemy,later)); }
+        ++testRecord.queryBegan;assert(adultDefenseBlocks(enemy,later));--testRecord.queryBegan;
+        realImpact=later;assert(adultDefenseBlocks(enemy,later));realImpact=0;
+    } else assert((stroke==371462466 && at==371457875) || (stroke==376503336 && at==376499531));
+    ++released;
+}
+'''
+fixture += between('struct Req { int i; float mult;', ' static Req q[8];')
+fixture += between('struct InterceptQueue {','static std::atomic<int> swingArmed{0};')
+fixture += r'''
+static void run(){
+    constexpr u64 first=371455984,touch=371457875,commit=371457921,key=0x5aaff71d1cecac23ULL;
+    put(playerAI,0x10b0,1);put(playerAI,0x10b8,enemy);put(playerAI,0x1644,547u);
+    put(incoming,0x650,547u);put(incoming,0x678,result);put(result,0x28,10);
+    for(u64 t=first;t<touch;t+=28)queryAttack(enemy,key,t);
+    queryAttack(enemy,key,touch);acceptedAttack(enemy,key,10,touch);
+    Req hit{0,1.02f,0,0,{0,0,0,0,11.f,0},true,regGen[0],371462466,touch};
+    combat_contact::BladePass pass{};pass.id=hit.stroke;pass.recognizedPass=true;
+    hit.intercept=combat_contact::LateIntercept::candidate(observedAttacks.forActor(enemy),
+        enemy,key,first,touch,10,touch,pass,hit.stroke,touch-32,3.4f,8.4f,4.f);
+    InterceptQueue queue{};
+    assert(queue.hold(hit,touch+15) && queue.count==1);
+    queue.drain(touch+31);assert(queue.count==1 && !released && !returned);
+    put(playerAI,0x1644,548u);readCommittedDefense(enemy,commit);
+    queue.drain(commit);assert(queue.count==1 && !returned);
+    queue.drain(touch+63);queue.drain(touch+94);
+    assert(!queue.count && released==1 && !returned);
+    assert(queue.hold(hit,touch+15));++regGen[0];queue.drain(touch+64);--regGen[0];
+    assert(!queue.count && released==1 && !returned);
+    assert(queue.hold(hit,touch+15));++fp::rigEpoch;queue.drain(touch+64);--fp::rigEpoch;
+    assert(!queue.count && released==1 && !returned);
+    assert(queue.hold(hit,touch+15));put(playerAI,0x1644,547u);
+    readCommittedDefense(enemy,commit);
+    queue.drain(touch+84);queue.drain(touch+128);
+    assert(!queue.count && nDeflectDrops==1 && returned==1 && released==1);
+    hit.intercept={};hit.stroke++;assert(!queue.hold(hit,touch+84));
+    puts("PASS native delayed parry 547, stale instance, changed owner, unconfirmed attack returned once and new pass");
+
+    // .227: proposal 11 became 10. A light contact at 7.5 m/s
+    // previously spent 71.1 HP before native instance 225 was resolved.
+    // .226: instance 216 was just outside the estimated final quarter.
+    auto simulate=[&](u64 start,u64 touched,u64 stamp,u64 receipt,u64 stroke,u32 expected,u32 instance,bool downgrade) {
+        learnedLength=expected;
+        put(playerAI,0x1644,instance);put(incoming,0x650,instance);
+        for(u64 n=start;n<stamp;n+=16) {
+            queryAttack(enemy,key,n);acceptedAttack(enemy,key,downgrade && n-start<312?11:10,n);
+        }
+        queryAttack(enemy,key,stamp);acceptedAttack(enemy,key,10,stamp);
+        auto &row=observedAttacks.forActor(enemy);
+        hit.touchedAt=touched;hit.stroke=stroke;
+        hit.intercept=combat_contact::LateIntercept::overlap(row,enemy,key,start,stamp,touched,stroke);
+        assert(hit.intercept.actor==enemy && hit.intercept.ordinaryOffer);
+        const unsigned dropped=returned, sent=released;
+        assert(queue.hold(hit,touched) && queue.count==1);
+        Req dup=hit;dup.intercept={};
+        Req order[]={dup,hit};InterceptQueue::preferContact(order,2);
+        assert(order[0].intercept.actor && !order[1].intercept.actor);
+        assert(queue.hold(dup,touched) && queue.count==1);
+        ++dup.stroke;assert(!queue.hold(dup,touched));
+        --dup.stroke;dup.i=1;dup.gen=regGen[1];assert(!queue.hold(dup,touched));
+        queue.drain(receipt-1);
+        assert(queue.count==1 && returned==dropped && released==sent);
+        readCommittedDefense(enemy,receipt);
+        // Simulate a newer windup before a slow game tick drained contact.
+        if(downgrade) { row.startWindup(receipt+1);queryAttack(enemy,key,receipt+1); }
+        queue.drain(receipt+32);
+        assert(!queue.count && returned==dropped+1 && released==sent);
+        assert(physicalDamage::bladeClaimed(0,stroke) && !physicalDamage::bladeClaimed(1,stroke));
+        assert(!physicalDamage::bladeClaimed(0,stroke+1));
+    };
+    simulate(373652906,373654093,373654093,373654156,373658726,1617,216,false);
+    simulate(376498328,376499531,376499515,376499562,376503336,1263,225,true);
+
+    // A hit near a prediction may only be canceled by a matching receipt.
+    // A different actor and an early cut must get through unaffected.
+    hit.intercept={enemy,key,376498328,true};
+    hit.i=0; hit.gen=regGen[0];hit.stroke=376503336;hit.touchedAt=376499531;
+    for(auto &e:nativeTurns)e={};
+    observedAttacks={};
+    for(u64 a=376498328;a<=376499515;a+=30)queryAttack(enemy,key,a);
+    queryAttack(enemy,key,376499515);acceptedAttack(enemy,key,10,376499515);
+    assert(queue.hold(hit,376499531));
+    nativeDefenseEvidence(second,10,376499562);
+    queue.drain(376499593);assert(queue.count==1);
+    queue.drain(376499594);queue.drain(376499800);
+    assert(!queue.count && released==2);
+    hit.intercept.first=376499531-719;learnedLength=1412;
+    assert(!queue.hold(hit,376499531));
+    // No receipt. The 63 ms timeout must not shift an early contact
+    // into the due window by itself. No accepted offer after this touch.
+    observedAttacks={};
+    for(u64 n=373652906;n<373654093;n+=16)queryAttack(enemy,key,n);
+    queryAttack(enemy,key,373654093);acceptedAttack(enemy,key,10,373654093);
+    learnedLength=1617;
+    hit.intercept={enemy,key,373652906,true};
+    hit.touchedAt=373654093;hit.stroke=373658726;
+    assert(queue.hold(hit,hit.touchedAt));
+    queue.drain(hit.touchedAt+63);assert(!queue.count && released==3 && !releasedTouch.actor);
+    // .229: the mod delivered 86.6 damage in spite of an ordinary response
+    // at +703 ms. There was no committed result, and no perfect counter.
+    {
+        constexpr u64 first=380992703,atk=0xb345122913721652ULL,stamp=380993343,passId=380998135;
+        observedAttacks={};
+        for(u64 n=first;n<stamp;n+=16){queryAttack(enemy,atk,n);acceptedAttack(enemy,atk,10,n);}
+        queryAttack(enemy,atk,stamp);acceptedAttack(enemy,atk,10,stamp);
+        auto &row=observedAttacks.forActor(enemy);
+        Req h2=hit;h2.stroke=passId;h2.touchedAt=stamp;
+        h2.intercept=combat_contact::LateIntercept::overlap(row,enemy,atk,first,stamp,stamp,passId);
+        assert(h2.intercept.actor==enemy && h2.intercept.ordinaryOffer);
+        learnedLength=927;
+        const unsigned before=returned;
+        assert(queue.hold(h2,stamp) && queue.count==1);
+        for(u64 n:{stamp+16,stamp+32,stamp+47,stamp+63}){
+            queryAttack(enemy,atk,n);acceptedAttack(enemy,atk,10,n);
+            queue.drain(n);
+            if(n<stamp+63) assert(queue.count==1 && returned==before);
+        }
+        assert(!queue.count && released==3 && returned==before+1);
+        assert(physicalDamage::bladeClaimed(0,passId) && !physicalDamage::bladeClaimed(1,passId));
+        assert(!physicalDamage::bladeClaimed(0,passId+1) && !releasedTouch.actor);
+        assert(!row.nativeParry && !row.nativeBlock && !row.nativePerfect && !row.learned);
+        h2.intercept.early=true;
+        assert(InterceptQueue::continuedOrdinary(h2,stamp+63));
+        const auto saved=row;
+        row.latestPlain=stamp;assert(!InterceptQueue::continuedOrdinary(h2,stamp+63));
+        row=saved;row.latestPlain=row.last=stamp+47;assert(!InterceptQueue::continuedOrdinary(h2,stamp+63));
+        row=saved;assert(InterceptQueue::continuedOrdinary(h2,stamp+117));
+        row=saved;row.query(atk,stamp+64);row.offer(10,stamp+64);
+        assert(!InterceptQueue::continuedOrdinary(h2,stamp+64));
+        assert(!InterceptQueue::continuedOrdinary(h2,stamp+117));
+        row=saved;g_windupThird=false;assert(!InterceptQueue::continuedOrdinary(h2,stamp+63));g_windupThird=true;
+        g_realBlowOnly=false;assert(!InterceptQueue::continuedOrdinary(h2,stamp+63));g_realBlowOnly=true;
+        row=saved;row.offer(11,stamp+63);assert(!InterceptQueue::continuedOrdinary(h2,stamp+63));
+        row=saved;row.offer(9,stamp+63);assert(!InterceptQueue::continuedOrdinary(h2,stamp+63));
+        row=saved;row.nativePerfect=stamp+63;assert(!InterceptQueue::continuedOrdinary(h2,stamp+63));
+        row=saved;row.nextWindup=true;assert(!InterceptQueue::continuedOrdinary(h2,stamp+63));
+        row=saved;row.first++;assert(!InterceptQueue::continuedOrdinary(h2,stamp+63));
+        row=saved;row.query(atk,stamp+64);assert(!InterceptQueue::continuedOrdinary(h2,stamp+64));
+        row=saved;row.attack++;assert(!InterceptQueue::continuedOrdinary(h2,stamp+63));
+        row=saved;row.actor=second;assert(!InterceptQueue::continuedOrdinary(h2,stamp+63));
+        observedAttacks={};
+        puts("PASS same ordinary query renewed within the native damage window, wrong actor and perfect excluded");
+    }
+    queryAttack(enemy,key,376516000);acceptedAttack(enemy,key,10,376516000);
+    auto &perfectRow=observedAttacks.forActor(enemy);
+    auto overlap=[&](){return combat_contact::LateIntercept::overlap(perfectRow,enemy,key,376516000,376516000,
+                                                                 376516031,376521261);};
+    assert(overlap().actor);
+    nativeDefenseEvidence(enemy,11,376516031);
+    assert(!overlap().actor);
+    puts("PASS ordinary overlap 225 and 216, new windup, duplicate shape, early cut, timeout and perfect exemption");
+}
+}
 int main() {
     put(jin,0x9c8,playerAI);put(playerAI,0x570,combat);put(combat,0x28,jin);
     put(enemy,0x9c8,enemyAI);put(enemyAI,0x570,incoming);
@@ -474,6 +677,16 @@ int main() {
     put(playerAI,0x10b8,enemy);put(playerAI,0x1644,42u);readCommittedDefense(enemy,1007);publishNativeParryTurn();assert(!parAtt.load());
     put(playerAI,0x1644,41u);readCommittedDefense(enemy,1010);publishNativeParryTurn();
     assert(parAtt==enemy && parAt==1010 && nativeTurnMeleeAt==1010 && !ripAtt.load());
+    // Declaring a new motion or consuming the turn cannot open ordinary
+    // impact protection. These are the five reversal ages in the live run.
+    for(u64 ms : {0,125,141,187,188,297,299})
+        assert(ordinaryWindowAt(0,1010+ms,2010,300)==1010);
+    assert(!ordinaryWindowAt(0,1009,1010,300));
+    assert(!ordinaryWindowAt(0,1310,1310,300));
+    assert(!ordinaryWindowAt(0,1011,1011,0));
+    assert(!ordinaryWindowAt(1,1050,1050,300));
+    regBornAt[0]=1011;assert(!ordinaryWindowAt(0,1025,1025,300));regBornAt[0]=1;
+    ++fp::rigEpoch;assert(!ordinaryWindowAt(0,1025,1025,300));--fp::rigEpoch;
     const auto oldTick=tick;tick=1010;
     g_recoilBlade={fp::rigOwner(fp::node,fp::nJ),tick,{0,0,0},{0,0,1},{0,1,0}};
     fp::drawn=false;publishNativeRecoil();assert(!g_defenseRecoil.active(tick));
@@ -481,13 +694,16 @@ int main() {
     defense_recoil::Events receipts{};g_defenseRecoil.read(receipts);
     assert(std::any_of(receipts.begin(),receipts.end(),[](const auto &r){return r.attacker==(uintptr_t)enemy && r.stream==1000 && r.at==1004 && r.profile==defense_recoil::profileFor(10,false);}));tick=oldTick;
     nativeDefenseEvidence(enemy,10,1020);publishNativeParryTurn();assert(parAt==1010);
+    assert(!ordinaryWindowAt(0,1311,1311,300)); // duplicate receipts never move the start
     nativeDefenseEvidence(enemy,11,1021);publishNativeParryTurn();assert(!parAtt.load());
+    assert(!ordinaryWindowAt(0,1050,1050,300)); // same occurrence resolved perfect
     assert(ripAtt==enemy && ripAt==1010); // Only the committed perfect reaction armed this riposte.
     queryAttack(enemy,18,1060);nativeDefenseEvidence(enemy,10,1070);publishNativeParryTurn();
     assert(!ripAtt.load() && parAtt==enemy && nativeTurnMeleeAt==1070);
     // The native parried-state transition is independent of the cached hit result.
     // Exercise the actual callback; every case must still call the game once.
     queryAttack(enemy,19,1200);tick=1210;
+    assert(ordinaryWindowAt(0,1200,1210,300)==1070); // next query doesn't erase the committed result
     put(enemyAI,0x28,enemy);put(enemyAI,0x530,jin);put(enemyAI,0x564,123);put(enemyAI,0x56c,4);
     put(result,0x28,9);
     auto reaction=[&](int kind,int oldState,int nextState){
@@ -690,6 +906,7 @@ int main() {
     puts("PASS game audio only for a new silent mod-owned spark; native guard/parry, overlap, refused and late cases silent");
     guardInput::run();
     recoilFixture::run();
+    lateFixture::run();
     puts("PASS received guard-only input: damage, cached damage and damage-only choices refused; native block/dodge allowed; unrelated moves retained");
     puts("PASS native guard selection, cached finishers, pre-callback duplicate suppression, native blocks, training isolation and committed incoming parries");
 }

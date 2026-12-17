@@ -6,6 +6,38 @@ namespace scripted_activity {
 enum Kind { None, Cutscene, Bamboo, Haiku, Clash };
 constexpr uint64_t haikuStart=0x36acf4b00df4fafcULL;
 constexpr uint64_t bambooStart=0xa79e8259d4035073ULL,bambooRound=0xa0f3b03604654264ULL;
+// The generic start is shared with squeezes, pushes and other uses.
+// This separate root launch spans the preparation AND all retries. In the
+// flat trace it covers 3045562..3064968, including all three round launches.
+constexpr uint64_t bambooStand=0x82e42f4e15a62df2ULL;
+constexpr uint32_t readFromRight=0x100u;
+inline bool rightToLeft(uint32_t value){return value==(readFromRight|uint32_t(Bamboo));}
+struct StandView {
+    uintptr_t hero=0,member=0;
+    int key=0;
+    uint64_t since=0;
+    bool shown=false;
+    // Prompts sit on the individual stalks. Looking across the row from
+    // the other side reverses their screen order, never the button stream.
+    bool update(uintptr_t owner,uintptr_t stand,int id,uint64_t now,
+                float camX,float camY,float yaw){
+        const float square=camX*camX+camY*camY;
+        if(!owner||!stand||!std::isfinite(yaw)||!std::isfinite(square)||square<.25f){
+            *this={};return false;
+        }
+        if(owner!=hero||member!=stand||key!=id||now<since){
+            *this={};hero=owner;member=stand;key=id;
+        }
+        const float angle=yaw*.01745329252f;
+        const float facing=(camX*std::cos(angle)+camY*std::sin(angle))/std::sqrt(square);
+        // Do not guess for a side-on view, a temporary camera orbit or
+        // a gaze near vertical. Hysteresis keeps the hint stable on turns.
+        if(facing>=(shown?-.12f:-.34f)){since=0;shown=false;}
+        else if(!since)since=now;
+        else if(now-since>=120)shown=true;
+        return shown;
+    }
+};
 constexpr uint64_t clashHero=0xa9ab2a9dfdfa1978ULL,clashEnemy=0x2102e0d22d5dca56ULL;
 // 22 Nov (owner: "one of my sword clashes with Khotun got interrupted by my own attack - we cannot let this happen"; his log: Jin's action
 // f415045c2b3907dd ran from 655412062 - the bind with Khotun - and the mod delivered a blow 875 ms into it, before the pairing below had seen the
@@ -32,6 +64,9 @@ struct State {
         *slot={actor,object,id,frame,time,++sequence};
     }
     void stop(uintptr_t object){for(auto &a:actions)if(a.object==object)a={};}
+    bool standActive()const{
+        return kind==Bamboo&&hero&&held.actor&&(has(hero,bambooStand)||has(hero,bambooRound));
+    }
     bool has(uintptr_t actor,uint64_t id)const{for(const auto &a:actions)if(a.actor==actor&&a.id==id)return true;return false;}
     Kind observe(const Observation &o) {
         // A torn read cannot prove an exit. Publish no ownership for this tick,

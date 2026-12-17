@@ -220,7 +220,139 @@ static const char kCs[] =
     "      if (px < 0.15) InterlockedAdd(ST[8], 1u, o); if (px < 0.6) InterlockedAdd(ST[9], 1u, o); if (px < 1.5) InterlockedAdd(ST[10], 1u, o);\n"
     "      bool okB; float2 camB = camAt(float2(id.xy) * sz.zw, d, okB); if (okB && length((mv - camB) * sz.xy) < 0.25) InterlockedAdd(ST[3], 1u, o); }\n"   // the other pixel-centre convention, for the log
     "    else { InterlockedAdd(ST[4], 1u, o); InterlockedAdd(ST[15], (uint)min(length(mv * sz.xy) * 16.0, 4096.0), o); if (ofx) { InterlockedAdd(ST[5], 1u, o); InterlockedAdd(ST[6], (uint)min(opx * 16.0, 4096.0), o); }\n"
-    "      if (fx) { InterlockedAdd(ST[13], 1u, o); InterlockedAdd(ST[14], (uint)min(px * 16.0, 4096.0), o); } } } }\n";   // ST[13/14]: the game's own object part (AER: before)
+    "      if (fx) { InterlockedAdd(ST[13], 1u, o); InterlockedAdd(ST[14], (uint)min(px * 16.0, 4096.0), o); } } } }\n"
+R"HLSL(
+// The marker is always computed on native motion. Calibration reads only
+// one pixel per 16x16 tile. A verified alternating pair may also produce
+// private motion for this DLSS call. Keep engine and host velocity intact.
+// A hard turn can place the previous camera plane through the frame.
+// The old UV then diverges or flips behind the eye, and fp16 error alone
+// can mark half the sky as independently animated. Keep ordinary motion
+// entering or leaving the edge even if its previous UV is just outside.
+bool markerSurface(float2 uv,float depth,float2 mv) {
+  return depth>1e-7 && dot(float4(uv,depth,1),cw)>1e-6 && all(abs(mv)<=1);
+}
+bool markSupport(int2 at,float center,float2 delta) {
+  if(any(at<0) || any(at>=int2(sz.xy)) || at.y<ou.y || at.y>=sz.y-ou.y)return false;
+  float z=DZ.Load(int3(at,0));
+  if(abs(center-z)>.08*max(center,1e-7))return false;
+  float2 uv=(float2(at)+.5)*sz.zw;
+  bool ok;float2 cam=camAt(uv,z,ok),mv=MV.Load(int3(at,0));
+  float2 other=(mv-cam)*sz.xy;
+  return ok && markerSurface(uv,z,mv) && dot(other,delta)>.5*dot(delta,delta);
+}
+// The camera already refers to the same eye two renders back. Reconstruct
+// only the missing object step, using the intervening render as a donor.
+// A disocclusion, an invalid view or disagreed motion leaves the native
+// vector alone. In particular, never double a vector on a failed lookup.
+float2 afwHistory(float2 uv,float z,float2 mv,float2 delta,float motion2,out float coherent) {
+    coherent=0;
+    float4 pos=float4(uv,z,1);
+    float w=dot(pos,sw);
+    if(!(w>1e-6 && dot(pos,cw)>1e-6))return mv;
+    // The first eye after a pair boundary looks into the preceding
+    // pair's raster. Move only the donor lookup, never the returned
+    // unjittered motion or the projection used to subtract the camera.
+    float2 at=float2(dot(pos,su),dot(pos,sv))/w-delta*sz.zw+ov.xy;
+    if(!(all(at>=0) && all(at<1)))return mv;
+    int2 p=int2(at*sz.xy);
+    // Screen-space bars can animate every render. Do not import a
+    // donor from either border or publish over a newly revealed row.
+    if(p.y<ov.z || p.y>=sz.y-ov.z)return mv;
+    float target=z*prm2.w/w;
+    float donor=DZP.Load(int3(p,0));
+    // A moving foreground edge may project between the last covered
+    // texel and the sky. Only when the nearest tap is farther away, try
+    // the next tap of this footprint. Never step through an occluder.
+    [branch] if(donor>=0 && donor<.975*target && motion2>1) {
+        float2 off=at*sz.xy-(float2(p)+.5);
+        float2 mag=abs(off);
+        if(max(mag.x,mag.y)<=.25)return mv;
+        p+=mag.x>mag.y ? int2(sign(off.x),0) : int2(0,sign(off.y));
+        if(p.x<0 || p.x>=int(sz.x) || p.y<ov.z || p.y>=sz.y-ov.z)return mv;
+        donor=DZP.Load(int3(p,0));
+    }
+    if(!(abs(donor-target)<=.025*target))return mv;
+    float2 center=(float2(p)+.5)*sz.zw;
+    if(!(dot(float4(center,donor,1),pw)>1e-6))return mv;
+    bool ok;float2 prev=MVP.Load(int3(p,0))-camK(pu,pv,pw,center,donor,ok);
+    float2 error=prev*sz.xy-delta;
+    float error2=dot(error,error);
+    // The displacements need not be identical (acceleration). Reject
+    // unrelated surfaces and fade toward the native vector before cutoff.
+    if(!ok || !(error2<.36*motion2))return mv;
+    float2 full=uv-mv-prev;
+    if(!(all(full>=0) && all(full<1) &&
+         min(full.y,uv.y)*sz.y>=ov.z && max(full.y,uv.y)*sz.y<sz.y-ov.z))return mv;
+    float confidence=saturate((.36-error2/motion2)*5.0);
+    coherent=confidence;
+    float strength=saturate((sqrt(motion2)-.4)*1.65);
+    // A slow actor can move less than a pixel per game tick. Accept
+    // the full second step earlier only for strongly agreeing velocities.
+    // Blend in between .50 and .75 m to preserve close VR equipment,
+    // then fade out over the last quarter of the active range.
+    float fraction=2.0*prm2.z/z;
+    float weight=saturate(3.0-z*ov.w)*saturate(4.0-4.0*fraction);
+    float coherentStep=saturate((.0144-error2/motion2)*125.0);
+    strength=lerp(strength,saturate((sqrt(motion2)-.4)*3.4),weight*coherentStep);
+    float distance=saturate(2.0-fraction);
+    return mv+prev*(confidence*strength*distance);
+}
+[numthreads(8,8,1)] void mark(uint3 id : SV_DispatchThreadID) {
+  bool write=prm2.x>.5;
+  int2 p=id.xy*(write?1:16);
+  if(any(p>=int2(sz.xy)))return;
+  // Readback ticket for this dispatch, including the blank-bar case.
+  if(!any(id.xy))ST[2]=(uint)ou.z;
+  if(p.y<ou.y || p.y>=sz.y-ou.y) {
+    if(write) {
+      Z[p]=Z[p] & ~(ou.w>0 ? 48u:16u);
+      if(prm.w>.5)O[p]=MV.Load(int3(p,0));
+    }
+    return;
+  }
+  float z=DZ.Load(int3(p,0));
+  bool ok;float2 cam=camAt((float2(p)+.5)*sz.zw,z,ok);
+  float2 mv=MV.Load(int3(p,0));
+  float2 delta=(mv-cam)*sz.xy;
+  float d2=dot(delta,delta);
+  bool valid=ok && isfinite(d2);
+  if(!write || ((p.x|p.y)&15)==0) {
+    if(z<=prm.y && valid) {
+      InterlockedAdd(ST[0],1u);
+      if(d2<.0625)InterlockedAdd(ST[1],1u);
+    }
+    if(!write)return;
+  }
+  // Sky remains a valid rotation sample for the separate basis check.
+  valid=valid && markerSurface((float2(p)+.5)*sz.zw,z,mv);
+  bool moved=valid && d2>prm.x*prm.x;
+  // The usual dead band is for two ticks of motion. A one-tick
+  // residual above half of that needs a coherent neighboring vector.
+  [branch]if(!moved && valid && d2>prm.z*prm.z) {
+    moved=markSupport(p+int2(0,-1),z,delta) || markSupport(p+int2(0,1),z,delta) ||
+          markSupport(p+int2(-1,0),z,delta) || markSupport(p+int2(1,0),z,delta);
+  }
+  uint bits=Z[p];
+  float coherent=0;
+  [branch] if(prm.w>.5) {
+    float2 result=mv;
+    // Low four depth bits are meaningful only when this render measured
+    // transparency. Leave those pixels with the engine's velocity.
+    [branch] if(valid && z>prm2.z && d2>prm2.y && (ou.x<.5 || (bits&15u)==0))
+      result=afwHistory((float2(p)+.5)*sz.zw,z,mv,delta,d2,coherent);
+    O[p]=result;
+  }
+  // Between-eye head and fabric detail can advance an output pixel
+  // before motion merits a full visibility rejection. Carry a weaker
+  // confidence for color only. It never promotes the full moving bit.
+  // Until the hero depth pass, bit 5 has no meaning. Carry the
+  // confidence there without changing any geometric depth bit.
+  bool fine=ou.w>0 && !moved && d2<=prm.z*prm.z && coherent>.8 &&
+      z*1.65>ou.w && z*.68<ou.w && z>prm.y;
+  Z[p]=(bits&~(ou.w>0?48u:16u)) | (moved?16u:0u) | (fine?32u:0u);
+}
+)HLSL";   // ST[13/14]: the game's own object part (AER: before)
 #endif
 #ifndef GOTVR_MVFIX_MATH_ONLY
 typedef HRESULT (WINAPI *FnCompile)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO *, ID3DInclude *, LPCSTR, LPCSTR, UINT, UINT, ID3DBlob **, ID3DBlob **);
@@ -283,8 +415,12 @@ static DXGI_FORMAT srvOfMv(DXGI_FORMAT f) { return (f == DXGI_FORMAT_R16G16_FLOA
 static bool tex(ID3D12Resource *&t, u32 w, u32 h, DXGI_FORMAT f, D3D12_RESOURCE_FLAGS fl, D3D12_RESOURCE_STATES st) {
     D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT; D3D12_RESOURCE_DESC d{}; d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = h; d.DepthOrArraySize = 1; d.MipLevels = 1; d.Format = f; d.SampleDesc.Count = 1; d.Flags = fl;
     if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, st, nullptr, IID_PPV_ARGS(&t)))) { t = nullptr; return false; } return true; }
+// A fixed output may receive a new input grid without an options epoch.
+// Metadata and calibration can only describe the exact private allocations.
+static u64 afwInputGeneration=0;
 static bool targets(u32 w, u32 h, DXGI_FORMAT f) {
     if (outT[0] && outT[1] && zTs[0] && zTs[1] && oW == w && oH == h && oFmt == f) return true;
+    ++afwInputGeneration;
     for (auto &t : outT) if (t) { taa::bury(t); t = nullptr; } for (auto &t : zTs) if (t) { taa::bury(t); t = nullptr; }   // never freed while a frame in flight may use it
     outSt[0] = outSt[1] = D3D12_RESOURCE_STATE_COMMON;
     bool ok = tex(outT[0], w, h, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON) && tex(outT[1], w, h, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)
@@ -314,7 +450,7 @@ static void readStats() {   // the slot written 8 passes ago (long finished): in
 // the simulator: a driver crash 15 ms after the first pass). The pass runs at the evaluate, just before DLSS - which binds its own anyway.
 static ID3D12Resource *mvCs[2] = {};
 // 0.22.74 one record per copy slot: what the pass needs about the tick that made it (AER uses the slot before this one: the left tick)
-struct Slot { float kEng[12], kOwn[12], kLR[12]; bool own = false, lr = false; int eye = -1; int cnt = 0; ID3D12Resource *aerSource = nullptr, *aerDepth = nullptr; u32 slEpoch = 0; unsigned letterboxRows = 0; bool letterboxVerified = false; u64 aerCamera = 0; u32 aerEpoch = 0; u64 aerCut = 0; float nearM = 0.1f; u32 seq = 0; rigid::Set rg; };   /* 0.22.77 rg: the arms' segments (rigidmv.h) */   /* 0.22.75 seq: the depth copy it goes with */
+struct Slot { float kEng[12], kOwn[12], kLR[12]; bool own = false, lr = false; int eye = -1; int cnt = 0; ID3D12Resource *aerSource = nullptr, *aerDepth = nullptr, *afwSource=nullptr; u32 slEpoch = 0; float rasterUV[2]{}; bool haveRaster=false; unsigned letterboxRows = 0; bool letterboxVerified = false; u64 aerCamera = 0; u32 aerEpoch = 0; u64 aerCut = 0; float nearM = 0.1f; u32 seq = 0; rigid::Set rg; };   /* 0.22.77 rg: the arms' segments (rigidmv.h) */   /* 0.22.75 seq: the depth copy it goes with */
 static Slot slot[2]; static int cur = 0; static bool pendCopy = false;
 static std::atomic<int> &aerFix = g_mvAer;   // dlss_aer_object_fix
 // which pass: 0 AFW / as before, 1 AER left tick whose camera part is not this eye's own, 2 AER right (frozen) tick with the left tick's copy right before it
@@ -328,7 +464,7 @@ static inline void packRigid(const rigid::Set &G, float *R) { memcpy(R, G.iv, 64
     for (int i = 0; i < G.n && i < rigid::kSeg; i++) { memcpy(R + 20 + 4 * i, G.a[i], 16); memcpy(R + 20 + K4 + 4 * i, G.b[i], 16); memcpy(R + 20 + 2 * K4 + 4 * i, G.c[i], 16); memcpy(R + 20 + 3 * K4 + 4 * i, G.c[i] + 4, 16); memcpy(R + 20 + 4 * K4 + 4 * i, G.c[i] + 8, 16); } }
 // The native AA velocity dispatch keeps its full texture coordinates. A camera letterbox
 // restricts which rows contain motion. The four NDC edges are also used by other projections.
-static unsigned aerLetterboxRows(const float *rect, unsigned w, unsigned h, const unsigned *nativeSize) {
+static unsigned aerLetterboxRows(const float *rect, unsigned w, unsigned h, const unsigned *nativeSize, bool afw=false) {
     if (!rect || !nativeSize || nativeSize[0] != w || nativeSize[1] != h || h < 8 ||
         rect[0] != -1.f || rect[2] != 1.f || !(rect[3] > 0.f && rect[3] < 1.f) ||
         !(rect[1] < 0.f && rect[1] > -1.f)) return 0;
@@ -338,23 +474,33 @@ static unsigned aerLetterboxRows(const float *rect, unsigned w, unsigned h, cons
     // Exclude one further row at both boundaries for its texture neighbourhood.
     const unsigned first = (unsigned)((.5f-.5f*rect[3])*h+.5f);
     const unsigned past = (unsigned)((.5f-.5f*rect[1])*h+.5f);
-    if (first != h-past) return 0;
-    const unsigned rows = 1u + first;
+    // A centered animated AFW rectangle can land on an exact half-pixel.
+    // The two edges then round in opposite directions. Protect the larger
+    // margin on both sides, only for equal NDC extents within roundoff.
+    const unsigned last=h-past;
+    if(first!=last && (!afw || fabsf(rect[1]+rect[3])>2e-7f ||
+                       first+1u<last || last+1u<first))return 0;
+    const unsigned rows=1u+(first>last ? first:last);
     return rows * 2u < h ? rows : 0u;
 }
-static void atVel(ID3D12GraphicsCommandList *gl, ID3D12Resource *mv, ID3D12Resource *dz, const u8 *cam, float nearM, void (*mvTrans)(void *), void *mvTransArg, int eye, int cnt, const float *kOwn, const float *kLR, u32 seqNext = 0, const rigid::Set *rg = nullptr) {
+static void atVel(ID3D12GraphicsCommandList *gl, ID3D12Resource *mv, ID3D12Resource *dz, const u8 *cam, float nearM, void (*mvTrans)(void *), void *mvTransArg, int eye, int cnt, const float *kOwn, const float *kLR, u32 seqNext = 0, const rigid::Set *rg = nullptr, bool afwSl=false, const float *rasterUV=nullptr) {
+    const bool afwCapture=g_afw.load() && g_zPhase.load()<0 && moveBit.load();
     const bool aerCapture = !g_afw.load() && g_zPhase.load() < 0 && aerFix.load() != 0;
-    if (aerCapture && cam && (u64)cam != camA()) return;
+    const bool afwScene=afwCapture && afwSl;
+    if ((aerCapture || afwScene) && cam && (u64)cam != camA()) return;
     const bool haveInputs = gl && mv && dz && cam && enabled.load();
-    if (!haveInputs && (!aerCapture || !csReady.load())) return;
+    if (!haveInputs && (!(aerCapture || afwScene) || !csReady.load())) return;
     if (!csInit.exchange(1)) { InitializeCriticalSection(&cs); csReady = 1; } else while (!csReady.load()) Sleep(0);
     EnterCriticalSection(&cs);
-    const u32 captureEpoch = aerCapture ? g_renderEpoch.load() : 0;
-    const u64 captureCut = aerCapture ? c_engineCuts.load() : 0;
-    if (aerCapture) {
+    const u32 captureEpoch = (aerCapture||afwCapture) ? g_renderEpoch.load() : 0;
+    const u64 captureCut = (aerCapture||afwCapture) ? c_engineCuts.load() : 0;
+    if (aerCapture || afwScene) {
         // A failed replacement for the same capture must not revive the earlier image.
         pendCopy = false;
-        if (slot[cur].cnt == cnt && slot[cur].eye == eye) slot[cur].aerSource = nullptr;
+        if (slot[cur].cnt == cnt && slot[cur].eye == eye) {
+            if(afwScene)slot[cur].afwSource=nullptr;
+            else slot[cur].aerSource=nullptr;
+        }
     }
     do {
         if (!haveInputs) break;
@@ -366,11 +512,16 @@ static void atVel(ID3D12GraphicsCommandList *gl, ID3D12Resource *mv, ID3D12Resou
         if (cam[0x6B7]) {
             const auto *rect = (const float *)(cam+0x6A4);
             const auto *nativeSize = (const unsigned *)(g_base+GV_RVA(0x1CC105C));
-            letterboxRows = aerCapture ? aerLetterboxRows(rect,(u32)md.Width,md.Height,nativeSize) : 0;
+            // Camera +0x6B7 is also set on every frame of a scripted
+            // letterbox. The allocation remains full-sized and the effects
+            // do not rebase the eye projection. Restrict the exception to
+            // a validated, centered, full-width native color/depth grid.
+            letterboxRows = (aerCapture || afwScene) ? aerLetterboxRows(rect,(u32)md.Width,md.Height,nativeSize,afwScene) : 0;
             if (!letterboxRows) { nSkipSub++; break; }
         }
         if (!targets((u32)md.Width, md.Height, mf)) break;
         bool okC = true; for (auto &c : mvCs) if (!c || c->GetDesc().Width != md.Width || c->GetDesc().Height != md.Height || c->GetDesc().Format != md.Format) {
+            ++afwInputGeneration;
             if (c) { taa::bury(c); c = nullptr; } slot[0].eye = slot[1].eye = -1; if (!tex(c, (u32)md.Width, md.Height, md.Format, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST)) { logf("DLSS AFW motion fix: vector copy image failed -> off"); okC = false; break; } }
         if (!okC) break;
         cur ^= 1;   // the next slot (the other keeps the tick before)
@@ -380,7 +531,11 @@ static void atVel(ID3D12GraphicsCommandList *gl, ID3D12Resource *mv, ID3D12Resou
         // Compare the native resource as an identity only. The engine owns its lifetime.
         S.aerSource = aerCapture && readable(cam + 0x7D8, sizeof(int)) && !*(const int *)(cam + 0x7D8) ? mv : nullptr;
         S.letterboxRows = letterboxRows; S.letterboxVerified = false;
-        S.aerDepth = aerCapture ? dz : nullptr; S.slEpoch=0;
+        S.haveRaster=afwScene && rasterUV && fabsf(rasterUV[0]*md.Width)<=.51f &&
+            fabsf(rasterUV[1]*md.Height)<=.51f;
+        if(S.haveRaster)memcpy(S.rasterUV,rasterUV,sizeof S.rasterUV);
+        S.afwSource=afwCapture && readable(cam+0x7D8,sizeof(int)) && !*(const int*)(cam+0x7D8) ? mv : nullptr;
+        S.aerDepth = (aerCapture||afwCapture) ? dz : nullptr; S.slEpoch=0;
         S.aerCamera = (u64)cam; S.aerEpoch = captureEpoch; S.aerCut = captureCut;
         S.eye = eye; S.cnt = cnt; S.nearM = nearM; S.seq = seqNext; S.rg = rg ? *rg : rigid::Set{}; pendCopy = true;
     } while (0);
@@ -405,14 +560,17 @@ static void setMotion(void *params, void **vt, ID3D12Resource *image, bool sl) {
     }
 }
 // Only the main full-grid evaluation can use the cinematic exception.
-static bool aerFullEvaluation(void *params, void **vt, const Slot &s, unsigned w, unsigned h, bool sl) {
+static bool fullEvaluation(void *params, void **vt, ID3D12Resource *capturedDepth, unsigned w, unsigned h, bool sl, bool afw=false) {
     using GetU = int (*)(void *,const char *,unsigned *);
     auto number = [&](const char *name,unsigned expected) {
         unsigned value=~0u;
-        return ((GetU)vt[12])(params,name,&value)==1 && value==expected;
+        const bool present=((GetU)vt[12])(params,name,&value)==1;
+        // Streamline may omit full-view defaults. For AFW the measured
+        // depth and color resources must still match the entire grid.
+        return afw && !present ? true : present && value==expected;
     };
     ID3D12Resource *depth=nullptr, *color=nullptr;
-    if (!vt[12] || !getImage(params,vt,"Depth",depth,sl) || !depth || depth!=s.aerDepth ||
+    if (!vt[12] || !getImage(params,vt,"Depth",depth,sl) || !depth || depth!=capturedDepth ||
         !getImage(params,vt,"Color",color,sl) || !color) return false;
     const auto grid=color->GetDesc();
     return grid.Width==w && grid.Height==h &&
@@ -424,7 +582,238 @@ static bool aerFullEvaluation(void *params, void **vt, const Slot &s, unsigned w
 // just before DLSS evaluates this eye (its command list): the pass over this frame's copies; DLSS pointed at the result when on. Returns the game's
 // vectors to put back after the evaluate (null = nothing changed)
 // mode: 0 AFW (applyOk = AFW with the eye chain), 1 AER left, 2 AER right (aerOk: alternate-eye without AFW, dlss_aer_object_fix), 3 AFW summed (0.22.75)
-static std::atomic<u32> moveSeq{0}; static std::atomic<u64> nMoveBit{0}; static ID3D12Resource *dummyZ = nullptr;   // 0.22.75 the depth copy (dep::seq) whose bit 4 was written
+static std::atomic<u64> moveSeq{UINT64_MAX}; static std::atomic<u64> nMoveBit{0}; static std::atomic<u64> fineSeq{UINT64_MAX}; static ID3D12Resource *dummyZ = nullptr;   // 0.22.75 the depth copy (dep::seq) whose bit 4 was written
+// Only the AFW Streamline path uses this pipeline. It consumes private copies
+// already made at AA_Velocity. No engine or NGX surface is ever written.
+static ID3D12PipelineState *markerPso=nullptr;
+static bool markerInit() {
+    if(markerPso)return true;
+    static bool attempted=false;
+    if(attempted)return false;
+    attempted=true;
+    HMODULE dc=GetModuleHandleW(L"d3dcompiler_47.dll");
+    auto compile=dc?(FnCompile)(void*)GetProcAddress(dc,"D3DCompile"):nullptr;
+    if(!compile)return false;
+    ID3DBlob *bl=nullptr,*err=nullptr;
+    if(FAILED(compile(kCs,sizeof kCs-1,"afw_marker",nullptr,nullptr,"mark","cs_5_0",0,0,&bl,&err))) {
+        logf("AFW marker: shader refused (%s)",err?(const char*)err->GetBufferPointer():"unknown");
+        if(err)err->Release();
+        return false;
+    }
+    if(err)err->Release();
+    D3D12_COMPUTE_PIPELINE_STATE_DESC desc{};desc.pRootSignature=rs;
+    desc.CS={bl->GetBufferPointer(),bl->GetBufferSize()};
+    auto hr=dev->CreateComputePipelineState(&desc,IID_PPV_ARGS(&markerPso));
+    bl->Release();
+    if(FAILED(hr)){logf("AFW marker: pipeline unavailable (0x%08lx)",(unsigned long)hr);return false;}
+    return true;
+}
+static Gate markerGate;
+static u64 markerPasses=0,markerWrites=0,markerCut=0,markerBegin=0;
+static u32 markerEpoch=0,markerSL=0;
+static u64 markerGrid=0;
+// Calibration usually takes 30 passes plus the readback delay. On a
+// single camera cut, recalibrate in four strong new passes if the device,
+// camera, eye chain and grid are unchanged. Never reuse old samples or
+// old motion. A mismatch falls through to the normal validation.
+struct AfwCutCheck {
+    u64 camera=0;
+    u32 width=0,height=0,frame=0;
+    int eye=-1;
+    bool pending=false;
+    void begin(bool eligible,const Slot& s,u32 w,u32 h) {
+        pending=eligible && s.aerCamera && camera==s.aerCamera && width==w && height==h;
+        camera=s.aerCamera;width=w;height=h;eye=-1;
+    }
+    void tick(const Slot& s,u32 w,u32 h) {
+        if(!pending)return;
+        if(s.aerCamera!=camera || width!=w || height!=h || !s.lr ||
+           memcmp(s.kEng,s.kOwn,sizeof s.kOwn) ||
+           (eye>=0 && (eye==s.eye || frame+1u!=(u32)s.cnt)))pending=false;
+        eye=s.eye;frame=(u32)s.cnt;
+    }
+    int sample(Gate& gate,u32 fa,u32 ok,bool fresh) {
+        if(!fresh){pending=false;return 0;}
+        int change=gateStep(gate,fa,ok);
+        if(!pending)return change;
+        if(change || fa<1000 || ok>fa || u64(ok)*5<u64(fa)*4)pending=false;
+        if(!pending || gate.reads<4)return change;
+        pending=false;
+        gate.state=1;gate.wFar=gate.wOk=0;gate.wReads=0;
+        return 1;
+    }
+};
+static AfwCutCheck cutCheck;
+static u32 markerTicket(u64 pass){return 1u+(u32)(pass&0x7fffffu);}
+// The API receives non-jittered current-minus-previous UV, converted by
+// Streamline to a pixel scale of -width, -height for NGX. A converted,
+// packed or otherwise different input cannot be safely reconstructed here.
+static bool afwNativeBasis(void *params,void **vt,u32 w,u32 h) {
+    if(!vt[0] || !readable(vt,15*sizeof(void*)) || !vt[14])return false;
+    using GetF=int(*)(void*,const char*,float*);
+    const auto get=(GetF)vt[14];
+    float x=0,y=0;
+    return get(params,"MV.Scale.X",&x)==1 && get(params,"MV.Scale.Y",&y)==1 &&
+           x==-float(w) && y==-float(h);
+}
+// Record successes separately from the marker gate. The two most recent
+// previous NGX evaluations must both describe this alternating history.
+struct AfwEvalTick {
+    u32 sequence=0,generation=0;
+    unsigned rows=0;
+    int eye=-1;
+    bool follows(u32 seq,u32 epoch,int e)const {
+        return generation==epoch && sequence+1u==seq && eye==1-e;
+    }
+};
+static thread_local AfwEvalTick afwLast[2]{};
+static thread_local unsigned afwActiveRows=0;
+static void afwEvaluated(u32 sequence,u32 generation,int eye,bool ok) {
+    afwLast[1]=afwLast[0];
+    afwLast[0]=ok ? AfwEvalTick{sequence,generation,afwActiveRows,eye} : AfwEvalTick{};
+}
+static void markStreamline(void *cmd,void *params,int eye,ID3D12Resource *z,u32 w,u32 h,u32 sequence,u32 generation,
+                           ID3D12Resource **saved=nullptr,bool cover=false) {
+    if(!cmd || !z || !generation || (unsigned)eye>1 || !enabled.load() || !moveBit.load() || !g_afw.load() ||
+       !params || !readable(params,sizeof(void*)) || !csReady.load()) return;
+    void **vt=*(void***)params;
+    if(!vt || !readable(vt,13*sizeof(void*)) || !vt[8] || !vt[12])return;
+    EnterCriticalSection(&cs);
+    do {
+        const Slot& s=slot[cur];
+        if(!ready || !pendCopy || !s.afwSource || !s.own || s.eye!=eye || s.seq!=sequence ||
+           (u32)s.cnt!=frameCtr() || s.aerEpoch!=g_renderEpoch.load() || s.aerCut!=c_engineCuts.load() ||
+           s.aerCamera!=camA() || w!=oW || h!=oH || !w || !h)break;
+        ID3D12Resource *motion=nullptr;
+        if(!getImage(params,vt,"MotionVectors",motion,true) || motion!=s.afwSource) {
+            static int noted=0;
+            if(noted++<2)logf("AFW marker: different motion input, skipping this evaluation");
+            break;
+        }
+        auto desc=z->GetDesc();
+        if(desc.Format!=DXGI_FORMAT_R32_TYPELESS || desc.Width!=w || desc.Height!=h ||
+           !(desc.Flags&D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) || !markerInit())break;
+        pendCopy=false;
+        const bool newGrid=markerGrid!=afwInputGeneration || cutCheck.camera!=s.aerCamera;
+        if(newGrid || generation!=markerSL || markerEpoch!=s.aerEpoch || markerCut!=s.aerCut) {
+            markerGrid=afwInputGeneration;
+            cutCheck.begin(!newGrid && generation==markerSL && markerEpoch==s.aerEpoch &&
+                markerGate.state==1 && markerCut+1==s.aerCut,s,w,h);
+            markerSL=generation; markerEpoch=s.aerEpoch; markerCut=s.aerCut;
+            markerBegin=markerPasses; markerGate={};
+        }
+        // The first 96 bytes of each readback slot belong to the original
+        // vector pass. Use independent indices in the unused tail so these
+        // samples can never be read by the original vector pass.
+        cutCheck.tick(s,w,h);
+        static_assert(kSlotBytes>=108,"independent AFW marker samples");
+        if(markerPasses-markerBegin>=8) {
+            const u32* sample=rbP+((markerPasses-8)%kSlots)*(kSlotBytes/4)+24;
+            const bool fresh=sample[2]==markerTicket(markerPasses-8);
+            int changed=cutCheck.sample(markerGate,sample[0],sample[1],fresh);
+            if(changed)logf("AFW marker: validation %d after %u passes, %llu/%llu background samples",
+                changed,markerGate.reads,(unsigned long long)markerGate.nOk,(unsigned long long)markerGate.nFar);
+        }
+        const bool write=markerGate.state==1;
+        const Slot& p=slot[cur^1];
+        afwActiveRows=s.letterboxRows;
+        bool basis=saved && enabled.load()==1 && sumOn.load() && s.lr &&
+            !memcmp(s.kEng,s.kOwn,48) && s.nearM>.0001f && s.nearM<10.f && afwNativeBasis(params,vt,w,h);
+        slot[cur].slEpoch=basis ? generation : 0;
+        const bool sum=basis && write && p.afwSource && p.slEpoch==generation && p.eye==1-eye &&
+            (u32)p.cnt+1u==(u32)s.cnt && p.seq+1u==sequence && p.aerCamera==s.aerCamera &&
+            p.aerEpoch==s.aerEpoch && p.aerCut==s.aerCut && p.letterboxRows==afwLast[0].rows &&
+            afwLast[0].follows(sequence,generation,eye) && afwLast[1].follows(sequence-1u,generation,1-eye);
+        auto *gl=static_cast<ID3D12GraphicsCommandList*>(cmd);
+        const u32 set=(setIdx++%kSets)*kPerSet;
+        auto at=[&](u32 i){auto handle=heap->GetCPUDescriptorHandleForHeapStart();handle.ptr+=(SIZE_T)(set+i)*step;return handle;};
+        D3D12_SHADER_RESOURCE_VIEW_DESC sv{};sv.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;
+        sv.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;sv.Texture2D.MipLevels=1;
+        sv.Format=oFmt;dev->CreateShaderResourceView(mvCs[cur],&sv,at(0));dev->CreateShaderResourceView(sum?mvCs[cur^1]:nullptr,&sv,at(2));
+        sv.Format=DXGI_FORMAT_R32_FLOAT;dev->CreateShaderResourceView(zTs[cur],&sv,at(1));dev->CreateShaderResourceView(sum?zTs[cur^1]:nullptr,&sv,at(3));
+        D3D12_UNORDERED_ACCESS_VIEW_DESC uv{};uv.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;
+        ID3D12Resource* output=sum ? outT[eye] : nullptr;
+        uv.Format=oFmt;dev->CreateUnorderedAccessView(output,nullptr,&uv,at(4));
+        uv.Format=DXGI_FORMAT_R32_UINT;dev->CreateUnorderedAccessView(write?z:nullptr,nullptr,&uv,at(6));
+        uv.ViewDimension=D3D12_UAV_DIMENSION_BUFFER;uv.Buffer.NumElements=3;
+        dev->CreateUnorderedAccessView(stB,nullptr,&uv,at(5));
+        float k[kNK]{};
+        memcpy(k,s.kEng,sizeof s.kEng);
+        k[12]=(float)w;k[13]=(float)h;k[14]=1.f/w;k[15]=1.f/h;
+        k[16]=minPx>0.f?minPx:2.5f*h/2160.f;
+        k[17]=rangeM>.01f?s.nearM/rangeM:1e30f;
+        k[18]=minPx>0.f?minPx:.5f*k[16];k[20]=write?1.f:0.f;
+        k[25]=(float)s.letterboxRows;
+        k[26]=(float)markerTicket(markerPasses);
+        // ou.w is local to the marker shader. Require the validated
+        // alternating history and never override an explicit threshold.
+        k[27]=sum && cover && minPx<=0.f ? s.nearM : 0.f;
+        if(sum) {
+            k[19]=1.f;k[21]=fmaxf(.16f,minPx*minPx);k[22]=.5f*k[17];
+            k[23]=p.nearM/s.nearM;k[24]=cover?1.f:0.f;
+            // Intersection of this eye's current and previous picture
+            // with the intervening eye. All three are validated full grids.
+            k[30]=fmaxf(k[25],fmaxf((float)p.letterboxRows,(float)afwLast[1].rows));
+            if(s.haveRaster && p.haveRaster) {
+                k[28]=p.rasterUV[0]-s.rasterUV[0];
+                k[29]=p.rasterUV[1]-s.rasterUV[1];
+            }
+            k[31]=1.5f/s.nearM; // z * ov.w = 1.5 m / view-space distance
+            memcpy(k+36,s.kLR,48);memcpy(k+48,p.kEng,48);
+            barrier(gl,mvCs[cur^1],D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            barrier(gl,zTs[cur^1],D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            barrier(gl,output,outSt[eye],D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        }
+        barrier(gl,mvCs[cur],D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        barrier(gl,zTs[cur],D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        barrier(gl,stB,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);
+        gl->CopyBufferRegion(stB,0,zeroB,0,8);
+        barrier(gl,stB,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        if(write)barrier(gl,z,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+        ID3D12DescriptorHeap* hs[]{heap};
+        gl->SetDescriptorHeaps(1,hs);gl->SetComputeRootSignature(rs);gl->SetPipelineState(markerPso);
+        auto gpu=heap->GetGPUDescriptorHandleForHeapStart();gpu.ptr+=(UINT64)set*step;
+        gl->SetComputeRoot32BitConstants(0,sum?kNK:28,k,0);gl->SetComputeRootDescriptorTable(1,gpu);
+        gl->SetComputeRootConstantBufferView(2,cbR->GetGPUVirtualAddress());
+        const u32 tile=write?8:128;
+        gl->Dispatch((w+tile-1)/tile,(h+tile-1)/tile,1);
+        if(write) {
+            barrier(gl,z,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COMMON);
+            fineSeq=k[27]>0.f ? u64(sequence) : UINT64_MAX;
+            moveSeq=sequence;
+            if(s.letterboxRows) {
+                static unsigned noted[2]{};
+                if(noted[eye]<2 && (sum || !noted[eye])) {
+                    ++noted[eye];
+                    logf("AFW cinematic guides: eye %d frame %u protected rows %u/%u history %d",
+                         eye,(u32)s.cnt,s.letterboxRows,h,sum);
+                }
+            }
+            if(++markerWrites==1)logf("AFW marker: writing native motion at %ux%u",w,h);
+        }
+        if(sum) {
+            barrier(gl,mvCs[cur^1],D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
+            barrier(gl,zTs[cur^1],D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
+            barrier(gl,output,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            outSt[eye]=D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+            setMotion(params,vt,output,true);
+            ID3D12Resource* check=nullptr;
+            if(getImage(params,vt,"MotionVectors",check,true) && check==output) {
+                *saved=motion;
+                static unsigned announced[2]{};
+                if(!announced[eye]++)
+                    logf("AFW SL motion: validated two-tick object history %ux%u eye %d, frame %u",w,h,eye,(u32)s.cnt);
+            } else setMotion(params,vt,motion,true);
+        }
+        barrier(gl,mvCs[cur],D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
+        barrier(gl,zTs[cur],D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
+        barrier(gl,stB,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        gl->CopyBufferRegion(rbB,(markerPasses%kSlots)*kSlotBytes+96,stB,0,12);
+        barrier(gl,stB,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
+        ++markerPasses;
+    }while(false);
+    LeaveCriticalSection(&cs);
+}
 static ID3D12Resource *before(void *cmd, void *params, int eye, bool applyOk, bool aerOk, ID3D12Resource *zPub = nullptr, u32 zW2 = 0, u32 zH2 = 0, u32 slEpoch = 0) {
     const bool sl = slEpoch!=0;
     if (!cmd || !params || !csReady.load() || !readable(params, 8)) return nullptr; void **vt = *(void ***)params; if (!vt || !readable(vt, 16 * 8)) return nullptr;
@@ -433,6 +822,7 @@ static ID3D12Resource *before(void *cmd, void *params, int eye, bool applyOk, bo
     do {
         if (!ready || !pendCopy || !mvCs[cur] || !zTs[cur]) { nSkipStash++; break; }
         Slot &S = slot[cur]; const Slot &P = slot[cur ^ 1];
+        if (!aerOk && S.letterboxRows) {pendCopy=false;break;} // no alternate direct NGX subrect
         if (aerOk) {
             if (!S.aerSource || (u32)S.cnt != frameCtr() || S.aerCamera != camA() ||
                 S.aerEpoch != g_renderEpoch.load() || S.aerCut != c_engineCuts.load()) {
@@ -444,7 +834,7 @@ static ID3D12Resource *before(void *cmd, void *params, int eye, bool applyOk, bo
         if (aerOk) {
             // An unrelated evaluation may arrive first. Keep this copy for its owner.
             if (mv != S.aerSource) { nSkipStash++; break; }
-            const bool grid = (!sl && !S.letterboxRows) || aerFullEvaluation(params,vt,S,oW,oH,sl);
+            const bool grid = (!sl && !S.letterboxRows) || fullEvaluation(params,vt,S.aerDepth,oW,oH,sl);
             if (sl) {
                 // Only an evaluated, matching left can donate to Streamline.
                 // A switch of preset/resolution or a reset invalidates this pair.

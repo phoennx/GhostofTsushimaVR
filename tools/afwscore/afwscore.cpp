@@ -3,7 +3,12 @@
 //   afwscore --selftest                         the synthetic scene checks (no capture needed; part of every build)
 // Set AFW_RESOLVE=3 and AFW_S_TRACE=ref,x,y,width,height,step for selected pixels in one stored resolve-3 reference.
 // R3_PIXEL records the CPU source choice. local_error_lsb is its maximum RGB error against the captured GPU pixel.
-// For each reference (an eye's native image T, the other eye's image of the same frame A, the eye's own older image B):
+// For each reference, T is a native image, A the other eye at the same pair tag, B an older image of T's eye.
+// AFW_INPUT reports the real render and pose-ticket separation in alternating mode. A is newer than T on
+// one phase and older on the other. Motion between them contributes to the score even for an exact warp.
+// Use stationary captures for stereo ground truth and compare turn/arm stress cases within each phase.
+// Raster phase is the signed depth lookup offset in texels. Zero can mean no applied correction. It is
+// independent of head motion. No capture pose is a measurement of the physical headset at scan-out.
 //   CPU   = afwref.h's warp of A (+ B) to T's pose and frustum - the shader transliterated
 //   GPU   = the host's own warp of the same inputs, saved in the capture
 //   agree = the share of pixels where CPU and GPU are within 3 LSB in every channel (the gate: the CPU mirror reproduces today's warp)
@@ -13,6 +18,7 @@
 #include "afwref.h"
 #include "afwseed.h"   // N-AFW-2 resolve 3 (the guide's seed maps + ladder)
 #include "afwcapfmt.h"
+#include "../afw_capture_tail.h"
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -136,6 +142,51 @@ static void lateRef(const Image &T, const Image &Bi, const Src &sb, float lsb, b
                 s0.mean(R_NEAR), s0.mean(R_EDGE), s0.mean(R_ALL), s1.mean(R_NEAR), s1.mean(R_EDGE), s1.mean(R_ALL), s2.mean(R_NEAR), s2.mean(R_EDGE), s2.mean(R_ALL), s1.mean(R_FLOOR), s2.mean(R_FLOOR));
             if (okAll) { const Score *ss[3] = {&s0, &s1, &s2}; for (int j = 0; j < 3; j++) for (int q = 0; q < 4; q++) { lateTot[j].sum[q] += ss[j]->sum[q]; lateTot[j].n[q] += ss[j]->n[q]; } lateRefs++; }
             if (pngDir) { std::string base = std::string(pngDir) + "/" + std::to_string(r) + "_late"; png(base + "_full.png", W, H, of.c.data()); png(base + "_cheap.png", W, H, oc.c.data()); } } }
+// Capture v1 stores the shared slot flags. GV_SLOT_AFW_SECOND marks the
+// second render, independently of physical eye order or ticket cadence.
+// Keep this offline tool portable (gotvr_shared.h includes Windows types).
+static void describeAfwInput(size_t id,const CapHdr& h,const CapRef& r,const std::vector<Image>& images) {
+    if(!h.afwOn || h.mode!=4) return;
+    auto image=[&](int i) -> const CapImg* {
+        return i>=0 && size_t(i)<images.size() && images[i].m.ok ? &images[i].m : nullptr;
+    };
+    const CapImg *a=image(r.imgA), *t=image(r.imgT), *b=r.hasB ? image(r.imgB) : nullptr;
+    printf("  AFW_INPUT r%zu", id);
+    if(!a || !t || (r.hasB && !b) || a->eye>1 || t->eye>1 || t->eye!=uint32_t(r.dstEye) ||
+       a->eye==t->eye || (b && b->eye!=t->eye)) {
+        puts(" unavailable (missing or inconsistent images)");
+        return;
+    }
+    constexpr uint32_t second=256u;
+    auto delta=[](uint32_t x,uint32_t y) -> long long {
+        const uint32_t diff=x-y;
+        return diff<0x80000000u ? (long long)diff : (long long)diff-0x100000000LL;
+    };
+    printf(" eye %u | pair tag A/T %u/%u",t->eye,a->frame,t->frame);
+    if(a->frame==t->frame && ((a->flags^t->flags)&second)) {
+        auto actual=[=](const CapImg& x){return x.frame+((x.flags&second)?1u:0u);};
+        printf(" | renders A/T %u/%u A-T %+lld",actual(*a),actual(*t),delta(actual(*a),actual(*t)));
+        if(b) printf(" B %u A-B %+lld",actual(*b),delta(actual(*a),actual(*b)));
+    } else printf(" | renders unknown (no distinct pair phase)");
+    printf(" | pose tickets A/T %u/%u",a->ticket,t->ticket);
+    if(a->ticket && t->ticket) printf(" A-T %+lld",delta(a->ticket,t->ticket));
+    if(b) {
+        printf(" B %u",b->ticket);
+        if(a->ticket && b->ticket) printf(" A-B %+lld",delta(a->ticket,b->ticket));
+    }
+    // Report only the constants the recorded R3 GPU warp actually used.
+    if(h.hostVer>=1902 && r.reserved[0]==3u && b) {
+        auto phase=[&](const char* name,const CapImg& x,int off) {
+            const double dx=double(r.k[off])*x.dW,dy=double(r.k[off+4])*x.dH;
+            if(x.dFrame==x.frame && x.dW && x.dH && fabs(dx)<=.7501 && fabs(dy)<=.7501)
+                printf(" %s(%+.4f,%+.4f)",name,dx,dy);
+            else printf(" %s(unknown)",name);
+        };
+        printf(" | applied depth offset px");
+        phase("A",*a,11);phase("B",*b,31);
+    }
+    puts("");
+}
 static Score gTotGpu3; static int gRefs3 = 0, gChecked = 0;   // gChecked: references whose mirror is their mirror (audit 0018 note 6e)   // audit 2317 note 8: the GPU resolve 3 references summed apart
 static int runFile(const char *path, const char *pngDir, int &refsOut, Score &totGpu, Score &totCpu, double &agreeMin) {
     FILE *f = fopen(path, "rb"); if (!f) { printf("%s: cannot open\n", path); return 1; }
@@ -153,12 +204,14 @@ static int runFile(const char *path, const char *pngDir, int &refsOut, Score &to
     { int bad = 0; for (size_t i = 0; i < im.size(); i++) if (!im[i].m.ok) bad++; if (bad) printf("  WARNING: %d of %zu images have ok 0 - their slot was overwritten while it was copied (no caphold): image and pose may not belong together; this capture cannot be scored (R3-4)\n", bad, im.size()); }
     for (size_t r = 0; r < rf.size(); r++) { const float *k = rf[r].k; auto dist = [](const float *a, const float *b) { return sqrtf((a[0]-b[0])*(a[0]-b[0]) + (a[1]-b[1])*(a[1]-b[1]) + (a[2]-b[2])*(a[2]-b[2])); }; auto ang = [](const float *a, const float *b) { float d = 0; for (int i = 0; i < 3; i++) d += a[4 + i] * b[4 + i] + a[8 + i] * b[8 + i] + a[12 + i] * b[12 + i]; return acosf(std::min(1.0f, std::max(-1.0f, (d - 1.0f) / 2.0f))) * 57.2958f; }; printf("  ref %zu: dst eye %d A img %d B img %d T img %d | A-D %.1f mm %.2f deg | B-D %.1f mm %.2f deg\n", r, rf[r].dstEye, rf[r].imgA, rf[r].imgB, rf[r].imgT, 1000.0f * dist(k, k + 40), ang(k, k + 40), 1000.0f * dist(k + 20, k + 40), ang(k + 20, k + 40)); }
     // 0.18.62 R3-5: the trailer (afwcapfmt.h CapTrailer + nRef x CapRefX) - the held source's two records, the model's reason, rule 2's grips
-    using afwcap::CapRefX; using afwcap::CapTrailer; std::vector<CapRefX> rx; { const size_t tsz = sizeof(CapTrailer) + (size_t)h.nRef * sizeof(CapRefX); if (b.size() >= tsz) { CapTrailer tr; memcpy(&tr, b.data() + b.size() - tsz, sizeof tr);
-        if (!memcmp(tr.magic, "GVCAPRC2", 8) && tr.nRef == h.nRef) { rx.resize(h.nRef); memcpy(rx.data(), b.data() + b.size() - tsz + sizeof tr, (size_t)h.nRef * sizeof(CapRefX)); } } }
+    using afwcap::CapRefX;
+    const auto tail=afwcap::readTail(b,at,rf);
+    const auto& rx=tail.records;
     if (!rx.empty()) for (size_t r = 0; r < rx.size(); r++) { const CapRefX &x = rx[r]; static const char *rn[7] = {"matrix", "XR: no anchor", "XR: basis", "XR: turn", "XR: eye", "XR: camera", "?"};
         const double dmm = 1000.0 * sqrt((x.bUsed.p[0] - x.bOwn.p[0]) * (x.bUsed.p[0] - x.bOwn.p[0]) + (x.bUsed.p[1] - x.bOwn.p[1]) * (x.bUsed.p[1] - x.bOwn.p[1]) + (x.bUsed.p[2] - x.bOwn.p[2]) * (x.bUsed.p[2] - x.bOwn.p[2]));
         double qd = 0, n1 = 0, n2 = 0; for (int i = 0; i < 4; i++) { qd += (double)x.bUsed.q[i] * x.bOwn.q[i]; n1 += (double)x.bUsed.q[i] * x.bUsed.q[i]; n2 += (double)x.bOwn.q[i] * x.bOwn.q[i]; } qd = fabs(qd) / sqrt(n1 * n2 > 0 ? n1 * n2 : 1.0);
         printf("  ref %zu records: held source used %s, %.2f mm / %.3f deg from its own published pose | rule 2 grips mask %u (reach %.1f m)\n", r, x.reason == 0xFFFFFFFFu ? "as published (resolve 1, no model)" : rn[std::min<uint32_t>(x.reason, 6)], dmm, 2.0 * acos(std::min(1.0, qd)) * 57.29578, x.gripMask, x.reach); }
+    for(size_t i=0;i<rf.size();++i) describeAfwInput(i,h,rf[i],im);
     if (getenv("AFW_HDRONLY")) return 0;
     afwseed::PixelProbe probe;
     int traceReference = -1;
@@ -220,10 +273,22 @@ static int runFile(const char *path, const char *pngDir, int &refsOut, Score &to
             const bool hA = !noHero && (A.m.flags & 16u) != 0u, hB = !noHero && (B->m.flags & 16u) != 0u;   // GV_SLOT_HEROBIT (16)
             Mv VS; float fS = 0.0f; if (!B->mv.empty() && getenv("AFW_S_MV")) { VS.w = (int)B->m.mvW; VS.h = (int)B->m.mvH; VS.p = B->mv.data(); fS = ((float)(int)(T.m.frame - B->m.frame) / 2.0f) / (B->m.mvSpan ? (float)B->m.mvSpan : 1.0f); }
             afwseed::GripT gt; if (!rx.empty() && gRes == 3u && rx[r].gripMask) { const CapRefX &x = rx[r]; gt.mask = x.gripMask; gt.reach = x.reach; memcpy(gt.q, x.gq, sizeof gt.q); memcpy(gt.a, x.ga, sizeof gt.a); memcpy(gt.b, x.gb, sizeof gt.b); }   // 0.18.62 the capture's grips
+            if(R.reserved[5]==afwcap::ownershipTag)scf.ownership=R.reserved[6]&15u;
+            if(const char* v=getenv("AFW_S_OWNERSHIP"))scf.ownership=strtoul(v,nullptr,0)&15u;
+            afw_surface::Pair material{};
+            if(scf.ownership&8u) {
+                if(okAll && hA && hB && (A.m.flags&8u) && (R.reserved[2]&1u) &&
+                   scf.enabled(afw_live::MovingWorld) &&
+                   afwcap::restoreMaterial(tail,r,R,getenv("AFW_S_AGE_MS"),material)) {
+                    scf.material=&material;
+                    scf.surfaceAgeMs=material.j[0].h[3];
+                } else scf.ownership&=~8u;
+            }
             scf.edgeRefine=h.hostVer>=1891; scf.handsStill=h.hostVer>=1890 && !rx.empty() && rx[r].reserved[3]!=0; scf.safeFill = h.hostVer >= 1889; scf.worldEdges = h.hostVer >= 1887; if(const char* v=getenv("AFW_S_WORLD_EDGES")) scf.worldEdges=atoi(v)!=0; scf.heldMoveBit = h.hostVer >= 1886 && (R.reserved[2] & 1u); Out os; afwseed::SStats ss;
             const bool traceThis = int(r) == traceReference;
             afwseed::warpS(R.k, sa, sb, hA, hB, scf, os, ss, VS.w ? &VS : nullptr, fS, gt.mask ? &gt : nullptr,
                            traceThis && okAll ? &probe : nullptr);
+            if(scf.material)printf("    RESOLVE3 material age %.3f ms, relit %llu pixels\n",scf.surfaceAgeMs,(unsigned long long)ss.relit);
             const Score s3 = score(os.c.data(), T.c.data(), G, lsb);
             if (gRes == 3u && gLay && tHero) {   // audit 0018 note 6c: with the layer the hands are the layer's; the agreement over T's non-hero texels is the mirror's check there
                 uint64_t k3 = 0, nn = 0; for (size_t i = 0; i < n; i++) { if (heroT[i]) continue; nn++; float m = 0; for (int q = 0; q < 3; q++) m = std::max(m, fabsf(quant(os.c[3 * i + q], lsb) - gpu[3 * i + q])); if (m <= 3.01f * lsb) k3++; }
@@ -240,7 +305,7 @@ static int runFile(const char *path, const char *pngDir, int &refsOut, Score &to
             printf("    RESOLVE3 inputs: fences A %llu B %llu T %llu (A %s T), B-T %.1f mm, held motion %s\n", (unsigned long long)A.m.fence, (unsigned long long)B->m.fence, (unsigned long long)T.m.fence, A.m.fence < T.m.fence ? "before" : "after", 1000.0 * sqrt(pow(B->m.pose.p[0] - T.m.pose.p[0], 2) + pow(B->m.pose.p[1] - T.m.pose.p[1], 2) + pow(B->m.pose.p[2] - T.m.pose.p[2], 2)), VS.w ? "poses + vectors" : "poses only");
             printf("    RESOLVE3 refinement: %.3f maps per pixel (early-out %.2f px)\n", ss.px ? (double)ss.maps / (double)ss.px : 0.0, scf.early); { const double P = ss.px ? (double)ss.px : 1.0; printf("    RESOLVE3 compose profile (per pixel): maps F main %.3f H main %.3f | rescue tried F %.3f H %.3f, its maps F %.3f H %.3f, taken F %.4f H %.4f | stale tests %.3f | mesh cells grid 4 %llu grid 2 %llu\n", ss.mapsMain[0] / P, ss.mapsMain[1] / P, ss.resTry[0] / P, ss.resTry[1] / P, ss.mapsRes[0] / P, ss.mapsRes[1] / P, ss.resWin[0] / P, ss.resWin[1] / P, ss.staleTests / P, (unsigned long long)ss.cells4, (unsigned long long)ss.cells2); } printf("    ghost RESOLVE3 (seed maps + ladder): near %.3f  edge %.3f  all %.3f  | floor %.3f   (hero bit A %d B %d; seeds F %llu H %llu, sheets %llu; rescued %llu, stale %llu)\n", s3.mean(R_NEAR), s3.mean(R_EDGE), s3.mean(R_ALL), s3.mean(R_FLOOR), (int)hA, (int)hB,
                 (unsigned long long)ss.seeds[0], (unsigned long long)ss.seeds[1], (unsigned long long)ss.sheetSeeds, (unsigned long long)ss.rescued, (unsigned long long)ss.stale);
-            static const char *cn[8] = {"F hands", "H world", "F world", "H fallback", "H hands unseen", "fill", "near-miss", "none"}; double e3[8] = {}, e1[8] = {}; uint64_t c3[8] = {}, ce[8] = {}, tot = 0;
+            static const char *cn[8] = {"F hand color", "H world", "F world", "H fallback", "H hand color (matched or unseen)", "fill", "near-miss", "none"}; double e3[8] = {}, e1[8] = {}; uint64_t c3[8] = {}, ce[8] = {}, tot = 0;
             auto er = [&](const float *w, size_t i) { return (fabsf(quant(w[3 * i], lsb) - T.c[3 * i]) + fabsf(quant(w[3 * i + 1], lsb) - T.c[3 * i + 1]) + fabsf(quant(w[3 * i + 2], lsb) - T.c[3 * i + 2])) * (255.0f / 3.0f); };
             for (size_t i = 0; i < n; i++) { const int q = std::min<int>(os.src[i], 7); c3[q]++; if (!G.edge[i]) continue; e3[q] += er(os.c.data(), i); e1[q] += er(o.c.data(), i); ce[q]++; tot++; }
             split("RESOLVE3", os.c.data());

@@ -2,6 +2,8 @@
 #define wWinMain unusedHostEntry
 #include "../mod/src/host.cpp"
 #undef wWinMain
+#include "afw_capture_tail.h"
+#include "afw_seed_archive.h"
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -73,17 +75,6 @@ int main(int argc,char**argv){
  if(sizeof hdr+size_t(hdr.nImg)*sizeof(afwcap::CapImg)+size_t(hdr.nRef)*sizeof(afwcap::CapRef)>bytes.size())return 3;
  std::vector<afwcap::CapImg> meta(hdr.nImg);std::vector<afwcap::CapRef> refs(hdr.nRef);
  size_t off=sizeof hdr;memcpy(meta.data(),bytes.data()+off,meta.size()*sizeof(meta[0]));off+=meta.size()*sizeof(meta[0]);memcpy(refs.data(),bytes.data()+off,refs.size()*sizeof(refs[0]));off+=refs.size()*sizeof(refs[0]);
- std::vector<afwcap::CapRefX> recorded;
- const size_t trailerSize=sizeof(afwcap::CapTrailer)+refs.size()*sizeof(afwcap::CapRefX);
- if(bytes.size()>=off+trailerSize){
-   const auto *tail=bytes.data()+bytes.size()-trailerSize;
-   afwcap::CapTrailer trailer;
-   memcpy(&trailer,tail,sizeof trailer);
-   if(!memcmp(trailer.magic,"GVCAPRC2",8)&&trailer.ver==1&&trailer.nRef==refs.size()){
-     recorded.resize(refs.size());
-     memcpy(recorded.data(),tail+sizeof trailer,recorded.size()*sizeof(recorded[0]));
-   }
- }
  puts("creating D3D12 device");ck(D3D12CreateDevice(nullptr,D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&dev)));
  puts("device ready");D3D12_COMMAND_QUEUE_DESC qd{};qd.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;ck(dev->CreateCommandQueue(&qd,IID_PPV_ARGS(&queue)));
  for(auto&a:alloc)ck(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&a)));
@@ -96,14 +87,42 @@ int main(int argc,char**argv){
  // Allocation can be larger than the valid published depth viewport.
  if(!m.dW || !m.dH || m.dW>m.zW || m.dH>m.zH)return 4;
  src[i].cam.dW=m.dW;src[i].cam.dH=m.dH;
+ src[i].coverBit=(m.flags&GV_SLOT_COVERBIT)!=0;
  off+=cb+zb+mb;}
+ const auto tail=afwcap::readTail(bytes,off,refs);
+ const auto& recorded=tail.records;
  g_afwResolve=3;g_afwNativeHands=0;g_afwR3Grid=3;g_afwR3Early=.5f;g_afwRebaseH=1;afw::r3::rebase=1;
  if(!afw::init(DXGI_FORMAT_R8G8B8A8_UNORM))return 6;afw::views(texGen,tex,dtex,texFmt,nullptr);
 
  auto *currentResolve=afw::psoR3, *currentSeeds=afw::psoS3;
+ bool comparisonIndexed=true;
+ afw::r3::SeedRows archivedRows;
+ D3D12_INDEX_BUFFER_VIEW currentRows{};
  if(const char*path=getenv("AFW_BENCH_SHADER")) {
   FILE*f=fopen(path,"rb");if(!f)return 8;fseek(f,0,SEEK_END);long len=ftell(f);rewind(f);std::string code(len,'\0');fread(&code[0],1,len,f);fclose(f);
   HMODULE dc=LoadLibraryW(L"d3dcompiler_47.dll");auto compile=(afw::FnCompileA)(void*)GetProcAddress(dc,"D3DCompile");
+  comparisonIndexed=code.find("SV_CullDistance")!=std::string::npos;
+  afw::r3::seedRows.indexedShader=comparisonIndexed;
+  if(afw_seed_archive::threePerColumn(code.c_str())) {
+    if(!afw::r3::seedRows.init() || !archivedRows.init())return 8;
+    D3D12_RANGE noRead{};void* data=nullptr;
+    ck(archivedRows.resource->Map(0,&noRead,&data));
+    afw_seed_archive::fillThree(static_cast<uint16_t*>(data));
+    archivedRows.resource->Unmap(0,nullptr);
+    currentRows=afw::r3::seedRows.view;
+    afw::r3::seedRows.view=archivedRows.view;
+  }
+  // The host emits one instance per row. Let archived comparison shaders
+  // reconstruct their original flat vertex index, never repeat just row 0.
+  if(code.find("SV_InstanceID")==std::string::npos){
+   const std::string signature="SV3 seedvs(uint vid : SV_VertexID) {";
+   const auto offset=code.find(signature);
+   if(offset==std::string::npos){puts("Unrecognized comparison seed vertex signature");return 8;}
+   code.replace(offset,signature.size(),
+     "SV3 seedvs(uint vid : SV_VertexID, uint row : SV_InstanceID) {"
+     " vid += 6u * row * (uint)((r3dsz(r3src()).x + r3g() - 1) / r3g());");
+   puts("Adapting archived seed vertex indices to instanced rows");
+  }
   ID3DBlob*blob[4]{};const char*entry[]={"vs","ps3","seedvs","seedps"};
   for(int i=0;i<4;i++){ID3DBlob*error=nullptr;auto hr=compile(code.data(),code.size(),"comparison",nullptr,nullptr,entry[i],i==0||i==2?"vs_5_0":"ps_5_0",1u<<15,0,&blob[i],&error);if(FAILED(hr)&&error)printf("%s",(char*)error->GetBufferPointer());ck(hr);}
   D3D12_GRAPHICS_PIPELINE_STATE_DESC p{};p.pRootSignature=afw::rs;p.VS={blob[0]->GetBufferPointer(),blob[0]->GetBufferSize()};p.PS={blob[1]->GetBufferPointer(),blob[1]->GetBufferSize()};p.BlendState.RenderTarget[0].RenderTargetWriteMask=p.BlendState.RenderTarget[1].RenderTargetWriteMask=15;p.SampleMask=~0u;p.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;p.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;p.RasterizerState.DepthClipEnable=TRUE;p.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;p.NumRenderTargets=2;p.RTVFormats[0]=DXGI_FORMAT_R8G8B8A8_UNORM;p.RTVFormats[1]=DXGI_FORMAT_R32_FLOAT;p.SampleDesc.Count=1;
@@ -116,6 +135,20 @@ int main(int argc,char**argv){
  D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;D3D12_RESOURCE_DESC d{};d.Dimension=D3D12_RESOURCE_DIMENSION_TEXTURE2D;d.Width=r.W;d.Height=r.H;d.DepthOrArraySize=1;d.MipLevels=1;d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.SampleDesc.Count=1;d.Flags=D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;ID3D12Resource*out=nullptr;ck(dev->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_RENDER_TARGET,nullptr,IID_PPV_ARGS(&out)));
  printf("capture metadata host%u ref%zu %ux%u A%d B%d target%d: source cameras, current policy, no game concurrency\n",hdr.hostVer,ri,r.W,r.H,r.imgA,r.imgB,r.imgT);
  if(r.reserved[3]==0x50335231u)g_r3Policy.disabled=r.reserved[4];
+ if(r.reserved[0]==3){
+   // Color stays on its camera grid. Depth, movement and coverage follow
+   // their own raster offsets from this exact reference.
+   a.rasterUV[0]=r.k[11];a.rasterUV[1]=r.k[15];
+   b.rasterUV[0]=r.k[31];b.rasterUV[1]=r.k[35];
+   g_afwTSkipMoving=(r.reserved[2]&1u)!=0;
+   g_afwTrans=r.k[75]>0;
+ }
+ unsigned ownership=r.reserved[5]==afwcap::ownershipTag ? r.reserved[6]&15u:0u;
+ if(const auto* value=getenv("AFW_BENCH_OWNERSHIP"))ownership=strtoul(value,nullptr,0)&15u;
+ afw_surface::Pair material{};
+ if((ownership&8u) && (!(r.reserved[2]&1u) ||
+     !afwcap::restoreMaterial(tail,ri,r,getenv("AFW_BENCH_AGE_MS"),material)))ownership&=~8u;
+ g_r3Policy.ownership=ownership;
  if(const char *footprint=getenv("AFW_BENCH_WORLD_FOOTPRINT"))
    g_r3Policy.set("afw_r3_world_color_footprint",atoi(footprint)!=0);
  printf("resolve disabled policy %u\n",g_r3Policy.disabled);
@@ -123,8 +156,10 @@ int main(int argc,char**argv){
  if(!recorded.empty()&&r.reserved[0]==3){
    const auto &ref=recorded[ri];
    if(ref.reason!=UINT32_MAX)memcpy(&b.cam.pose,&ref.bUsed,sizeof ref.bUsed);
+   afw::grips.material=material;
    afw::grips.mask=ref.gripMask&3u;
    afw::grips.still=ref.reserved[3]!=0;
+   afw::grips.quiet=afw_quiet::single(ownership&3u);
    memcpy(afw::grips.q,ref.gq,sizeof ref.gq);
    memcpy(afw::grips.a,ref.ga,sizeof ref.ga);
    memcpy(afw::grips.b,ref.gb,sizeof ref.gb);
@@ -133,7 +168,9 @@ int main(int argc,char**argv){
    printf("recorded grips mask=%u still=%u right_delta=%.3f mm\n",
           afw::grips.mask,(unsigned)afw::grips.still,1000.0f*sqrtf(dx*dx+dy*dy+dz*dz));
  }
- if(const char* mode=getenv("AFW_BENCH_GRIPS")){afw::grips.mask=3;afw::grips.still=!strcmp(mode,"still");for(int h=0;h<2;h++){afw::grips.q[h][3]=1;afw::grips.a[h][0]=afw::grips.b[h][0]=h?.25f:-.1f;afw::grips.a[h][1]=afw::grips.b[h][1]=-.25f;afw::grips.a[h][2]=afw::grips.b[h][2]=-.4f;if(!afw::grips.still)afw::grips.b[h][0]+=.01f;}printf("grips %s active\n",mode);}
+ if(const char* mode=getenv("AFW_BENCH_GRIPS")){
+   // Synthetic poses replace the captured rig, including rotation and material.
+   afw::grips={};afw::grips.mask=3;afw::grips.still=!strcmp(mode,"still");for(int h=0;h<2;h++){afw::grips.q[h][3]=1;afw::grips.a[h][0]=afw::grips.b[h][0]=h?.25f:-.1f;afw::grips.a[h][1]=afw::grips.b[h][1]=-.25f;afw::grips.a[h][2]=afw::grips.b[h][2]=-.4f;if(!afw::grips.still)afw::grips.b[h][0]+=.01f;}printf("grips %s active\n",mode);}
  const int trials=ab?12:1;
  std::vector<double> rebuildSamples[2], resolveSamples[2];
  std::vector<uint32_t> referenceColor,referenceDepth;
@@ -141,6 +178,8 @@ int main(int argc,char**argv){
    if(shaderAb){
      afw::psoR3=alternate?comparisonResolve:currentResolve;
      afw::psoS3=alternate?comparisonSeeds:currentSeeds;
+     afw::r3::seedRows.indexedShader=!alternate || comparisonIndexed;
+     if(archivedRows.resource)afw::r3::seedRows.view=alternate?archivedRows.view:currentRows;
    }
    g_r3Policy.set("afw_r3_stale_center_early",staleCenterAb && alternate);
  };

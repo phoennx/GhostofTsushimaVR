@@ -38,7 +38,27 @@ struct ID3D12Resource {};
 static bool g_zSF=true;
 static std::atomic<int> g_zPhase{0},g_camEye{0};
 static bool streamlineHistory(){return false;}
+struct ID3D12GraphicsCommandList {};
+static bool mvApplyOk(){return false;}
+namespace dep {
+static ID3D12Resource *scratch=nullptr;
+static std::atomic<ID3D12Resource *> zRes{};
+static std::atomic<u32> seq{}, captureRenderFrame{};
+static u32 sw=0,sh=0;
+}
+namespace trans {
+static std::atomic<u64> coverSeq{UINT64_MAX};
+static std::atomic<int> enabled{0};
+static void onEvalParams(void*){assert(false);}
+static void fold(void*,void*,u32,u32){assert(false);}
+static void invalidateCover(){assert(false);}
+}
 namespace mvfix {
+static std::atomic<int> moveBit{0};
+static std::atomic<u64> moveSeq{UINT64_MAX};
+static bool fullEvaluation(void*,void**,void*,u32,u32,bool,bool){assert(false);return false;}
+static void markStreamline(void*,void*,int,void*,u32,u32,u32,u32,ID3D12Resource**,bool){assert(false);}
+static void afwEvaluated(u32,u32,int,bool){assert(false);}
 static std::atomic<int> enabled{1},aerFix{1};
 static ID3D12Resource *before(void*,void*,int,bool,bool,ID3D12Resource*,u32,u32,u32){assert(false);return nullptr;}
 static void after(void*,ID3D12Resource*,bool){assert(false);}

@@ -32,13 +32,46 @@ inline constexpr Entry entries[] = {
     {"afw_r3_world_color_footprint",WorldColorFootprint,true},
     {"afw_r3_fresh_hand_owns",FreshHandOwns,true},
 };
+// Only ps3 is specialized. The seed draws always consume dynamic bits 13..16.
+// Coupled to AFW_R3_DEFAULT in xrafw3.inc. Any mask or policy change retains ps3.
+// depthLayer bit 1 is the persistent AFW request (gvDepthLayerBits).
+// Menu and theater suppress afwOn. The format PSOs can be built there
+// first and cached for the whole session. Never key preparation solely on
+// the transient display mode. Draw eligibility is still checked per image.
+constexpr bool prepareDefaultShader(bool active,long depthLayer) {
+    return active || (depthLayer&2L)!=0;
+}
+constexpr uint32_t specializedFlags = 0x083c1800u;
+constexpr bool useDefaultShader(uint32_t disabled,bool maskA,bool maskB,bool layer) {
+    return !layer && maskA && maskB && disabled==(specializedFlags & ~6144u);
+}
+// hprm2.w in layer-free resolve 3 only. Keep these switches separate
+// from the fully allocated PS/seed bitfield and its specialization.
+inline constexpr Entry ownershipEntries[] = {
+    {"afw_r3_quiet_grip",3u,true},
+    {"afw_r3_torso",4u,true},
+    {"afw_r3_surface",8u,true}
+};
 struct Policy {
     // Zero enables every experiment. To reproduce the installed225/99
     // policy, additionally disable the later RowContinuation correction.
     uint32_t disabled=ColumnFill|DiagonalFill|MovingOwn|ForegroundLastResort|RescueMissOnly;
+    uint32_t ownership=15u;
+    uint32_t ownershipBits(uint32_t gripMask,bool still,uint32_t quiet) const {
+        if(gripMask!=3u || !enabled(MovingWorld))return 0;
+        return ownership & (4u | (!still && (quiet==1u || quiet==2u) ? quiet:0u));
+    }
+    // With transparency enabled a one-sided mask disables the pair's
+    // coverage test. Keep known covered pixels out of surface transfers.
+    bool surfaceEnabled(bool transparency,bool freshCover,bool heldCover) const {
+        return (ownership&8u) && enabled(MovingWorld) && (!transparency || freshCover==heldCover);
+    }
     bool enabled(uint32_t bit) const { return !(disabled&bit); }
     bool set(const char* key,int value) {
         if(!key || (value!=0 && value!=1))return false;
+        for(const auto& e:ownershipEntries)if(!std::strcmp(key,e.key)) {
+            if(value)ownership|=e.bit;else ownership&=~e.bit;return true;
+        }
         for(const auto& e:entries)if(!std::strcmp(key,e.key)) {
             if(value)disabled&=~e.bit;else disabled|=e.bit;return true;
         }

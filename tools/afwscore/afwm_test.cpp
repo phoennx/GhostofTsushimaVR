@@ -56,6 +56,22 @@ int main() {
     {const float a[4]={0,0,0,1}, b[4]={0,0,0,1.0001f}, bad[4]={NAN,0,0,1}, zero[4]={};
      const bool ok=qAngDeg(a,b)<1e-6f && qAngDeg(a,bad)==180 && qAngDeg(a,zero)==180;
      printf("normalized angle and invalid-quaternion checks: %s\n",ok?"PASS":"FAIL");fails+=!ok;}
+    // A real camera looking steeply down. The nearby basis vectors are
+    // quantised at this world position. Translation must not add a turn.
+    {
+        const Anc b={{-183071.5f,-280703.6875f,-399.87665f},
+            {-15.296875f,0,98.828125f, 98.8125f,0,15.28125f, 0,100,0},true};
+        auto a=b;a.o[0]=-183072.84375f;a.o[1]=-280699.f;a.o[2]=-399.07904f;
+        const Pose x={{.187562f,.7034438f,.65532577f,-.20133395f},{.02715425f,1.7f,-.01693065f}};
+        Pose y{};float c[3][3]{};
+        bool ok=rebase(x,b,a,y,c,true) && !memcmp(x.q,y.q,sizeof x.q) &&
+            fabsf(y.p[0]+.02122868f)<1.e-5f && fabsf(y.p[1]-1.69202375f)<1.e-5f &&
+            fabsf(y.p[2]+.01082264f)<1.e-5f;
+        for(int i=0;i<3;++i)for(int j=0;j<3;++j)ok&=c[i][j]==(i==j?1.f:0.f);
+        Res pose{};decide(x,b,y,x,x,a,x,true,pose);
+        ok&=pose.reason==kMatrix && !memcmp(x.q,pose.inA.q,sizeof x.q);
+        printf("identical measured axes under 49 mm motion: %s\n",ok?"PASS":"FAIL");fails+=!ok;
+    }
     {Anc a=anchor(0,0,0,0,0);for(int i=0;i<3;i++)a.L[i*3+2]+=.2f*a.L[i*3];
      const bool ok=basisDeg(a)>75;printf("sheared anchor rejected: %s\n",ok?"PASS":"FAIL");fails+=!ok;}
     printf("%s (%d failed)\n", fails ? "FAIL" : "ALL PASS", fails); return fails ? 1 : 0; }

@@ -20,7 +20,7 @@ start=s.index('static bool swordApply(');end=s.index('static std::atomic<u64> nA
 t=s[start:end]
 pose_input=block(s,s.index('struct SwordPoseInput {'))+';'
 owner=t[t.index('    const auto& sp=jobSword.value;'):t.index('    const float *N =')]
-assert 'solveArms(nd, pose, cnt, jobApplied, poseFrame, &handTime,jobSword)' in s
+assert 'solveArms(nd, pose, cnt, armFacing, poseFrame, &handTime,jobSword)' in s
 assert 'swordApply(nd,pose,cnt,jobSword,wipeSample,' in s
 gate=block(t,t.index('    if (sp.state == sword::S_SHEATHED ||'))
 sheathed=block(t,t.index('    if (gbMode && sp.state == sword::S_SHEATHED)'))
@@ -61,7 +61,7 @@ static struct{void subtree(int,int,int){}}contactItems;
 static std::atomic<int> g_cineCur{0},g_gameCamView{0};
 struct SwordPub{avatar_rig::Owner owner{};bool carrySheath=false;int32_t sourceRecenter=0;int joint=591,blade=592,gameBlade=637,state=sword::S_DRAWN;};
 // This fixture uses a belt-mounted case; carried palette replay is exercised in scabbard_skin_test.py.
-static void rememberCarriedSteel(u8*,const float*,int,const SwordPub&){}
+static void rememberCarriedSteel(u8*,const float*,int,const SwordPub&,bool){}
 static SwordPub publication;static int publicationIndex=0;
 static avatar_rig::Owner current{0x1000,1,655};
 static avatar_rig::Owner rigOwner(u8*,int cnt){auto r=current;r.joints=cnt;return r;}
@@ -100,7 +100,7 @@ static bool render(u8*nd,float*pose,int cnt,wipe::SteelAnchor* wipeSteel=nullptr
  const auto Pb=fing::fromPose(pose+size_t(b)*16);fing::Aff PbI{};
  if(!fing::inv(Pb,PbI))return false;
  const auto Mt=fing::mul(delta,Pb);
- const auto publishContact=[](int){};
+ const auto publishContact=[](int){};const auto fitReturnHand=[](){return false;};
 @NATIVE_WRITE@
  return moveSub(b,delta);
 }

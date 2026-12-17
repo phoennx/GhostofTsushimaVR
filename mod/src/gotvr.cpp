@@ -30,7 +30,13 @@
 #include "world_ui_saved_class.h"
 #include "MinHook.h"
 #include "gotvr_shared.h"
+#include "occ_rect.h"
 #include "afw_frame.h"
+#include "afw_surface.h"
+#include "afw_pose_signal.h"
+#include "afw_grip_quiet.h"
+#include "afw_anchor_point.h"
+#include "afw_hud.h"
 #include "spectator_game.h"
 #include "headwear_motion.h"
 #include "render_tracking.h"
@@ -79,6 +85,7 @@ static int g_dlssPreferredMode=1; // dlss_per_eye, retained even when starting w
 static std::atomic<bool> g_graphicsApplied{false}; // after this point native menu edits own registry reads/writes
 #include "render_size_startup.h"
 #include "even_pace.h"
+#include "aer_pacing.h"
 #include "theatre_pacing.h"
 #include "subtitle_route.h"
 static float g_bowZeroM = 25.0f;   /* 29 Nov bow_zero_m (gotvr.ini, read only): the distance the arrow is sighted in at; 0 = the game's own aim distance, as before */
@@ -91,6 +98,7 @@ static float g_bowZeroM = 25.0f;   /* 29 Nov bow_zero_m (gotvr.ini, read only): 
 #include "shadow_history_copy.h"
 #include "shadow_pair_policy.h"
 #include "locomotion_action.h"
+#include "dodge_recovery.h"
 #include "roll_body.h"
 #include "scripted_activity.h"
 #include "scene_transition.h"
@@ -111,13 +119,17 @@ static float g_bowZeroM = 25.0f;   /* 29 Nov bow_zero_m (gotvr.ini, read only): 
 #include "ladder_policy.h"
 #include "native_glyph_probe.h"
 #include "world_ui_frame.h"
+#include "activity_ui.h"
+#include "spring_prompt.h"
 #include "world_ui_pieces.h"   // 27 Nov one copy of every HUD pixel in the world; the look-at piece's size
 #include "grip_relative.h"
 #include "headwear_ids.h"
 #include "headwear_runtime.h"
+#include "haiku_body.h"
+#include "haiku_timing.h"
 
 typedef uint64_t u64; typedef uint32_t u32; typedef uint8_t u8;
-#define GOTVR_VERSION "0.22.225-GoTVRRelease-0.3"   /* 0.22.199: the bow HUD rects restored (the automatic fit had saved a wrong arrow panel - the white box) and no longer rewritten (world_ui_bow_fit 0); combat back to 0.22.197 (0.22.198 commented out, owner 13:02); bow_grab_m 0.32; in a fight the sheathe catch x2 (angle / window) and the tip x3 (migrated once); sheathing feedback - light while the blade slides in / out, heavy when it is home; 0.22.198: owner 12:51 - invulnerable right before the strike (the last lead ms of the wind-up), through the strike and through the combo (every later blow, its recovery, 700 ms between blows); the wind-up before that open; the perfect-parried enemy never protected in the perfect parry's window; 0.22.197: owner 12:33 - enemy protection ONLY during combos (every blow after the first, and up to 700 ms between its blows), no strike / wind-up / "right before it lands" protection, the perfect-parried enemy never protected inside the perfect parry's window; 0.22.196: the owner's INI is the default - vr_level_roll default 0 again (no migration); 0.22.195: vr_level_roll default 1 (N9 route B, the daylight census clean; migrated once, vr_level_roll_v 3), afw_hero_mask default 1 (owner B: the drawn mask from session start); 0.22.194: owner C - the other eye's transparents layer (afw_other_trans) runs under afw_anchor_rebase too (resolve 3); 0.22.193: near.txt levelmargin N (N9 research, live); 0.22.192: N9 route B (owner 20:42) - vr_level_roll: the roll out of the game camera up to vr_level_roll_margin_deg (20; the rest stays in the render), the frustum widened ONCE by the margin (the same projection every frame), LEVELROLL/s; 0.22.191: audit 0321 note 6 - AFWANC/s printed from the worker's once-a-second block (was: the publish path); 0.22.190: audit 0214 FIX 7 - afw_hero_mask (default 0 until its capture pair): with native hands 0, nhero draws twin A alone and publishes the hero bit (resolve 3's drawn mask) without the layer; the fault self-test with it and the _v 3 migration's three cases; 0.22.189: audits 0120 / 0121 - AFWGRIP/s printed from the worker's once-a-second block (was: the publish path), its "without" counts only VR images; 0.22.188: OWNER'S ORDER (AFW directive 2026-11-05 20:10) - afw_native_hands default 0 (migrated once: afw_native_hands_v 3 writes 0), afw_anchor_rebase default 1 (resolve 3, now the default, needs it); 0.22.187: audit 0018 FIX 1 - Ctrl+Alt+F2 sets the wanted size only with a live change left (a refused press no longer leaves it for the game's next own recompute); DRES: a refused step ends its trials (no live size change left) instead of judging one never made; 0.22.186: R3-3 (guide 4.7) - each AFW eye image published with the controller grips its hands were posed from (shared v33, GvSlotX::grip), for resolve 3 rule 2's rigid move (host 0.18.61); AFWGRIP/s; 0.22.185: one live render-size change per session (render_size_live_max, default 1) - a second one froze the game 3 of 3 times in alternate-eye (DRES's step back up at 0.22.184 and 0.22.178, Ctrl+Alt+F2 with DRES off); DRES keeps the size in effect when none is left; 0.22.184: R3-3 last step (guide trap 21, audit 2119 FIX 3) - the drawn hero mask as DLSS's bias-current-colour mask reopened from 4621105 with audit 1921 notes 7-9 (dlss_hero_bias, default 0; 1 the guide's rule, 2 + the trail band along mvfix's vectors, 5 the all-1 control); 0.22.183: R3-2 (AFW directive 2026-11-05) - each eye image published with its raw XR pose and the world anchor it was composed on (shared v32; the host's resolve 3 motion model, afwmotion.h); 0.22.179-0.22.182 were research builds, reverted; 0.22.178: audit 0413 FIX 1 (the native-hands fault latch read again), HANDTICK/s behind near.txt handtick; N10 the stop hold (fp_body_stop_hold, fp_body_slew_dps); N9 scan v2; 0.22.177: N9 research - near.txt ptclscan (where the particle passes take the camera basis from); 0.22.176: 0.22.176: N-AFW-1 - afw_native_hands 1 by default again (migrated once, afw_native_hands_v 2); 0.22.175: 0.22.175: N2 - HANDTICK/s, the hand targets per eye tick against the head centre; 0.22.174: 0.22.174: enemies invulnerable while their melee attack strikes, in a combo and right before it lands (first wind-up open); no enemy guard while it attacks; a plain parry opens only that enemy for 2 hits / 4 s, a block opens nothing; the anti-stun-lock block follows the game's plan; no anti-stun-lock / telegraph on an enemy one blow from death; 0.22.173: 0.22.173: vr_level_roll OFF again (the shadows glitched); DRES judges by the rate the game could make (its own time per pair), not the paced one; 0.22.172: the pair cap follows the headset again by default, with the render size stepping down (and back up) to make that rate - conservatively (render_size_dynamic 1, _min, _step); xr_game_fps_cap_display 0 = the fixed 58 cap; 0.22.171: the head's roll out of the render (vr_level_roll 1: smoke / fog sprites stay upright); the pair cap back to 58 (xr_game_fps_cap_display 0); 0.22.170: Way of the Flame - every VR blow for the 7 s the blade burns (flame_vr_hits 0 = no limit); 0.22.169: Way of the Flame on VR blows - after an ignite the next 3 blows within 7 s carry the game's two fire tags (flame_vr_fire / _lit_ms / _hits); 0.22.168: the native hands off by default (afw_native_hands 0); 0.22.167: research - near.txt sfclk <hex>: the same-frame right render keeps chosen clock fields (S2 rain / leaves in one eye); 0.22.166: AFW - Jin's arms, the katana, the bow, ghost weapons and anything held drawn natively for the warped eye in the same tick (afw_native_hands 1, nhero.h): their batches drawn again with eye B's / eye A's camera into two private depths, the hero bit in the published depth, eye B's hero depth in a layer (GV_LAYER_HERO) - host 0.18.43 builds the hands from it; 0.22.165: near.txt "caphold MS" (no eye image published for MS ms: clean AFW captures) and "stick LX LY RX RY MS" - the simulator's thumbsticks held for MS ms (research: AFW captures while Jin walks / turns), applied once per change; 0.22.164: research, all off by default - S2 leaves test (debug_s2_leaves: S2LV lines - the probed renderer's objects per eye and pass, its class, the right eye's pass-44 verdict; s2_right_pass44 1 / 2: the right eye's pass 44 left out / drawn with pass 45) and the Way of the Flame flat record test (debug_flame_record: FLAMEREC lines + gotvr_flame_rec.txt - the record fields only lit blows carry); 0.22.163: AFW - the motion-vector source (W2) on by default inside AFW (afw_temporal 1); 0.22.162: S2 research - PEDIFF/10s (debug_particle_census): every pass's items by renderer type, the biggest left / right differences; 0.22.161: S2 research - PEDETAIL/10s (debug_particle_census): the renderer types in passes 43-46 per eye; 0.22.160: AER - each eye its own volumetric fog / smoke history by default (fog_per_eye_aer 1; with fog_per_eye 1 - the owner's INI): no more fog and smoke offset per eye; 0.22.159: fog_per_eye_aer - the per-eye volumetric fog history in alternate-eye pairs (smoke / fog offset per eye); FOG/10s runs by eye; 0.22.158: stereo run - A3 attempt 3 (debug_pass_gpu_timing): each pass's GPU time on its own command list and its CPU recording time between binds, per eye of its render - the shadow views' cost per eye (GPUPASS bylist). 0.22.157: stereo run - W2 afw_temporal (each eye image's motion vectors published, shared block v31). 0.22.156: stereo run - S2 stereo_frozen_clock_keep (the frozen tick keeps chosen clock fields). 0.22.155: stereo run - A3 the per-pass bind table for every view with the depth target. 0.22.154: stereo run - A2 xr_game_fps_cap_display (the pair cap follows the display rate). 0.22.153: the anti-stun-lock block falls back to the roll of before when no telegraph went out or the game refused Blocked. 0.22.152: the anti-stun-lock is the game's own block (enemy_stunlock_block 1): after 2 hits in a row the enemy is armed, your next swing sends the telegraph and the game is handed Blocked first for Jin's attack on it - it plays its block; your blade's blow is blocked. The sheath tip radius x2 in a fight (sword_combat_sheathe_tip_mult); the blade wipe tolerances 14 / 22 cm, 35 deg (wipe_enter_cm / wipe_leave_cm / wipe_cross_deg). 0.22.151: hybrid / enhanced_physical - no damage while your blocked / parried attack still meets your blade and for 300 ms after its LAST contact (was: its first); a touch on the body is a clash only with the blade on the weapon at that touch (parry_offense_clash_cm 10), not a pass near it earlier in the stroke. 0.22.150: the telegraph (the game's light attack at your swing - its own guard decision and block animation) at any health (enemy_guard_no_telegraph_hp 0) but only at an enemy whose guard tag is up (enemy_guard_tel_needs_guard 1); its own hit never reaches the game, a killing one neither. 0.22.149: hybrid / enhanced_physical - no damage to an enemy for parry_post_defence_ms (300) from the first contact of the attack you blocked / parried (any speed), and nothing dropped for having defended after it (the stumbling / defended guards and the same-stroke rule are timing-mode only); a guarded blow also plays the enemy's own block reaction learned from the game's real blocks, with the clang (enemy_guard_break_after, off by default). 0.22.148: an enemy's guard breaks when its roll away is refused or its guard meter is spent (no endless blocking); a face-turn under way finishes (up to 3 s). 0.22.147: enhanced_physical / hybrid: your blade on the blow's line defends (the weapon estimate missed spear / blue hits), the "before its wind-up" rule removed; the stumbling / defended-blow guards back in hybrid and enhanced_physical (physical alone has none). 0.22.146: parry_contact_mode enhanced_physical (swept blade-vs-weapon test, the blades must cross, held-across block at the hit frame, a parry only for a swing begun after the wind-up, the stroke that met the weapon cannot cut, impact haptics). 0.22.145: parry_contact_mode timing (the 0.22.144 rules, the default) / hybrid / physical. 0.22.144: the enemy weapon found from the enemy rig's own layout (right hand 579, elbow 571, left hand 544, weapon joint 648 - from 6 RIGDUMPs), the blade along the weapon joint's x. 0.22.143: RIGDUMP reads the character itself as its model in flat (0.22.142 found no model there). 0.22.142: Ctrl+Shift+F10 (flat or VR) logs the nearest enemy's skeleton and Jin's (RIGDUMP) and runs the weapon finder on it. 0.22.141: the enemy rig's arm-joint shift searched -12..+12 with a RIGSHIFT diagnostic (the enemy weapon was never found). 0.22.140: the telegraph's own hit never reaches the game (no second hit sound / spark / reaction after your blow); an enemy's AI is held off only while our dodge action still runs (no T-pose after it); while you swing, an attacker 15 deg+ off your view is not parried when another enemy is nearer the middle of your view. 0.22.139: a held katana survives the game's katana joint going missing for up to 1.5 s (it sheathed itself in combat); the kunai hip zone out to your right side and back, never in front of you or toward the middle; a touch made by the stroke that is meeting that enemy's attack is a deflect (no damage) unless the swing began 150 ms after the attack's first contact (perfect-parry counters unchanged). 0.22.138: Y with both hands on the katana refused again (0.22.137 undone) and the left Y kept the stance button two-handed - a refused press no longer reaches the game as its light attack with the game's arms. 0.22.137: dodges face the headset (body follow up to 30 m/s); the move direction holds while you look down; the hilt grab widens from any movement and lingers as you stop; our sidestep held 1.6 s; a real swing within 55 cm of a downed enemy's body lands (one per swing); crawlers get the finisher from a swing near them; enemy_guard_mode 1 keeps the game's real guard (no emulated one). 0.22.135: enemy_guard_mode 1 blocks only by the game's decision; a combo's next blow after your parry is protected again; message-path blows knock and sound too; the mask retake off. 0.22.134: a crawling enemy at 0 health is the blade's target and your touch asks the game for its finisher. 0.22.133: the hit sound has the enemy's own sounds of a real blow too (on the struck enemy); no face-turn to an enemy over 250 cm away; the 0.22.122 parry-stroke drop off; a standoff strike knocks both hands. 0.22.132: the hit sound is a real blow's whole set of sounds on Jin's objects (sound_hit_set) with its context, at their own timing. 0.22.131: HITREC - every sound / switch / value / state around each real blow of Jin's and each of yours, with flat hotkeys to replay the whole blow, play its sounds one at a time and keep the one that is the hit sound; hit rumble twice as strong, an enemy block four full knocks. 0.22.130: perfect-parry counters back to 0.22.116e (a swing 20 ms after counts) and the parry rules kept apart from them; a cut after a parry needs a swing 150 ms after it again; the drawn-sword standing mask lets a crouch / stand-up through; the hit sound gets the switches / values the game sets before Jin\'s real blows. 0.22.129: sound_hit_event takes up to 4 sounds (id,joint;...) - all posted for each blow of yours that lands. 0.22.128: a blow the game blocks (enemy_guard_mode 1) plays the block clang - the learned one on Jin's joint, unless the game played its own. 0.22.127: the cut sound of your blows - learned from Jin's real blows (the telegraph's light attack, stance moves, finishers) against yours, saved as sound_hit_event, posted on each blow of yours that lands. 0.22.126: a katana blow the game takes (health down) knocks both hands at once (right full, left 0.7); HITFX lines - each landed blow logs the enemy AI state, whether Jin's sounds were silenced, the hit rumble sent and every sound the game posted around it (log only). 0.22.125: the hit record back to one buffer (0.22.120's ring removed). 0.22.124: saved hit records / templates locked (cbt_rec_lock 1). 0.22.123: 0.22.122b's node-turn compensation of the drawn body off again; the game-guard telegraph off in the owner's INI. (b: the drawn body keeps facing your head while the game turns Jin to his run direction; the parry face-turn follows an enemy that stumbles to your other side) 0.22.122: hit / block rumble held through the game's own rumble; no cut on any enemy inside a block / parry stroke; a wider target for a body on the ground. 0.22.121: the game guard decision read from Jin's attack result / the telegraph's own hit (no plan hooks in VR), no telegraph at an enemy a light attack could kill, a killing telegraph hit left to the game, no held blows; a cut after a parry needs a new swing 250 ms after it; a hard rumble when an enemy blocks; the assassinate button chains the next assassination. 0.22.120: no L1 + R1 from grips held as a flat-style mapping begins (the Dance of Wrath by itself); a lost standoff presses no more strikes; a real swing is never refused as "the enemy moved into the blade"; a ring of hit-record buffers. 0.22.119: the game's own guard decision for your blows (enemy_guard_mode, off by default; guard.h): a swing toward an enemy around you that is not attacking and not just parried presses the game's light attack, its own hits are zeroed, and the outcome the game plans for Jin's attack (0xB150C0 / 0xC7E2F0) blocks, dodges or lands your blow. 0.22.118: the item wheel - Photo mode, Call horse, Play flute (Heal on a quick press, Recenter on the headset / F11); an old five-option list in gotvr.ini moved once (GoTVRHost 0.18.29 draws it in the Ghost of Tsushima style). 0.22.117: guard research (flat, debug_guard_research): GRES CONTACT / RECORD lines, Ctrl+Shift+Y drops Jin's own hit records. 0.22.116e: the held model given the drawn hand's place before the frozen right tick. 0.22.116d: a held model's previous world made its world (the frozen right tick drew it from there - a tick behind). 0.22.116c: the right eye given back the held model's place each render (throw_hand_reput); the game's aim 5 deg lower (throw_arc_game_lower_deg). 0.22.116: no crash when DLSS is switched off mid game (the released DLSS colour); the aimed ghost weapons no longer parked through the wind-up (the game threw them from 200 m under Jin); sticky / smoke bombs start at your throwing hand as it is; no swing whoosh at the unsheathe / with the hand on the sheath; a swing that rumbles always gets a whoosh unless a loud one just played; aimed ghost weapons followed in flight (GWFLY); a gadget drop logs its measured speed. 0.22.115: a held throwable gets its own rigid motion vectors (with the hand it rides), both eyes - the right eye no longer drags it behind the hand; your headset grips are the defaults. 0.22.114: held models detached from their joint while in the hand (both eyes the same); the bombs' and wind chime's grips and finger curls; the firecracker's thumb never closes; the THROW gadget parked (not hidden) through the wind-up and while only the bow is up. 0.22.113: the game thread places held models where the hand was last drawn (both eyes, jumping); grips restored; the pouch ticks; the blowgun kick as a struck spring, an uneven buzz, the left rumble from the breath start; sticky / smoke bombs at your throw speed. 0.22.112: held throwables' LOCAL place written with their world (the same in both eyes, riding the hand when jumping); the thumb shut round held throwables (not the firecracker); the blowgun shot rumble held through the game rumble; the blowgun kicks on a shot and buzzes while the breath is held; the THROW gadget hidden while only the bow is in hand; HLPROBE research. 0.22.111: a ghost weapon thrown while the game's arc shows goes onto that arc (whatever the swing). 0.22.110: the game's landing spot hidden with its arc (throw_hide_landing); near.txt sqz / xyb - the simulator's grip and X / Y (research). 0.22.109: native rendering the default again (AFW shelved); the bow / blowgun choice is your last X / Y only - the game's reading is never followed (it flipped the grip as the bow was taken and mid-draw). 0.22.108: AFW - the other eye's transparents re-rendered every tick (Plan B: passes 45 .. 56 for the warped eye in the R1 second run, afw_other_trans) and the near-pass research (afw_near_pass 2), shared block v30; all off by default; was: 0.22.107 */
+#define GOTVR_VERSION "0.22.244-GoTVRRelease-0.4"   /* 0.22.199: the bow HUD rects restored (the automatic fit had saved a wrong arrow panel - the white box) and no longer rewritten (world_ui_bow_fit 0); combat back to 0.22.197 (0.22.198 commented out, owner 13:02); bow_grab_m 0.32; in a fight the sheathe catch x2 (angle / window) and the tip x3 (migrated once); sheathing feedback - light while the blade slides in / out, heavy when it is home; 0.22.198: owner 12:51 - invulnerable right before the strike (the last lead ms of the wind-up), through the strike and through the combo (every later blow, its recovery, 700 ms between blows); the wind-up before that open; the perfect-parried enemy never protected in the perfect parry's window; 0.22.197: owner 12:33 - enemy protection ONLY during combos (every blow after the first, and up to 700 ms between its blows), no strike / wind-up / "right before it lands" protection, the perfect-parried enemy never protected inside the perfect parry's window; 0.22.196: the owner's INI is the default - vr_level_roll default 0 again (no migration); 0.22.195: vr_level_roll default 1 (N9 route B, the daylight census clean; migrated once, vr_level_roll_v 3), afw_hero_mask default 1 (owner B: the drawn mask from session start); 0.22.194: owner C - the other eye's transparents layer (afw_other_trans) runs under afw_anchor_rebase too (resolve 3); 0.22.193: near.txt levelmargin N (N9 research, live); 0.22.192: N9 route B (owner 20:42) - vr_level_roll: the roll out of the game camera up to vr_level_roll_margin_deg (20; the rest stays in the render), the frustum widened ONCE by the margin (the same projection every frame), LEVELROLL/s; 0.22.191: audit 0321 note 6 - AFWANC/s printed from the worker's once-a-second block (was: the publish path); 0.22.190: audit 0214 FIX 7 - afw_hero_mask (default 0 until its capture pair): with native hands 0, nhero draws twin A alone and publishes the hero bit (resolve 3's drawn mask) without the layer; the fault self-test with it and the _v 3 migration's three cases; 0.22.189: audits 0120 / 0121 - AFWGRIP/s printed from the worker's once-a-second block (was: the publish path), its "without" counts only VR images; 0.22.188: OWNER'S ORDER (AFW directive 2026-11-05 20:10) - afw_native_hands default 0 (migrated once: afw_native_hands_v 3 writes 0), afw_anchor_rebase default 1 (resolve 3, now the default, needs it); 0.22.187: audit 0018 FIX 1 - Ctrl+Alt+F2 sets the wanted size only with a live change left (a refused press no longer leaves it for the game's next own recompute); DRES: a refused step ends its trials (no live size change left) instead of judging one never made; 0.22.186: R3-3 (guide 4.7) - each AFW eye image published with the controller grips its hands were posed from (shared v33, GvSlotX::grip), for resolve 3 rule 2's rigid move (host 0.18.61); AFWGRIP/s; 0.22.185: one live render-size change per session (render_size_live_max, default 1) - a second one froze the game 3 of 3 times in alternate-eye (DRES's step back up at 0.22.184 and 0.22.178, Ctrl+Alt+F2 with DRES off); DRES keeps the size in effect when none is left; 0.22.184: R3-3 last step (guide trap 21, audit 2119 FIX 3) - the drawn hero mask as DLSS's bias-current-colour mask reopened from 4621105 with audit 1921 notes 7-9 (dlss_hero_bias, default 0; 1 the guide's rule, 2 + the trail band along mvfix's vectors, 5 the all-1 control); 0.22.183: R3-2 (AFW directive 2026-11-05) - each eye image published with its raw XR pose and the world anchor it was composed on (shared v32; the host's resolve 3 motion model, afwmotion.h); 0.22.179-0.22.182 were research builds, reverted; 0.22.178: audit 0413 FIX 1 (the native-hands fault latch read again), HANDTICK/s behind near.txt handtick; N10 the stop hold (fp_body_stop_hold, fp_body_slew_dps); N9 scan v2; 0.22.177: N9 research - near.txt ptclscan (where the particle passes take the camera basis from); 0.22.176: 0.22.176: N-AFW-1 - afw_native_hands 1 by default again (migrated once, afw_native_hands_v 2); 0.22.175: 0.22.175: N2 - HANDTICK/s, the hand targets per eye tick against the head centre; 0.22.174: 0.22.174: enemies invulnerable while their melee attack strikes, in a combo and right before it lands (first wind-up open); no enemy guard while it attacks; a plain parry opens only that enemy for 2 hits / 4 s, a block opens nothing; the anti-stun-lock block follows the game's plan; no anti-stun-lock / telegraph on an enemy one blow from death; 0.22.173: 0.22.173: vr_level_roll OFF again (the shadows glitched); DRES judges by the rate the game could make (its own time per pair), not the paced one; 0.22.172: the pair cap follows the headset again by default, with the render size stepping down (and back up) to make that rate - conservatively (render_size_dynamic 1, _min, _step); xr_game_fps_cap_display 0 = the fixed 58 cap; 0.22.171: the head's roll out of the render (vr_level_roll 1: smoke / fog sprites stay upright); the pair cap back to 58 (xr_game_fps_cap_display 0); 0.22.170: Way of the Flame - every VR blow for the 7 s the blade burns (flame_vr_hits 0 = no limit); 0.22.169: Way of the Flame on VR blows - after an ignite the next 3 blows within 7 s carry the game's two fire tags (flame_vr_fire / _lit_ms / _hits); 0.22.168: the native hands off by default (afw_native_hands 0); 0.22.167: research - near.txt sfclk <hex>: the same-frame right render keeps chosen clock fields (S2 rain / leaves in one eye); 0.22.166: AFW - Jin's arms, the katana, the bow, ghost weapons and anything held drawn natively for the warped eye in the same tick (afw_native_hands 1, nhero.h): their batches drawn again with eye B's / eye A's camera into two private depths, the hero bit in the published depth, eye B's hero depth in a layer (GV_LAYER_HERO) - host 0.18.43 builds the hands from it; 0.22.165: near.txt "caphold MS" (no eye image published for MS ms: clean AFW captures) and "stick LX LY RX RY MS" - the simulator's thumbsticks held for MS ms (research: AFW captures while Jin walks / turns), applied once per change; 0.22.164: research, all off by default - S2 leaves test (debug_s2_leaves: S2LV lines - the probed renderer's objects per eye and pass, its class, the right eye's pass-44 verdict; s2_right_pass44 1 / 2: the right eye's pass 44 left out / drawn with pass 45) and the Way of the Flame flat record test (debug_flame_record: FLAMEREC lines + gotvr_flame_rec.txt - the record fields only lit blows carry); 0.22.163: AFW - the motion-vector source (W2) on by default inside AFW (afw_temporal 1); 0.22.162: S2 research - PEDIFF/10s (debug_particle_census): every pass's items by renderer type, the biggest left / right differences; 0.22.161: S2 research - PEDETAIL/10s (debug_particle_census): the renderer types in passes 43-46 per eye; 0.22.160: AER - each eye its own volumetric fog / smoke history by default (fog_per_eye_aer 1; with fog_per_eye 1 - the owner's INI): no more fog and smoke offset per eye; 0.22.159: fog_per_eye_aer - the per-eye volumetric fog history in alternate-eye pairs (smoke / fog offset per eye); FOG/10s runs by eye; 0.22.158: stereo run - A3 attempt 3 (debug_pass_gpu_timing): each pass's GPU time on its own command list and its CPU recording time between binds, per eye of its render - the shadow views' cost per eye (GPUPASS bylist). 0.22.157: stereo run - W2 afw_temporal (each eye image's motion vectors published, shared block v31). 0.22.156: stereo run - S2 stereo_frozen_clock_keep (the frozen tick keeps chosen clock fields). 0.22.155: stereo run - A3 the per-pass bind table for every view with the depth target. 0.22.154: stereo run - A2 xr_game_fps_cap_display (the pair cap follows the display rate). 0.22.153: the anti-stun-lock block falls back to the roll of before when no telegraph went out or the game refused Blocked. 0.22.152: the anti-stun-lock is the game's own block (enemy_stunlock_block 1): after 2 hits in a row the enemy is armed, your next swing sends the telegraph and the game is handed Blocked first for Jin's attack on it - it plays its block; your blade's blow is blocked. The sheath tip radius x2 in a fight (sword_combat_sheathe_tip_mult); the blade wipe tolerances 14 / 22 cm, 35 deg (wipe_enter_cm / wipe_leave_cm / wipe_cross_deg). 0.22.151: hybrid / enhanced_physical - no damage while your blocked / parried attack still meets your blade and for 300 ms after its LAST contact (was: its first); a touch on the body is a clash only with the blade on the weapon at that touch (parry_offense_clash_cm 10), not a pass near it earlier in the stroke. 0.22.150: the telegraph (the game's light attack at your swing - its own guard decision and block animation) at any health (enemy_guard_no_telegraph_hp 0) but only at an enemy whose guard tag is up (enemy_guard_tel_needs_guard 1); its own hit never reaches the game, a killing one neither. 0.22.149: hybrid / enhanced_physical - no damage to an enemy for parry_post_defence_ms (300) from the first contact of the attack you blocked / parried (any speed), and nothing dropped for having defended after it (the stumbling / defended guards and the same-stroke rule are timing-mode only); a guarded blow also plays the enemy's own block reaction learned from the game's real blocks, with the clang (enemy_guard_break_after, off by default). 0.22.148: an enemy's guard breaks when its roll away is refused or its guard meter is spent (no endless blocking); a face-turn under way finishes (up to 3 s). 0.22.147: enhanced_physical / hybrid: your blade on the blow's line defends (the weapon estimate missed spear / blue hits), the "before its wind-up" rule removed; the stumbling / defended-blow guards back in hybrid and enhanced_physical (physical alone has none). 0.22.146: parry_contact_mode enhanced_physical (swept blade-vs-weapon test, the blades must cross, held-across block at the hit frame, a parry only for a swing begun after the wind-up, the stroke that met the weapon cannot cut, impact haptics). 0.22.145: parry_contact_mode timing (the 0.22.144 rules, the default) / hybrid / physical. 0.22.144: the enemy weapon found from the enemy rig's own layout (right hand 579, elbow 571, left hand 544, weapon joint 648 - from 6 RIGDUMPs), the blade along the weapon joint's x. 0.22.143: RIGDUMP reads the character itself as its model in flat (0.22.142 found no model there). 0.22.142: Ctrl+Shift+F10 (flat or VR) logs the nearest enemy's skeleton and Jin's (RIGDUMP) and runs the weapon finder on it. 0.22.141: the enemy rig's arm-joint shift searched -12..+12 with a RIGSHIFT diagnostic (the enemy weapon was never found). 0.22.140: the telegraph's own hit never reaches the game (no second hit sound / spark / reaction after your blow); an enemy's AI is held off only while our dodge action still runs (no T-pose after it); while you swing, an attacker 15 deg+ off your view is not parried when another enemy is nearer the middle of your view. 0.22.139: a held katana survives the game's katana joint going missing for up to 1.5 s (it sheathed itself in combat); the kunai hip zone out to your right side and back, never in front of you or toward the middle; a touch made by the stroke that is meeting that enemy's attack is a deflect (no damage) unless the swing began 150 ms after the attack's first contact (perfect-parry counters unchanged). 0.22.138: Y with both hands on the katana refused again (0.22.137 undone) and the left Y kept the stance button two-handed - a refused press no longer reaches the game as its light attack with the game's arms. 0.22.137: dodges face the headset (body follow up to 30 m/s); the move direction holds while you look down; the hilt grab widens from any movement and lingers as you stop; our sidestep held 1.6 s; a real swing within 55 cm of a downed enemy's body lands (one per swing); crawlers get the finisher from a swing near them; enemy_guard_mode 1 keeps the game's real guard (no emulated one). 0.22.135: enemy_guard_mode 1 blocks only by the game's decision; a combo's next blow after your parry is protected again; message-path blows knock and sound too; the mask retake off. 0.22.134: a crawling enemy at 0 health is the blade's target and your touch asks the game for its finisher. 0.22.133: the hit sound has the enemy's own sounds of a real blow too (on the struck enemy); no face-turn to an enemy over 250 cm away; the 0.22.122 parry-stroke drop off; a standoff strike knocks both hands. 0.22.132: the hit sound is a real blow's whole set of sounds on Jin's objects (sound_hit_set) with its context, at their own timing. 0.22.131: HITREC - every sound / switch / value / state around each real blow of Jin's and each of yours, with flat hotkeys to replay the whole blow, play its sounds one at a time and keep the one that is the hit sound; hit rumble twice as strong, an enemy block four full knocks. 0.22.130: perfect-parry counters back to 0.22.116e (a swing 20 ms after counts) and the parry rules kept apart from them; a cut after a parry needs a swing 150 ms after it again; the drawn-sword standing mask lets a crouch / stand-up through; the hit sound gets the switches / values the game sets before Jin\'s real blows. 0.22.129: sound_hit_event takes up to 4 sounds (id,joint;...) - all posted for each blow of yours that lands. 0.22.128: a blow the game blocks (enemy_guard_mode 1) plays the block clang - the learned one on Jin's joint, unless the game played its own. 0.22.127: the cut sound of your blows - learned from Jin's real blows (the telegraph's light attack, stance moves, finishers) against yours, saved as sound_hit_event, posted on each blow of yours that lands. 0.22.126: a katana blow the game takes (health down) knocks both hands at once (right full, left 0.7); HITFX lines - each landed blow logs the enemy AI state, whether Jin's sounds were silenced, the hit rumble sent and every sound the game posted around it (log only). 0.22.125: the hit record back to one buffer (0.22.120's ring removed). 0.22.124: saved hit records / templates locked (cbt_rec_lock 1). 0.22.123: 0.22.122b's node-turn compensation of the drawn body off again; the game-guard telegraph off in the owner's INI. (b: the drawn body keeps facing your head while the game turns Jin to his run direction; the parry face-turn follows an enemy that stumbles to your other side) 0.22.122: hit / block rumble held through the game's own rumble; no cut on any enemy inside a block / parry stroke; a wider target for a body on the ground. 0.22.121: the game guard decision read from Jin's attack result / the telegraph's own hit (no plan hooks in VR), no telegraph at an enemy a light attack could kill, a killing telegraph hit left to the game, no held blows; a cut after a parry needs a new swing 250 ms after it; a hard rumble when an enemy blocks; the assassinate button chains the next assassination. 0.22.120: no L1 + R1 from grips held as a flat-style mapping begins (the Dance of Wrath by itself); a lost standoff presses no more strikes; a real swing is never refused as "the enemy moved into the blade"; a ring of hit-record buffers. 0.22.119: the game's own guard decision for your blows (enemy_guard_mode, off by default; guard.h): a swing toward an enemy around you that is not attacking and not just parried presses the game's light attack, its own hits are zeroed, and the outcome the game plans for Jin's attack (0xB150C0 / 0xC7E2F0) blocks, dodges or lands your blow. 0.22.118: the item wheel - Photo mode, Call horse, Play flute (Heal on a quick press, Recenter on the headset / F11); an old five-option list in gotvr.ini moved once (GoTVRHost 0.18.29 draws it in the Ghost of Tsushima style). 0.22.117: guard research (flat, debug_guard_research): GRES CONTACT / RECORD lines, Ctrl+Shift+Y drops Jin's own hit records. 0.22.116e: the held model given the drawn hand's place before the frozen right tick. 0.22.116d: a held model's previous world made its world (the frozen right tick drew it from there - a tick behind). 0.22.116c: the right eye given back the held model's place each render (throw_hand_reput); the game's aim 5 deg lower (throw_arc_game_lower_deg). 0.22.116: no crash when DLSS is switched off mid game (the released DLSS colour); the aimed ghost weapons no longer parked through the wind-up (the game threw them from 200 m under Jin); sticky / smoke bombs start at your throwing hand as it is; no swing whoosh at the unsheathe / with the hand on the sheath; a swing that rumbles always gets a whoosh unless a loud one just played; aimed ghost weapons followed in flight (GWFLY); a gadget drop logs its measured speed. 0.22.115: a held throwable gets its own rigid motion vectors (with the hand it rides), both eyes - the right eye no longer drags it behind the hand; your headset grips are the defaults. 0.22.114: held models detached from their joint while in the hand (both eyes the same); the bombs' and wind chime's grips and finger curls; the firecracker's thumb never closes; the THROW gadget parked (not hidden) through the wind-up and while only the bow is up. 0.22.113: the game thread places held models where the hand was last drawn (both eyes, jumping); grips restored; the pouch ticks; the blowgun kick as a struck spring, an uneven buzz, the left rumble from the breath start; sticky / smoke bombs at your throw speed. 0.22.112: held throwables' LOCAL place written with their world (the same in both eyes, riding the hand when jumping); the thumb shut round held throwables (not the firecracker); the blowgun shot rumble held through the game rumble; the blowgun kicks on a shot and buzzes while the breath is held; the THROW gadget hidden while only the bow is in hand; HLPROBE research. 0.22.111: a ghost weapon thrown while the game's arc shows goes onto that arc (whatever the swing). 0.22.110: the game's landing spot hidden with its arc (throw_hide_landing); near.txt sqz / xyb - the simulator's grip and X / Y (research). 0.22.109: native rendering the default again (AFW shelved); the bow / blowgun choice is your last X / Y only - the game's reading is never followed (it flipped the grip as the bow was taken and mid-draw). 0.22.108: AFW - the other eye's transparents re-rendered every tick (Plan B: passes 45 .. 56 for the warped eye in the R1 second run, afw_other_trans) and the near-pass research (afw_near_pass 2), shared block v30; all off by default; was: 0.22.107 */
 
 // ---- RVAs (ADDRESS_REGISTRY.md) ----
 static constexpr u32 RV_SIZE = 0x1600, NPASS = 69;
@@ -190,12 +202,14 @@ static int g_unlockWatch = 0;
 static int g_arrowScan = 0; // debug_arrow_scan: legacy arrow-count memory research only
 static std::atomic<int> g_assnMark{0}; static int g_assnDebug = 0;   // 0.22.235 the owner's assassination mark (7 available / 8 unavailable) waiting for wui::assn; debug_assassinate (0): prompt dumps without a mark
 static std::atomic<int> g_activityMode{scripted_activity::None};
+static std::atomic<bool> g_standReadRight{false};
 // 0.22.234 the picture is the GAME'S OWN camera, with your head on it: 1 = a cutscene camera (hot spring, scenes), 2 = third person while Jin is down / dying.
 // There the VR view offset, its catch-up stick and the start-up kick do not apply (they swung the game's orbiting camera round Jin).
 static std::atomic<int> g_gameCamView{0}; static std::atomic<u64> g_dodgeAt{0};   /* 22 Nov: the player's last dodge press in play (vrinput.h), for flank_rule.h */
 static int g_travOn = 1; static float g_travFaceDeg = 20.0f; static float g_ladderTurnMs = 250.0f;   /* 23 Nov ladder_turn_ms_per_180 (read only) */ static int g_cheekyNative = 1;   /* 0.22.234 foveated_dlss_native_center (1): in native stereo and alternate-eye the foveated DLSS companion is told each evaluation's eye and its projection, so its sharp region sits on the eye's forward axis (was: only under AFW); needs the companion runtime afw2 - an older one refuses and nothing changes */ static int g_psSubIni = 0;   /* debug_particle_systems (0): the PSYS SIM / PSYS SUB research hooks are only installed with 1 */ static std::atomic<int> g_psOnce{1}, g_psSubLog{0}; static std::atomic<u64> g_psOnceN{0}; static std::atomic<u64> g_psConstN{0}, g_psSwapN{0}, g_psDtResN{0}, g_psDt10N{0}; static std::atomic<int> g_psPerEye{1};   /* 0.22.274d on again (owner: "don't turn off the fix"; his VR-mode session with 274 had a game parry and ran on normally; the 5.5 s frames were in FLAT play with the research hooks on - flat play never runs this step now); 0.22.274 stereo_sf_particles_per_eye (1): the right render runs the particle step itself and the pair's two particle buffers are exchanged after it - see psVarCur */   /* 0.22.234 stereo_sf_particles_once (1 since 0.22.235): the right render leaves the particle preparation and the particle step out and draws the particles the left render simulated, with the same place-before (its own repeat of the step made a moving leaf's place-before equal to its place now); near.txt psonce / pssub */
 /* 0.22.234 fp_traversal / fp_traversal_face_deg (traversal.h) */
 static std::atomic<u64> g_activityAt{0};
+static std::atomic<u64> g_springCameraUse{0},g_springQuestionUse{0},g_springQuestionTime{0};
 static SRWLOCK g_activityLock=SRWLOCK_INIT;
 static scripted_activity::State g_activityState;
 static ladder_policy::Actions g_ladderActions; // protected by g_activityLock
@@ -207,7 +221,10 @@ static bool activityBody(){
 #ifdef GOTVR_ISOLATED_VR_TEST
     if (GetTickCount64() < g_actTestUntil.load()) return true;
 #endif
-    return ladderBody() || (scripted_activity::nativeBody(g_activityMode.load()) && GetTickCount64()-g_activityAt.load()<500);}
+    const int mode=g_activityMode.load();
+    return ladderBody() || (scripted_activity::nativeBody(mode) &&
+        (mode==scripted_activity::Haiku ? haiku_timing::current(GetTickCount64(),g_activityAt.load()) :
+         GetTickCount64()-g_activityAt.load()<500));}
 
 static int g_audioHead = 1;        // 0.18.25 audio_head
 // 0.18.0: VR controllers merge into user 0 (vrin::padHook, set once the mod is up; null = pure passthrough)
@@ -340,12 +357,23 @@ static u64 exeEnd() { static u64 e = 0; if (!e && g_base) e = (u64)g_base + ((IM
 static bool inExe(const void *p, size_t n = 1) { const u64 a = (u64)p; return g_base && a >= (u64)g_base && a + n <= exeEnd() && a + n >= a; }
 // Tier 3: rcx = dst, rdx = src, r8 = n; eax 1 = copied, 0 = a fault (the handler moves rip to gv_safe_copy_fault)
 extern "C" int gv_safe_copy(void *dst, const void *src, size_t n); extern "C" char gv_safe_copy_fault[], gv_safe_copy_end[];
+// Occlusion readback only. Guarded leaf, Win64 volatile registers only. Tail
+// uses the byte-exact scalar entry and never reads beyond the mapped range.
+extern "C" int gv_snapshot_copy(void *dst, const void *src, size_t n);
 asm(".text\n.p2align 4\n.globl gv_safe_copy\ngv_safe_copy:\n"
     "  cmp $8, %r8\n  jb 3f\n"
     "4: movq (%rdx), %rax\n  movq %rax, (%rcx)\n  add $8, %rdx\n  add $8, %rcx\n  sub $8, %r8\n  cmp $8, %r8\n  jae 4b\n"
     "3: test %r8, %r8\n  jz 2f\n"
     "1: movb (%rdx), %al\n  movb %al, (%rcx)\n  inc %rdx\n  inc %rcx\n  dec %r8\n  jnz 1b\n"
     "2: mov $1, %eax\n  ret\n"
+".p2align 4\n.globl gv_snapshot_copy\ngv_snapshot_copy:\n"
+"  cmp $64, %r8\n  jb gv_safe_copy\n"
+"5: movdqu 0x00(%rdx), %xmm0\n  movdqu 0x10(%rdx), %xmm1\n"
+"  movdqu 0x20(%rdx), %xmm2\n  movdqu 0x30(%rdx), %xmm3\n"
+"  movdqu %xmm0, 0x00(%rcx)\n  movdqu %xmm1, 0x10(%rcx)\n"
+"  movdqu %xmm2, 0x20(%rcx)\n  movdqu %xmm3, 0x30(%rcx)\n"
+"  add $64, %rdx\n  add $64, %rcx\n  sub $64, %r8\n  cmp $64, %r8\n  jae 5b\n"
+"  jmp gv_safe_copy\n"
     ".globl gv_safe_copy_fault\ngv_safe_copy_fault:\n  xor %eax, %eax\n  ret\n.globl gv_safe_copy_end\ngv_safe_copy_end:\n  nop\n");
 static std::atomic<int> g_faultSites{0}; struct FSite { std::atomic<u64> ra; std::atomic<u32> n; }; static FSite g_fs[256];
 static void faultSiteNote(u64 ra) { for (u32 k = 0, h = (u32)((ra * 0x9E3779B1u) >> 9) & 255; k < 256; k++, h = (h + 1) & 255) { u64 cur = g_fs[h].ra.load(std::memory_order_relaxed);
@@ -416,11 +444,14 @@ static bool safeSelfTest(char *why, size_t wn) {
     if (!g_safeVeh) g_safeVeh = AddVectoredExceptionHandler(1, safeVeh); if (!g_safeVeh) return no("no vectored handler");
     alignas(8) static u8 src[64]; u8 dst[64]; for (int i = 0; i < 64; i++) src[i] = (u8)(i * 7 + 1);
     if (!gv_safe_copy(dst, src, 64) || memcmp(dst, src, 64)) return no("a readable copy");
+    memset(dst,0,sizeof dst);
+    if (!gv_snapshot_copy(dst,src,64) || memcmp(dst,src,64)) return no("a depth snapshot");
     if (!gv_safe_copy(dst, src + 3, 13) || memcmp(dst, src + 3, 13)) return no("an odd copy");
     if (gv_safe_copy(dst, nullptr, 8)) return no("null read");
     u8 *r = (u8 *)VirtualAlloc(nullptr, 0x10000, MEM_RESERVE, PAGE_NOACCESS); u8 *c = (u8 *)VirtualAlloc(nullptr, 0x2000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); bool ok = r && c;
     if (ok && gv_safe_copy(dst, r + 0x100, 8)) ok = no("a reserved page read");
     DWORD old = 0; if (ok) { c[0xFFC] = 5; VirtualProtect(c + 0x1000, 0x1000, PAGE_NOACCESS, &old); if (gv_safe_copy(dst, c + 0x1000, 4)) ok = no("a no-access page read"); else if (gv_safe_copy(dst, c + 0xFFC, 8)) ok = no("a copy running into a no-access page"); else if (!gv_safe_copy(dst, c + 0xFFC, 4) || dst[0] != 5) ok = no("the readable part"); }
+    if (ok && gv_snapshot_copy(dst,c+0xFE0,64)) ok = no("a depth snapshot crossing a no-access page");
     if (ok) { VirtualProtect(c + 0x1000, 0x1000, PAGE_READWRITE | PAGE_GUARD, &old); MEMORY_BASIC_INFORMATION m;
         if (gv_safe_copy(dst, c + 0x1000, 4)) ok = no("a guard page read"); else if (!VirtualQuery(c + 0x1000, &m, sizeof m) || !(m.Protect & PAGE_GUARD)) ok = no("the guard page put back");
         else if (gv_safe_copy(dst, c + 0x1000, 4)) ok = no("a guard page read twice"); }
@@ -889,8 +920,7 @@ static void loadConfig() {
         { auto fv = [&](const wchar_t *k, const wchar_t *d, float lo, float hi, float dv) { wchar_t t[32]; if (!GetPrivateProfileStringW(L"gotvr", k, L"", t, 32, ini)) WritePrivateProfileStringW(L"gotvr", k, d, ini); GetPrivateProfileStringW(L"gotvr", k, d, t, 32, ini); const float v = (float)_wtof(t); return std::isfinite(v) && v >= lo && v <= hi ? v : dv; };
           g_reinFwdCm = fv(L"fp_ride_rein_fwd_cm", L"3", -15.0f, 15.0f, 3.0f); g_reinDownCm = fv(L"fp_ride_rein_down_cm", L"3", -15.0f, 15.0f, 3.0f); }   /* 0.22.52 */
         g_fp.armsRaised = GetPrivateProfileIntW(L"gotvr", L"arms_game_when_raised", 2, ini); if (g_fp.armsRaised < 0 || g_fp.armsRaised > 2) g_fp.armsRaised = 2; g_fp.armsRiding = GetPrivateProfileIntW(L"gotvr", L"arms_game_when_riding", 0, ini) == 0;
-        // 0.18.65: F1 pressed for the HUD in session 20 turned the hands 20 -> 45 deg (F1 is the hand pitch trim in VR) - put back once
-        if (GetPrivateProfileIntW(L"gotvr", L"fp_hand_v", 0, ini) < 2) { WritePrivateProfileStringW(L"gotvr", L"fp_hand_pitch_deg", L"20.0", ini); WritePrivateProfileStringW(L"gotvr", L"fp_hand_v", L"2", ini); } }
+    }
     {   // 0.18.62 the game's pace in VR (see capPace)
         wchar_t t[16]; if (!GetPrivateProfileStringW(L"gotvr", L"xr_game_fps_cap", L"", t, 16, ini)) WritePrivateProfileStringW(L"gotvr", L"xr_game_fps_cap", L"58", ini);
         if (!GetPrivateProfileStringW(L"gotvr", L"xr_menu_fps_cap", L"", t, 16, ini)) WritePrivateProfileStringW(L"gotvr", L"xr_menu_fps_cap", L"60", ini);
@@ -1144,9 +1174,22 @@ static void loadConfig() {
         g_fp.soFaceHead = GetPrivateProfileIntW(L"gotvr", L"fp_standoff_face_head", 1, ini) ? 1 : 0;   /* 0.19.74 */
         g_fp.handCatchup = GetPrivateProfileIntW(L"gotvr", L"fp_hands_catch_up", 1, ini) ? 1 : 0; g_fp.bodyTurnInstant = GetPrivateProfileIntW(L"gotvr", L"fp_body_turn_with_you", 1, ini) ? 1 : 0;   /* 0.22.18 */ g_fp.torsoUnder = GetPrivateProfileIntW(L"gotvr", L"fp_torso_under_head", 1, ini) ? 1 : 0; g_fp.shouldersUnderEyes = GetPrivateProfileIntW(L"gotvr", L"fp_shoulders_under_eyes", 1, ini) ? 1 : 0;   /* 23 Nov read only, never written */   /* 0.22.20 */
         g_fp.idleHold = GetPrivateProfileIntW(L"gotvr", L"fp_idle_hold", 1, ini) ? 1 : 0; g_fp.breatheDeg = fl(L"fp_breathe_deg", 1.5f, 0.0f, 6.0f); g_fp.breatheS = fl(L"fp_breathe_s", 4.0f, 1.5f, 12.0f); g_fp.idleSettle = fl(L"fp_idle_settle_s", 0.5f, 0.1f, 5.0f); g_fp.stanceSquare = GetPrivateProfileIntW(L"gotvr", L"fp_stance_square", 1, ini) ? 1 : 0; g_fp.drawnChest = GetPrivateProfileIntW(L"gotvr", L"fp_drawn_chest_square", 0, ini) ? 1 : 0;   /* 0.19.48 off by default (owner, v57: "the torso contortion did not stop - parts of the skeleton are not updating properly ... this did not use to happen many versions ago"): with the game's sword out the square turns the chest joint and the 581 joints above it by up to 30 deg while the spine below and the armour / cloth helpers parented under it stay - the torso twists between them. It has really run only since 0.19.28 (JOINT_CAP). fp_drawn_chest_square = 1 brings it back */ g_fp.drawnWalk = GetPrivateProfileIntW(L"gotvr", L"fp_drawn_walk_torso", 0, ini) ? 1 : 0;   /* 0.19.29 off (owner: "your torso animation fix is not working, either improve it or remove it") */
-        g_fp.handBackCm = fl(L"fp_hand_back_cm", 7.0f, -10.0f, 20.0f); g_fp.handUpCm = fl(L"fp_hand_up_cm", 3.0f, -10.0f, 10.0f); g_fp.handSideCm = fl(L"fp_hand_side_cm", 0.0f, -10.0f, 10.0f); g_fp.handPitch = fl(L"fp_hand_pitch_deg", 0.0f, -180.0f, 180.0f); g_fp.handYaw = fl(L"fp_hand_yaw_deg", 0.0f, -180.0f, 180.0f); g_fp.handRoll = fl(L"fp_hand_roll_deg", 0.0f, -180.0f, 180.0f);
-        g_gripRelative=GetPrivateProfileIntW(L"gotvr",L"grip_relative",0,ini)!=0;
-        g_gripBase={fl(L"grip_base_pitch_deg",g_fp.handPitch,-180,180),fl(L"grip_base_yaw_deg",g_fp.handYaw,-180,180),fl(L"grip_base_roll_deg",g_fp.handRoll,-180,180),fl(L"grip_base_back_cm",g_fp.handBackCm,-10,20),fl(L"grip_base_up_cm",g_fp.handUpCm,-10,10),fl(L"grip_base_side_cm",g_fp.handSideCm,-10,10)};
+        {
+            const auto hands=grip_relative::readCalibration([&](const wchar_t *key,float def,float lo,float hi){
+                wchar_t raw[64];
+                GetPrivateProfileStringW(L"gotvr",key,L"",raw,64,ini);
+                const float value=world_scale::finiteProfileNumber(raw,def);
+                return value>=lo && value<=hi?value:def;
+            });
+            const auto &c=hands.current;
+            g_fp.handPitch=c.pitch; g_fp.handYaw=c.yaw; g_fp.handRoll=c.roll;
+            g_fp.handBackCm=c.back; g_fp.handUpCm=c.up; g_fp.handSideCm=c.side;
+            g_gripRelative=hands.relative;
+            g_gripBase=hands.base;
+            logf("VRIK: grip calibration held items=%s pitch/yaw/roll=%.1f/%.1f/%.1f back/up/side=%.1f/%.1f/%.1f cm reference=%.1f/%.1f/%.1f %.1f/%.1f/%.1f",
+                 hands.relative?"on":"off",c.pitch,c.yaw,c.roll,c.back,c.up,c.side,
+                 hands.base.pitch,hands.base.yaw,hands.base.roll,hands.base.back,hands.base.up,hands.base.side);
+        }
 
         g_fp.bodyFollow = GetPrivateProfileIntW(L"gotvr", L"fp_body_follow", 1, ini) ? 1 : 0; g_fp.bodyAttach = GetPrivateProfileIntW(L"gotvr", L"fp_body_follow_items", 1, ini) ? 1 : 0;
         g_fp.bodyStartDeg = fl(L"fp_body_follow_start_deg", 80.0f, 10.0f, 170.0f); g_fp.bodyFullDeg = fl(L"fp_body_follow_full_deg", 130.0f, 20.0f, 180.0f);
@@ -1272,6 +1315,7 @@ namespace fp { namespace frozen_render_pose { static void tickStart(); } }
 #include "scabbard_contact_game.h"
 #include "contact_avatar.h"
 #include "contact_items.h"
+#include "support_pose.h"
 #include "wipe_steel.h"
 #include "grip_trace.h"
 #include "pose_discontinuity.h"
@@ -1315,12 +1359,17 @@ static bool g_xfOkFwd = false;   // 0.22.83 thrk::xfOk for code above thrk (flat
 namespace bmod { static u8 *ensure(u8 *hero, int kind, u64 now); static std::atomic<int> bhKind{0}, bhHand{1}; static std::atomic<u64> bhUntil{0}; static thr::Grip bhGrip; static std::atomic<int> bhUseGrip{0}, bhMode{0}; }   // research "bmhand K H MS [grip]": the model in hand H   // 0.22.94 the bombs' models (below, before gwr)
 namespace gwr { static void tick(u64 now); }   // 0.22.81 the ghost weapons' models (research, below thrk)   // 0.22.57 the thrown kunai   // 0.22.57 throw research (flat play)
 #include "melee.h"
+#include "fragment_runtime.h"
+#include "guard_brace.h"
+#include "fragment_motion.h"
+extern "C" int gotvr_fragment_call(int (*)(void *),void *);
 #include "blade_contact_pose.h"
 #include "uiquad.h"
 #include "afwmath.h"
 #include "rigidmv.h"   // 0.22.77 controller-rigid motion vectors for the arms (docs/AFW_REVIEW_0_22_76.md 1)
 #include "vr_combat_difficulty.h"
 #include "parry.h"    // 0.18.61 block / deflect with the katana (the design doc's parry parameters)
+#include "strike_motion.h"
 #include "attack.h"   // 0.18.48 swing / heavy charge / lunge / katana weight (the design doc's attack parameters)
 #include "draw_visual.h"
 #include "vitals.h"   // wrist health / resolve decision core (docs/WRIST_HUD.md; not wired in yet)
@@ -1331,7 +1380,8 @@ static inline bool cineJinNow(){
     static scene_transition::CinematicMode scene;
     const int mode=g_jinMode.load();
     const bool interactive=scene_transition::interactiveScene(mode,g_jinActId.load(),g_jinAct.load()!=nullptr&&!g_jinActStopAt.load());
-    return scene.step(mode,g_sceneBarsPub.load()!=0,GetTickCount64(),interactive);
+    const bool bath=mode==7 && g_springCameraUse.load()==vrin::lookUse.load() && !vrin::scoutUse();
+    return scene.step(mode,g_sceneBarsPub.load()!=0,GetTickCount64(),interactive || bath);
 }
 static std::atomic<u64> g_stnBusyUntil{0};
 // 0.22.64 Ghost Stance ("Brutal Stance" in the game; docs/research/ghost-stance-r1-r2.md): its component (captured on the game thread), the stance on,
@@ -1355,6 +1405,8 @@ static void fluteEv(flt::Ev e, u8 *act);   // below (fp::animUntil)   // 0.22.62
 static std::atomic<u32> g_renderEpoch{1};
 static SRWLOCK g_rollActionLock=SRWLOCK_INIT;
 static locomotion_action::Roll g_rollAction;
+static dodge_recovery::Cycle g_dodgeCycle;
+static std::atomic<u64> g_dodgeHealthLossAt{0};
 static bool nativeRollActive(u8 *hero,int mode) {
     AcquireSRWLockShared(&g_rollActionLock);const auto r=g_rollAction;ReleaseSRWLockShared(&g_rollActionLock);
     return r.active((uintptr_t)hero,mode,g_renderEpoch.load());
@@ -1507,7 +1559,7 @@ static void rigidFill(int e, const u8 *cam, rigid::Set &out);   /* 0.22.77 */
 namespace cap { static void onVel(u8 *aa, u8 *ctx, u8 *cam); static void swingSeen(); }
 namespace dep { static void onVel(u8 *aa, u8 *ctx, u8 *cam, bool publish=true); }
 namespace ob { static bool isV2Ctx(u8 *ctx); static void noteVelV2(); }   // 0.22.108 afwob.h (the other eye's layer)
-namespace trans { static void findRT(u8 *aa); }   // 0.22.72 trans.h   // 0.18.89 the depth layer (below)   // 0.18.85 (below)
+namespace trans { static void findRT(u8 *aa); static void invalidateCover(); }   // 0.22.72 trans.h   // 0.18.89 the depth layer (below)   // 0.18.85 (below)
 // 0.22.277 LIGHTS ARE NOT OCCLUSION-CULLED (owner: keep cull_cpu_occlusion 1 for objects, but the lights flicker in both eyes on a head turn).
 // Simulator, the intro cutscene, head turns, lights compared by world place: with the CPU occlusion test of the eye views (Occ_TestBox from the visibility
 // job, rva B00C5F / B00F1E) on, lights left an eye's list for one render and came back 200 / 115 times a 5 s (left / right) and an eye held 86 lights a
@@ -1534,9 +1586,15 @@ static bool holdsLight(const float *b, const float *m) { const int w = snapCur.l
     const float c[3] = {(b[0] + b[4]) * 0.5f, (b[1] + b[5]) * 0.5f, (b[2] + b[6]) * 0.5f}, e[3] = {(b[4] - b[0]) * 0.5f + 1.0f, (b[5] - b[1]) * 0.5f + 1.0f, (b[6] - b[2]) * 0.5f + 1.0f};
     float wc[3], we[3]; for (int k = 0; k < 3; k++) { wc[k] = c[0] * m[k] + c[1] * m[4 + k] + c[2] * m[8 + k] + m[12 + k]; we[k] = e[0] * fabsf(m[k]) + e[1] * fabsf(m[4 + k]) + e[2] * fabsf(m[8 + k]); }   // the world box around it
     if (!std::isfinite(wc[0] + wc[1] + wc[2] + we[0] + we[1] + we[2])) return false;
-    const P3 *a = snap[w]; int lo = 0, hi = n; const float x0 = wc[0] - we[0]; while (lo < hi) { const int md = (lo + hi) >> 1; if (a[md].x < x0) lo = md + 1; else hi = md; }
-    float g[9]; for (int r = 0; r < 3; r++) { const float l2 = m[r * 4] * m[r * 4] + m[r * 4 + 1] * m[r * 4 + 1] + m[r * 4 + 2] * m[r * 4 + 2]; const float iv = l2 > 1e-12f ? 1.0f / l2 : 0.0f; for (int k = 0; k < 3; k++) g[r * 3 + k] = m[r * 4 + k] * iv; }   // rows / |row|^2: the local axis of an orthogonal (scaled) frame
+    const P3 *a = snap[w]; int lo = 0, hi = n; const float x0 = wc[0] - we[0];
+    if (a[n-1].x < x0 || a[0].x > wc[0] + we[0]) return false;
+    while (lo < hi) { const int md = (lo + hi) >> 1; if (a[md].x < x0) lo = md + 1; else hi = md; }
+    float g[9]; bool haveBasis = false;
     for (int i = lo; i < n && a[i].x <= wc[0] + we[0]; i++) { if (fabsf(a[i].y - wc[1]) > we[1] || fabsf(a[i].z - wc[2]) > we[2]) continue;
+        if (!haveBasis) {
+            haveBasis = true;
+            for (int r = 0; r < 3; r++) { const float l2 = m[r * 4] * m[r * 4] + m[r * 4 + 1] * m[r * 4 + 1] + m[r * 4 + 2] * m[r * 4 + 2]; const float iv = l2 > 1e-12f ? 1.0f / l2 : 0.0f; for (int k = 0; k < 3; k++) g[r * 3 + k] = m[r * 4 + k] * iv; }   // rows / |row|^2: the local axis of an orthogonal (scaled) frame
+        }
         const float d[3] = {a[i].x - m[12], a[i].y - m[13], a[i].z - m[14]}; bool in = true;
         for (int r = 0; r < 3 && in; r++) { const float l = d[0] * g[r * 3] + d[1] * g[r * 3 + 1] + d[2] * g[r * 3 + 2]; in = l >= b[r] - 1.0f && l <= b[4 + r] + 1.0f; }
         if (in) return true; }
@@ -1549,7 +1607,7 @@ static bool isLight(float x, float y, float z, float half, u32 now) { const int 
 }
 namespace occ { namespace pe { static void reset(); } static void fastCheck(u8 *cam); static bool chainRestore(u8 *cam); static void noteDrawn(int e, const u8 *cam); static void noteUse(int e); }
 namespace ui { static bool menuRaster(); }
-namespace dlss { static bool velWanted(); static bool active(); static bool ownMotion(); }
+namespace dlss { static bool velWanted(); static bool active(); static bool ownMotion(); static bool streamlineHistory(); }
 namespace regov { static void report(); static void undo(); static bool selftest(); static bool selftestChoose(); static void **iatSlot(u8 *mod, const char *dll, const char *fn); static bool put(void **slot, void *v); }   // 0.18.86 dlss_quality (defined before DllMain); 0.22.252 the import-table helpers for fsr::install
 // 0.22.54 (owner: "we need to fix dlss jitter - why was it gone when we used the games motion vectors"; the jitter was gone whenever the mod's jitter pairing was
 // off - Ctrl+Alt+F8 steps 1 and 3): Cam_TemporalUpdate 0x808EF0 (decompiled) saves the camera's projection sub-rect +0x694 (the TAA / DLSS jitter), sets it to
@@ -1582,7 +1640,7 @@ static void hCamT(u8 *cam) {
         if (nativeCut && stereoPhase != 1) c_engineCuts++;
         if (g_afw.load(std::memory_order_relaxed) && stereoPhase<0 && g_cfg.xr==4 &&
             GetCurrentThreadId()==t_tick.load(std::memory_order_relaxed))
-            g_afwCuts.note(frameCtr(),g_renderEpoch.load(),g_pairPhase,c_engineCuts.load());
+            g_afwCuts.note(frameCtr(),g_renderEpoch.load(),g_pairPhase,c_engineCuts.load(),afw_frame::renderClockUs());
     }
     if (a && g_cfg.xr == 4 && g_zPhase.load(std::memory_order_relaxed) == 0) g_leftCutWord = *(int *)(cam + 0x7D8);   // 0.22.277c the left render's cut word (for the right render)
     if (a && g_cfg.xr == 4 && g_cutWarmHold && !g_playFlat && g_zPhase.load(std::memory_order_relaxed) == 0 && *(int *)(cam + 0x7D8)) { g_cutPairHoldUntil = GetTickCount64() + 150; g_cutPairHold = 3; }   // 0.22.277d this tick's pair is not shown
@@ -1733,6 +1791,32 @@ static u8 *hOccView(u8 *obj) {
 // The engine's own data is never written. cull_occ_per_eye (gotvr.ini): 1 (default) per eye, 0 = the engine's (cross-eye) data as before
 namespace pe {
 struct Img { float *buf; size_t cap; int wm1, hm1, stride; float rows[16]; float vp[16]; float pos[4]; u32 seq; bool ok; };
+// The game alternates two mapped pointers. A one-entry readability cache
+// missed on every render. A fault-contained copy gives the hash and all
+// workers the *same* snapshot without a kernel memory query in the hot path.
+// Never overwrite either eye's current or previous image until commit.
+struct Snapshot {
+    float *buf = nullptr;
+    size_t cap = 0;
+    bool read(const float *p, size_t n) {
+        if (!p || !n || uintptr_t(p) + n < uintptr_t(p)) return false;
+        const bool guarded = g_memMode == 2 && g_safeVeh;
+        if ((!guarded || n > 16*1024*1024) && !readable(p, n)) return false;
+        if (cap < n) {
+            float *next = (float *)VirtualAlloc(nullptr, n, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            if (!next) return false;
+            if (buf) VirtualFree(buf, 0, MEM_RELEASE);
+            buf = next; cap = n;
+        }
+        if (guarded) return gv_snapshot_copy(buf,p,n) != 0;
+        memcpy(buf,p,n); return true;
+    }
+    void commit(Img &dst) {
+        float *retired=dst.buf; const size_t bytes=dst.cap;
+        dst.buf=buf; dst.cap=cap; buf=retired; cap=bytes;
+    }
+};
+static Snapshot staging;
 struct Eye { Img img[2]; int cur; };
 static Eye eyes[2] = {};
 struct Rec { u32 seq; int eye; int par; float vp[16]; float pos[4]; bool ok; };
@@ -1752,7 +1836,10 @@ struct Env { int par; int eye; const float *vp; const float *pos; bool steady; b
 static bool turnSafe(float angle, float limit, int mode) {
     return mode == 0 || (std::isfinite(angle) && std::isfinite(limit) && angle <= limit);
 }
-static void reset() { for (auto &e : eyes) { e.img[0].ok = e.img[1].ok = false; e.cur = -1; } for (auto &r : rec) r.ok = false; slotHashOk[0] = slotHashOk[1] = false; }
+// Immutable between consecutive scheduler setups. The bank owns the
+// bytes and dimensions even if the game passes a copy of the descriptor.
+static std::atomic<const Img *> currentDepth{nullptr};
+static void reset() { currentDepth.store(nullptr,std::memory_order_release); for (auto &e : eyes) { e.img[0].ok = e.img[1].ok = false; e.cur = -1; } for (auto &r : rec) r.ok = false; slotHashOk[0] = slotHashOk[1] = false; }
 static u64 sampleHash(const float *img, int stride, int hm1, int wm1) {   // 16 x 16 samples spread over the image
     u64 h = 1469598103934665603ull; const int H = hm1 + 1, W = wm1 + 1;
     for (int j = 0; j < 16; j++) { const int y = (int)((long long)(2 * j + 1) * H / 32); const float *row = img + (size_t)y * (size_t)stride * 4;
@@ -1763,6 +1850,7 @@ static void scaleRows(const float *vp, int wm1, int hm1, float *o) {   // RV_Occ
     for (int k = 0; k < 4; k++) { const float *r = vp + 4 * k; float *w = o + 4 * k; w[0] = r[0] * f27 + r[3] * f27; w[1] = -r[1] * f32 + r[3] * f32; w[2] = r[2]; w[3] = r[3]; } }
 // one call per RV_OcclusionSetup (one per rendered view, game thread), after the engine's own. v = the occlusion object as the engine left it
 static void setupCore(u8 *v, const Env &n) {
+    currentDepth.store(nullptr,std::memory_order_release);
     const u32 s = ++seq; nSetups++; curSeq = s; curMode = 0; curObj = nullptr;
     auto noHistory = [&] {
         reset(); curMode = 2;
@@ -1774,17 +1862,18 @@ static void setupCore(u8 *v, const Env &n) {
     if (!n.valid || !n.steady) { nCut++; noHistory(); return; } // Never fall back to shared/cross-eye depth when ownership is uncertain.
     Rec &r = rec[s & 7]; r.seq = s; r.eye = n.eye; r.par = n.par; memcpy(r.vp, n.vp, 64); memcpy(r.pos, n.pos, 16); r.ok = true;
     const float *img = *(const float **)(v + 0x40);
-    const size_t bytes = (size_t)n.stride * 16 * (size_t)(n.hm1 + 1);
-    if (!img || img != n.slotImg || n.stride <= 0 || n.stride > 4096 || n.wm1 < 0 || n.hm1 < 0 || n.wm1 >= n.stride * 4 || n.hm1 > 4096) { nPtrOdd++; curMode = 2; }
+    const size_t bytes = n.hm1 >= 0 && n.hm1 <= 4096 && n.stride > 0 && n.stride <= 4096
+        ? (size_t)n.stride * 16 * (size_t)(n.hm1 + 1) : 0;
+    if (!img || img != n.slotImg || !bytes || n.wm1 < 0 ||
+        n.wm1 >= n.stride * 4 || !staging.read(img,bytes)) { nPtrOdd++; curMode = 2; }
     else {
-        const int q = 1 - n.par; const u64 h = sampleHash(img, n.stride, n.hm1, n.wm1);
+        const int q = 1 - n.par; const u64 h = sampleHash(staging.buf, n.stride, n.hm1, n.wm1);
         if (!slotHashOk[q] || h != slotHash[q]) {   // new content in slot q: the latest earlier render that wrote it (its parity was q) drew it
             slotHash[q] = h; slotHashOk[q] = true; const Rec *pr = nullptr;
             for (u32 d = 1; d < 8; d++) { const Rec &c = rec[(s - d) & 7]; if (c.ok && c.seq == s - d && c.par == q) { pr = &c; break; } }
             if (!pr) nNoProducer++;
             else { Eye &E = eyes[pr->eye]; const int k = E.cur < 0 ? 0 : 1 - E.cur; Img &I = E.img[k];
-                if (I.cap < bytes) { if (I.buf) VirtualFree(I.buf, 0, MEM_RELEASE); I.buf = (float *)VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); I.cap = I.buf ? bytes : 0; }
-                if (I.buf) { memcpy(I.buf, img, bytes); I.wm1 = n.wm1; I.hm1 = n.hm1; I.stride = n.stride; memcpy(I.vp, pr->vp, 64); scaleRows(pr->vp, n.wm1, n.hm1, I.rows); memcpy(I.pos, pr->pos, 16); I.seq = pr->seq; I.ok = true; E.cur = k; nBanked[pr->eye]++; } } }
+                staging.commit(I); I.wm1 = n.wm1; I.hm1 = n.hm1; I.stride = n.stride; memcpy(I.vp, pr->vp, 64); scaleRows(pr->vp, n.wm1, n.hm1, I.rows); memcpy(I.pos, pr->pos, 16); I.seq = pr->seq; I.ok = true; E.cur = k; nBanked[pr->eye]++; } }
         else nStale++;
         curMode = 2; const Eye &E = eyes[n.eye];
         if (E.cur >= 0) { const Img &I = E.img[E.cur]; const u32 age = s - I.seq;
@@ -1798,10 +1887,13 @@ static void setupCore(u8 *v, const Env &n) {
                 memcpy(o + 0x20, I.rows, 64); memcpy(o + 0x60, I.pos, 16); memcpy(o + 0x70, I.vp, 64); otherOk[fi] = true; nUnionBuilt++;
                 unionOwnBuf = (const void *)eyes[n.eye].img[eyes[n.eye].cur].buf; unionIdx.store(fi, std::memory_order_release); } else nUnionNone++; } else nUnionNone++; }
     if (curMode == 1) { const Img &I = eyes[n.eye].img[eyes[n.eye].cur]; f[0x34] = 1; memset(f + 0x40, 0, 0xC0); *(const float **)(f + 0x40) = I.buf; *(int *)(f + 0x48) = I.wm1; *(int *)(f + 0x4C) = I.hm1; *(int *)(f + 0x50) = I.stride;
-        memcpy(f + 0x60, I.rows, 64); memcpy(f + 0xA0, I.pos, 16); memcpy(f + 0xB0, I.vp, 64); nOwn[n.eye]++; }
+        memcpy(f + 0x60, I.rows, 64); memcpy(f + 0xA0, I.pos, 16); memcpy(f + 0xB0, I.vp, 64); nOwn[n.eye]++;
+        currentDepth.store(&I,std::memory_order_release);
+    }
     else { f[0x34] = 0; nNone++; }   // no image of this eye's own: only its frustum culls this render
     curObj = f; }
 static void onSetup(u8 *v) {   // the wrapper: reads the game's state into an Env
+    currentDepth.store(nullptr,std::memory_order_release);
     if (!g_occPerEye || g_cfg.xr != 4 || g_playFlat || g_flatRender.load() || v != g_base + RVA_OCC_VIEW) { curMode = 0; curObj = nullptr; if (v == g_base + RVA_OCC_VIEW) reset(); return; }   // a flat render: the engine's own pairing is right there; the banks start afresh after it
     u8 *cam = *(u8 **)(g_base + RVA_CAMA); const int p = *(int *)(g_base + RVA_PARITY);
     if (!cam) { curMode = 0; curObj = nullptr; return; }
@@ -1813,8 +1905,7 @@ static void onSetup(u8 *v) {   // the wrapper: reads the game's state into an En
         !turnSafe(lastHeadAngle.load(), n.eye == 0 ? fastDegLeft : fastDeg, fastMode.load())) n.steady = false;
     n.wm1 = *(int *)(v + 0x48); n.hm1 = *(int *)(v + 0x4C); n.stride = *(int *)(v + 0x50); n.slotImg = nullptr;
     if (p == 0 || p == 1) { u8 *o = rd<u8 *>(g_base + RVA_OCC_SLOTS + (1 - p) * 0x20 + 8); if (o) n.slotImg = rd<const float *>(o + 0x30); }
-    { static const void *lp = nullptr; static size_t lb = 0; static bool lok = false; const void *ip = *(const void **)(v + 0x40); const size_t b = n.stride > 0 && n.hm1 >= 0 ? (size_t)n.stride * 16 * (size_t)(n.hm1 + 1) : 0;
-        if (ip != lp || b != lb) { lp = ip; lb = b; lok = ip && b && readable(ip, b); } if (!lok) n.slotImg = nullptr; }   // checked once per buffer
+
     setupCore(v, n); }
 typedef void (*FnSched)(u8 *, u8 *, u32); static FnSched oSched = nullptr;
 static void hSched(u8 *obj, u8 *view, u32 a3) {   // RV_9E5E40, FrameView's call per eye view (game thread, right after that render's setup)
@@ -1905,6 +1996,28 @@ static void visOccApply(bool off) {
 // image, 10) or it is nearer than cull_occ_near_m (15 m). Far, central boxes - most of the forest's savings - are still culled. VR only
 typedef u8 (*FnOccTest)(void *, void *, long long *);   /* 0.22.32 the result is AL only (the callers test a char; the rest of RAX is junk - the 0.22.32 sim log counted 0 hidden of 1.8 M) */ typedef void (*FnOccProj)(void *, void *, long long *, int *, int *, int *, int *, float *);
 static FnOccTest oOccTest = nullptr; static FnOccProj pOccProj = nullptr;
+// Keep the engine's box projection (including all clipping and rounding).
+// Only the depth scan is local, so a hidden box can use the same bounds for
+// the border test. Do not interpret any engine-owned or stale image here.
+static bool singleProjection=false;
+static bool knownDepthScan(const u8 *test) {
+    if (!game_layout::updated) return false;
+    u32 h=2166136261u;
+    for(unsigned i=0;i<478;++i) h=(h^test[i])*16777619u;
+    return h==0xfb690617u;
+}
+static inline bool projectOnce(void *box,void *mtx,long long *od,occ_rect::Bounds &rect,u8 &visible) {
+    if(!singleProjection || !g_occBorder || g_occKeeps || !pOccProj || !od) return false;
+    const pe::Img *eye=pe::currentDepth.load(std::memory_order_acquire);
+    if(!eye || eye->buf!=(const float *)od[0])return false;
+    int dim[3]; memcpy(dim,od+1,sizeof dim);
+    if(dim[0]!=eye->wm1 || dim[1]!=eye->hm1 || dim[2]!=eye->stride)return false;
+    const occ_rect::Image view{eye->buf,eye->wm1,eye->hm1,eye->stride};
+    pOccProj(box,mtx,od,&rect.x0,&rect.x1,&rect.y0,&rect.y1,&rect.nearest);
+    if(!occ_rect::valid(view,rect))return false;
+    visible=occ_rect::visible(view,rect)?1:0;
+    return true;
+}
 static StripedU64 nOccHidden, nOccTests; static std::atomic<u64> nOccKeptEdge{0}, nOccKeptNear{0}, nOccKeptGrow{0}; static std::atomic<int> occW{0}, occH{0}; static std::atomic<float> occZmin{0}, occZmax{0};
 // 0 = leave the test's "hidden", 1 = kept for the border band, 2 = kept for being near
 static int occKeep(int x0, int x1, int y0, int y1, float z, int W, int H, float edgePct, float nearUnits) {
@@ -1946,7 +2059,7 @@ static const float *occImage(long long *od, int W, int H) {   // the image point
 // image's edge pixels, which say nothing about it. Such a box (its rect touching the image border) is now never called hidden. Unlike 0.22.31's 10 %
 // band this keeps only what the image cannot judge. cull_occ_border (1; 0 = off)
 static bool touchesBorder(int x0, int x1, int y0, int y1, int wm1, int hm1) { return wm1 > 0 && hm1 > 0 && (x0 <= 0 || y0 <= 0 || x1 >= wm1 || y1 >= hm1); }
-static std::atomic<u64> nOccKeptBorder{0}; static StripedU64 nOccKeptUnion, nOccBothHidden;   /* 0.22.277d */
+static StripedU64 nOccKeptBorder, nOccKeptUnion, nOccBothHidden;   /* 0.22.277d */
 static std::atomic<u64> nOccKeptSelf{0}, nOccKeptHold{0}; static u8 occKeepAll(void *box, void *mtx, long long *od);
 // 0.22.36 (owner: "Culling problem hasn't changed and I can't tell if it got any better"; u0235 OCCSAFE: 50-240 k boxes a 5 s still hidden after the border,
 // near, Jin and grown keeps - and the complaint is objects popping IN AND OUT): visibility now has a hold - a box the occlusion test (or the keeps) saw as
@@ -1980,20 +2093,28 @@ static u8 hOccTest(void *box, void *mtx, long long *od) {
     if (watch || ex) { site = occSiteOf(__builtin_return_address(0)); if (watch) occSiteN[site]++; if ((ex >> site) & 1u) return 1; }
     if (watch) { static u64 last = 0; const u64 nw = GetTickCount64(); if (nw - last >= 5000) { last = nw; char b[600]; int o = 0; for (int i = 0; i < 8; i++) o += snprintf(b + o, sizeof b - o, " %s%X:%llu/%llu", (g_occExempt.load() >> i) & 1u ? "*" : "", i < 7 ? kOccSite[i] : 0, (unsigned long long)occSiteH[i].exchange(0), (unsigned long long)occSiteN[i].exchange(0));
         logf("OCCSITE/5s: Occ_TestBox by call site (return rva: hidden/tests; * = exempt, occexempt 0x%X):%s", g_occExempt.load(), b); } }
-    u8 r = oOccTest(box, mtx, od); nOccTests++;
+    occ_rect::Bounds rect;
+    u8 r;
+    const bool projected=projectOnce(box,mtx,od,rect,r);
+    if(!projected) r=oOccTest(box,mtx,od);
+    nOccTests++;
     if (r == 0 && g_occUnion && g_cfg.xr == 4 && !g_playFlat && od) { const long long *o2 = pe::otherFor(od); if (o2 && oOccTest(box, mtx, (long long *)o2) != 0) { nOccKeptUnion++; r = 1; } else if (o2) nOccBothHidden++; }   // 0.22.277d cull_occ_union
     if (r == 0 && (watch || occlights::on.load(std::memory_order_relaxed)) && box && mtx) { const float *b = (const float *)box, *m = (const float *)mtx; occlights::nTested++;
-        // the box (min b[0..2], max b[4..6]) in its matrix: its world centre and half-size (the matrix's scale from its rows)
-        const float c[3] = {(b[0] + b[4]) * 0.5f, (b[1] + b[5]) * 0.5f, (b[2] + b[6]) * 0.5f}; float wc[3]; for (int k = 0; k < 3; k++) wc[k] = c[0] * m[k] + c[1] * m[4 + k] + c[2] * m[8 + k] + m[12 + k];
-        const float sc = sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]); const float half = std::max(std::max(b[4] - b[0], b[5] - b[1]), b[6] - b[2]) * 0.5f * (sc > 1e-6f ? sc : 1.0f);
-        if (watch) occlights::ringPut(wc[0], wc[1], wc[2], half, site);
         if (occlights::on.load(std::memory_order_relaxed) && occlights::holdsLight(b, m)) { occlights::nKept++; r = 1; }
-        { static int t = 0; if (watch && t++ < 20) logf("OCCLIGHT: hidden box centre %.0f %.0f %.0f half %.0f (local %.0f..%.0f) -> %s", wc[0], wc[1], wc[2], half, b[0], b[4], r ? "a light: kept" : "not a light"); } }
+        if (watch) {
+            // the box (min b[0..2], max b[4..6]) in its matrix: its world centre and half-size (the matrix's scale from its rows)
+            const float c[3] = {(b[0] + b[4]) * 0.5f, (b[1] + b[5]) * 0.5f, (b[2] + b[6]) * 0.5f}; float wc[3]; for (int k = 0; k < 3; k++) wc[k] = c[0] * m[k] + c[1] * m[4 + k] + c[2] * m[8 + k] + m[12 + k];
+            const float sc = sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]); const float half = std::max(std::max(b[4] - b[0], b[5] - b[1]), b[6] - b[2]) * 0.5f * (sc > 1e-6f ? sc : 1.0f);
+            occlights::ringPut(wc[0], wc[1], wc[2], half, site);
+            static std::atomic<unsigned> logged{0};
+            if (logged.load(std::memory_order_relaxed)<20 && logged.fetch_add(1,std::memory_order_relaxed)<20) logf("OCCLIGHT: hidden box centre %.0f %.0f %.0f half %.0f (local %.0f..%.0f) -> %s", wc[0], wc[1], wc[2], half, b[0], b[4], r ? "a light: kept" : "not a light");
+        }
+    }
     if (r == 0 && watch) occSiteH[site]++;
     if (r == 0) nOccHidden++;
     if (r == 0 && g_occBorder && g_cfg.xr == 4 && !g_playFlat && pOccProj && od && *od) {   // 0.22.42 a box the eye's last depth does not fully cover
-        int x0 = 0, x1 = 0, y0 = 0, y1 = 0; float z = 0.0f; pOccProj(box, mtx, od, &x0, &x1, &y0, &y1, &z);
-        if (touchesBorder(x0, x1, y0, y1, *(const int *)((const u8 *)od + 8), *(const int *)((const u8 *)od + 0xC))) { nOccKeptBorder++; return 1; } }
+        if(!projected) pOccProj(box,mtx,od,&rect.x0,&rect.x1,&rect.y0,&rect.y1,&rect.nearest);
+        if (touchesBorder(rect.x0, rect.x1, rect.y0, rect.y1, *(const int *)((const u8 *)od + 8), *(const int *)((const u8 *)od + 0xC))) { nOccKeptBorder++; return 1; } }
     if (g_cfg.xr != 4 || g_playFlat || !g_occKeeps) return r; const u32 nowT = (u32)GetTickCount64(); const u64 hk = g_occHoldMs > 0 ? hold::keyOf((const float *)box, (const float *)mtx) : 0;
     if (r != 0) { if (hk) hold::mark(hk, nowT); return r; }
     const u8 k2 = occKeepAll(box, mtx, od); if (k2) { if (hk) hold::mark(hk, nowT); return 1; }
@@ -3080,8 +3201,12 @@ static void onVel(u8 *aa, u8 *ctx, u8 *cam) {   // after AA_Velocity, render thr
     u8 *fr = *(u8 **)(g_base + GV_RVA(0x33761E0)); u8 *ring = fr && readable(fr + 0x18, 8) ? *(u8 **)(fr + 0x18) : nullptr; int idx = ring && readable(ring + 0x620, 4) ? *(int *)(ring + 0x620) : -1;
     u8 *vrec = taa::resOf(aa + 0xEA90); ID3D12Resource *vr = vrec ? taa::nativeRec(vrec) : nullptr; bool any = vrec && grab(ctx, gl, vrec, rb[g * 2], vn);
     if (idx >= 0 && idx < 16 && vr) {   // the depth's handle at entry +0x88: its record either straight there or at +0x10 (as a render target's) - the one of the velocity's size
-        u8 *e = ring + (size_t)idx * 0xA8 + 0x88; u8 *cand[2] = {readable(e, 8) ? *(u8 **)e : nullptr, taa::resOf(e)}; const D3D12_RESOURCE_DESC vd = vr->GetDesc(); u8 *pick = nullptr;
-        for (u8 *c2 : cand) { if (!c2 || ((u64)c2 & 7) || !readable(c2, 0x80)) continue; ID3D12Resource *dr = taa::nativeRec(c2); if (!dr || ((u64)dr & 7) || !readable(dr, 8) || *(void **)dr != *(void **)vr) continue;   /* the same kind of D3D12 object as the motion vectors (its vtable) - never call into a guess */ const D3D12_RESOURCE_DESC dd = dr->GetDesc(); if (dd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && dd.Width == vd.Width && dd.Height == vd.Height) { pick = c2; break; } }
+        u8 *e = ring + (size_t)idx * 0xA8 + 0x88; const D3D12_RESOURCE_DESC vd = vr->GetDesc(); u8 *pick = nullptr;
+        // RT_ResOf reads +0x10. The leading word is normally not a record.
+        // nativeRec checks the full candidate range. Only try the legacy form on failure.
+        for (int form = 0; form != 2; ++form) {
+            u8 *c2 = form == 0 ? taa::resOf(e) : readable(e, 8) ? *(u8 **)e : nullptr;
+            if (!c2 || ((u64)c2 & 7)) continue; ID3D12Resource *dr = taa::nativeRec(c2); if (!dr || ((u64)dr & 7) || !readable(dr, 8) || *(void **)dr != *(void **)vr) continue;   /* the same kind of D3D12 object as the motion vectors (its vtable) - never call into a guess */ const D3D12_RESOURCE_DESC dd = dr->GetDesc(); if (dd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && dd.Width == vd.Width && dd.Height == vd.Height) { pick = c2; break; } }
         if (pick) any |= grab(ctx, gl, pick, rb[g * 2 + 1], dn); else logf("CAPTURE: the depth at ring entry %d is not a texture of the motion vectors' size - not read", idx); }
     else logf("CAPTURE: depth ring index %d - not read", idx);
     if (!any) { nGrab = 0; return; }
@@ -3104,22 +3229,25 @@ static void hotkey() {   // hotkey thread
 // default until a headset session shows it helps); only when the depth is the eye image's size.
 #include "mvfix.h"   // 0.22.61 AFW: DLSS motion vectors of moving things over the two ticks each eye's history spans
 namespace dep {
-#ifdef GOTVR_ISOLATED_VR_TEST
 static std::atomic<u32> captureRenderFrame{0};
-#endif
 static ID3D12Resource *scratch = nullptr; static u32 sw = 0, sh = 0; static std::atomic<u32> seq{0}; static float nearM = 0.1f; static std::atomic<u64> nCopy{0}, nSkip{0};
+static std::atomic<u64> barTag{0};
 static std::atomic<u8 *> zRec{nullptr}; static std::atomic<ID3D12Resource *> zRes{nullptr};
-static ID3D12Resource *mvScratch = nullptr; static u32 mvW = 0, mvH = 0; static DXGI_FORMAT mvFmt = DXGI_FORMAT_UNKNOWN; static std::atomic<u32> mvSeq{0}; static std::atomic<u64> nMvCopy{0}, nMvSkip{0};   // 0.22.157 W2   // 0.22.108 afwob.h near mode 1: this tick's depth target (record, resource)
+static ID3D12Resource *mvScratch = nullptr; static u32 mvW = 0, mvH = 0; static DXGI_FORMAT mvFmt = DXGI_FORMAT_UNKNOWN; static std::atomic<u64> mvSeq{UINT64_MAX}; static std::atomic<u64> nMvCopy{0}, nMvSkip{0};   // 0.22.157 W2   // 0.22.108 afwob.h near mode 1: this tick's depth target (record, resource)
 static void onVel(u8 *aa, u8 *ctx, u8 *cam, bool publish) {   // render thread, after AA_Velocity
     if (!ctx || !cam) return; ID3D12GraphicsCommandList *gl = taa::listOf(ctx); if (!gl) return;
     if (publish) trans::findRT(aa);   // 0.22.72 trans.h: the scene colour's engine record
     u8 *fr = *(u8 **)(g_base + GV_RVA(0x33761E0)); u8 *ring = fr && readable(fr + 0x18, 8) ? *(u8 **)(fr + 0x18) : nullptr; const int idx = ring && readable(ring + 0x620, 4) ? *(int *)(ring + 0x620) : -1;
     u8 *vrec = taa::resOf(aa + 0xEA90); ID3D12Resource *vr = vrec ? taa::nativeRec(vrec) : nullptr; if (idx < 0 || idx >= 16 || !vr) { nSkip++; return; }
-    u8 *e = ring + (size_t)idx * 0xA8 + 0x88; u8 *cand[2] = {readable(e, 8) ? *(u8 **)e : nullptr, taa::resOf(e)}; const D3D12_RESOURCE_DESC vd = vr->GetDesc(); u8 *pick = nullptr; ID3D12Resource *dr = nullptr;
-    for (u8 *c2 : cand) { if (!c2 || ((u64)c2 & 7) || !readable(c2, 0x80)) continue; ID3D12Resource *r = taa::nativeRec(c2); if (!r || ((u64)r & 7) || !readable(r, 8) || *(void **)r != *(void **)vr) continue;
-        const D3D12_RESOURCE_DESC dd = r->GetDesc(); if (dd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && dd.Width == vd.Width && dd.Height == vd.Height && (dd.Format == DXGI_FORMAT_R32G8X24_TYPELESS || dd.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT || dd.Format == DXGI_FORMAT_R32_TYPELESS || dd.Format == DXGI_FORMAT_D32_FLOAT)) { pick = c2; dr = r; break; } }
+    u8 *e = ring + (size_t)idx * 0xA8 + 0x88; const D3D12_RESOURCE_DESC vd = vr->GetDesc(); u8 *pick = nullptr; ID3D12Resource *dr = nullptr; D3D12_RESOURCE_DESC dd{};
+    // RT_ResOf reads +0x10. The leading word is normally not a record.
+        // nativeRec checks the full candidate range. Only try the legacy form on failure.
+        for (int form = 0; form != 2; ++form) {
+            u8 *c2 = form == 0 ? taa::resOf(e) : readable(e, 8) ? *(u8 **)e : nullptr;
+            if (!c2 || ((u64)c2 & 7)) continue; ID3D12Resource *r = taa::nativeRec(c2); if (!r || ((u64)r & 7) || !readable(r, 8) || *(void **)r != *(void **)vr) continue;
+        dd = r->GetDesc(); if (dd.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && dd.Width == vd.Width && dd.Height == vd.Height && (dd.Format == DXGI_FORMAT_R32G8X24_TYPELESS || dd.Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT || dd.Format == DXGI_FORMAT_R32_TYPELESS || dd.Format == DXGI_FORMAT_D32_FLOAT)) { pick = c2; dr = r; break; } }
     if (!pick) { nSkip++; static int told = 0; if (told++ < 3) logf("depth layer: no depth of the motion vectors' size and a 32-bit depth format at ring entry %d - not sent", idx); return; }
-    const D3D12_RESOURCE_DESC dd = dr->GetDesc();
+
     const float plane = readable(cam + 0x664, 4) ? *(float *)(cam + 0x664) / g_cfg.unitsPerM : 0.0f;
     const float currentNear = (std::isfinite(plane) && plane > .001f && plane < 2.f) ? plane : .1f;
     if (publish && (!scratch || sw != dd.Width || sh != dd.Height)) {
@@ -3127,17 +3255,41 @@ static void onVel(u8 *aa, u8 *ctx, u8 *cam, bool publish) {   // render thread, 
         D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT; D3D12_RESOURCE_DESC d{}; d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = dd.Width; d.Height = dd.Height; d.DepthOrArraySize = 1; d.MipLevels = 1; d.Format = DXGI_FORMAT_R32_TYPELESS; d.SampleDesc.Count = 1; d.Flags = (D3D12_RESOURCE_FLAGS)(D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);   /* 0.22.72 UAV: trans.h folds the cover into its low bits */
         const HRESULT h = dv->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&scratch)); dv->Release();
         if (FAILED(h)) { scratch = nullptr; logf("depth layer: private depth image failed 0x%08x", (unsigned)h); return; }
-        sw = (u32)dd.Width; sh = dd.Height; logf("depth layer: each eye's depth %ux%u (format %d) copied for the headset", sw, sh, (int)dd.Format); }
+        sw = (u32)dd.Width; sh = dd.Height; logf("depth layer: private depth scratch %ux%u (format %d), see GUIDE DELIVERY for shared copies", sw, sh, (int)dd.Format); }
     if (publish) { zRec = pick; zRes = dr; }
     ((void (*)(u8 *, u8 *, int))(g_base + RVA_RES_TRANSITION))(ctx, pick, D3D12_RESOURCE_STATE_COPY_SOURCE); ((void (*)(u8 *))(g_base + RVA_CTX_FLUSHBARRIERS))(ctx);
     if (publish) {
     D3D12_TEXTURE_COPY_LOCATION dst{scratch, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}, src{dr, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}};   // subresource 0 = the depth plane
-    const bool nativeGuide = g_zPhase.load() >= 0 && !g_afw.load();
-    if (nativeGuide) shadow_history::transition(gl,scratch,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);
+    // This image has no metadata until the matching evaluation writes
+    // it. The sequence alone cannot distinguish a 32-bit wrap.
+    trans::invalidateCover();
+    mvfix::moveSeq.store(UINT64_MAX,std::memory_order_relaxed);
+    mvfix::fineSeq.store(UINT64_MAX,std::memory_order_relaxed);
+    // AFW transparency and motion tagging can use a UAV on this same
+    // submission. Simultaneous-access decay only happens after submission.
+    const bool explicitGuide=g_zPhase.load()>=0 || g_afw.load(std::memory_order_relaxed);
+    if (explicitGuide) shadow_history::transition(gl,scratch,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);
     gl->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-    if (nativeGuide) shadow_history::transition(gl,scratch,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COMMON);
+    if (explicitGuide) shadow_history::transition(gl,scratch,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COMMON);
     nearM=currentNear;
-    if ((g_afwTemporal || render_addons::cfg.guided()) && S && S->mvOn) {   // 0.22.157 W2: this render's motion vectors (the game's, after AA_Velocity) beside its depth, for the host (copyFrame publishes them with the depth)
+    // The game writes cinematic bars into depth as near-plane objects.
+    // Carry only the validated, full-width camera rectangle that produced
+    // this depth. This also works when there is no DLSS evaluation.
+    if (g_afw.load(std::memory_order_relaxed)) {
+        u64 mask=0;
+        if (g_zPhase.load()<0 && (u64)cam==camA() && readable(cam+0x6A4,0x14) && cam[0x6B7]) {
+            const auto *grid=(const unsigned *)(g_base+GV_RVA(0x1CC105C));
+            const auto rows=mvfix::aerLetterboxRows((const float *)(cam+0x6A4),sw,sh,grid,true);
+            mask=afw_frame::barTag(seq.load(std::memory_order_relaxed)+1u,sh,rows);
+        }
+        barTag.store(mask,std::memory_order_relaxed);
+    }
+        // AER and native late reprojection read colour and depth only. Keep the
+        // shared handles ready for live AFW, guide consumers and manual captures.
+        // A shared generation is reserved even when this particular render needs no MV.
+        if (S && S->mvOn && gvHostNeedsMotion(g_afwTemporal != 0,
+                g_afw.load(std::memory_order_relaxed) != 0 || S->afwOn != 0,
+                render_addons::cfg.guided(), S->motionRequest, S->texGen)) {
         const DXGI_FORMAT vf = vd.Format; const bool rg16 = vf == DXGI_FORMAT_R16G16_FLOAT || vf == DXGI_FORMAT_R16G16_TYPELESS;
         if (!rg16) { if (nMvSkip++ < 3) logf("AFW temporal: motion vectors format %d (not R16G16) - not published", (int)vf); }
         else { if (!mvScratch || mvW != (u32)vd.Width || mvH != vd.Height || mvFmt != vf) {
@@ -3152,20 +3304,39 @@ static void onVel(u8 *aa, u8 *ctx, u8 *cam, bool publish) {   // render thread, 
                 if (g_zPhase.load() >= 0) shadow_history::save(gl, mvScratch, vr);
                 else gl->CopyResource(mvScratch, vr); // AER/AFW unchanged
                 mvSeq = seq.load() + 1u; nMvCopy++; } } }
+        else if (g_afw.load(std::memory_order_relaxed)) {
+            // A long stretch without host motion must not revive old scratch
+            // pixels when the 32-bit depth sequence wraps. Zero is a real tag.
+            mvSeq.store(UINT64_MAX,std::memory_order_relaxed);
+        }
     }
     if (g_zPhase.load() < 0 && ((g_afw.load() && g_dlssEyeChain.load()) || mvfix::meas.load() || (!g_afw.load() && g_mvAer.load())) && dlss::ownMotion() && readable(cam + 0x400, 0x2C0)) {   // 0.22.74 or measuring (mvfix::meas), or AER (dlss_aer_object_fix)   // 0.22.61 (mvfix.h) the depth is in COPY_SOURCE now
         taa::Rep ro, rs;
         const bool aer=!g_afw.load();
+        const bool afwSl=!aer && g_mvMoveBit.load() && !g_afwFixedEye && dlss::streamlineHistory();
         const auto wanted=taa::temporalSample(cam,g_camEye.load());
-        const bool own=taa::repFor(cam,ro) && (!aer || ro.stamp.matches(wanted));
-        const bool lr=own && taa::stereoFor(cam,rs) && rs.eye==ro.eye && (!aer || rs.stamp.matches(wanted));
+        const bool own=taa::repFor(cam,ro) && ((!aer && !afwSl) || ro.stamp.matches(wanted));
+        const bool lr=own && taa::stereoFor(cam,rs) && rs.eye==ro.eye && ((!aer && !afwSl) || rs.stamp.matches(wanted));
+        // Use the same per-render depth offset as the host. A missing or
+        // ambiguous offset cannot provide a fractional donor correction.
+        float rasterUV[2]{};
+        bool rasterKnown=false;
+        if(afwSl && lr) {
+            u64 serial=0;float ndc[2]{};
+            if(g_afwCuts.read(wanted.frame,wanted.epoch,wanted.eye,serial,ndc,&rasterKnown) &&
+               rasterKnown && serial==wanted.cut) {
+                rasterUV[0]=.5f*ndc[0];
+                rasterUV[1]=-.5f*ndc[1];
+            } else rasterKnown=false;
+        }
         const int c=(int)wanted.frame;
         struct TA { u8 *ctx; u8 *aa; } ta{ctx, aa}; mvfix::atVel(gl, vr, dr, cam, currentNear, [](void *p) { TA *t = (TA *)p; taa::engTrans(t->ctx, t->aa + 0xEA90, D3D12_RESOURCE_STATE_COPY_SOURCE); }, &ta,
-            own ? ro.eye : g_camEye.load(), c, own ? (const float *)ro.r400 : nullptr, lr ? (const float *)rs.r400 : nullptr, seq.load() + 1u, own ? &ro.rig : nullptr); }
+            own ? ro.eye : g_camEye.load(), c, own ? (const float *)ro.r400 : nullptr, lr ? (const float *)rs.r400 : nullptr, seq.load() + 1u, own ? &ro.rig : nullptr,afwSl,rasterKnown?rasterUV:nullptr); }
     if (!publish) return;
-#ifdef GOTVR_ISOLATED_VR_TEST
-    captureRenderFrame=frameCtr();
+#ifndef GOTVR_ISOLATED_VR_TEST
+    if(g_afw.load(std::memory_order_relaxed))
 #endif
+        captureRenderFrame.store(frameCtr(),std::memory_order_relaxed);
     seq++; nCopy++; }
 } // namespace dep
 #include "trans.h"   // 0.22.72 AFW: pass 56's cover in the depth's low bits (docs/AFW_TRANSPARENCY_PLAN.md 2)
@@ -3915,8 +4086,9 @@ static void forceStockFgOff(const void *vp);
 static void resolveOptionsAfterDevice();
 // SL 2.4 sl_consts.h, Constants v2. The game can reuse the previous
 // raster on the frozen AER tick while advancing its sample counter. Only
-// adjust a measured mismatch. Never edit the game's block, its chain,
-// camera transforms, motion scales, reset flag or an unknown version.
+// adjust a measured mismatch on AER. AFW separately mirrors an engine cut
+// to the immediate next eye's private viewport. Never edit the game's block,
+// its chain, camera transforms, motion scales or an unknown version.
 struct SlFrameV2 {
     const void *next; u8 id[16]; u64 version;
     float matrices[5][16], jitter[2], motionScale[2], other[19];
@@ -3926,7 +4098,45 @@ struct SlFrameV2 {
 static_assert(sizeof(SlFrameV2)==456 && offsetof(SlFrameV2,jitter)==352 && offsetof(SlFrameV2,reset)==447);
 static int submitSlConstants(const void *raw,const void *frame,const void *vp,const void *target) {
     static constexpr u8 type[16]={0xd7,0x5a,0xd3,0xdc,0x4a,0x4e,0xad,0x4b,0xa9,0x0c,0xe0,0xc4,0x9e,0xb2,0x3a,0xfe};
-    if(!raw || !frame || !g_aerTold || g_zPhase.load()>=0 || g_afw.load() || !slModern.load() ||
+    // Each Streamline viewport owns an independent history. The engine
+    // requests a reset on the first render of a cut, which can be either
+    // phase in AFW. Only the other viewport can still contain the old shot.
+    // Do not replay the cut on the game camera, or on a menu/frame gap.
+    if(g_afw.load()) {
+        const int eye=g_camEye.load();
+        if(!raw || !frame || g_afwFixedEye || g_zPhase.load()>=0 || !sl_fovea::afwPacket(eye) ||
+           !streamlineHistory() || !validVp(vp) || ((const VP*)vp)->value!=slViewport.load() ||
+           (eye==1)!=(target!=vp) || !readable(raw,sizeof(SlFrameV2)) ||
+           memcmp((const u8*)raw+8,type,16))return oSetConst(raw,frame,target);
+        const auto& input=*static_cast<const SlFrameV2*>(raw);
+        if(input.version!=2 || input.reset>1 || input.ortho)return oSetConst(raw,frame,target);
+        const u32 tick=frameCtr(),epoch=g_renderEpoch.load(),options=slEpoch.load();
+        u64 serial=0;
+        if(!g_afwCuts.read(tick,epoch,eye,serial) || serial!=c_engineCuts.load())
+            return oSetConst(raw,frame,target);
+        struct Cut { u32 tick=0,epoch=0,options=0; int eye=-1; u64 serial=0,success=0; };
+        static thread_local Cut last;
+        if(input.reset) {
+            // Do not copy a DLSS-only reset introduced by the runtime or a
+            // recreated feature. Both old viewports must already be live.
+            u64 previous=0;
+            const bool first=g_afwCuts.read(tick-1u,epoch,1-eye,previous) && previous!=serial;
+            const u64 success=nSlEyeOk[eye].load();
+            const int result=oSetConst(raw,frame,target);
+            if(first)last=result==0 ? Cut{tick,epoch,options,eye,serial,success} : Cut{};
+            return result;
+        }
+        if(last.eye!=1-eye || last.tick+1u!=tick || last.epoch!=epoch || last.serial!=serial ||
+           last.options!=options || last.success+1u!=nSlEyeOk[1-eye].load())
+            return oSetConst(raw,frame,target);
+        SlFrameV2 local;memcpy(&local,raw,sizeof local);local.reset=1;
+        const int result=oSetConst(&local,frame,target);
+        static unsigned noted=0;
+        if(!result && ++noted<=8)
+            logf("AFW SL: cut %llu reset on other viewport, eye %d frame %u",serial,eye,tick);
+        return result;
+    }
+    if(!raw || !frame || !g_aerTold || g_zPhase.load()>=0 || !slModern.load() ||
        !jit::aerPairsApplied.load() || !streamlineHistory() || !validVp(vp) ||
        ((const VP*)vp)->value!=slViewport.load() || !readable(raw,sizeof(SlFrameV2)) ||
        memcmp((const u8*)raw+8,type,16))return oSetConst(raw,frame,target);
@@ -4388,6 +4598,8 @@ static std::atomic<u64> g_theatreWorkUs{0}, g_theatreWorkFrames{0};
 // 29 Nov xr_even_pacing (gotvr.ini, read only, 0): even_pace.h - the headset's rate when the game can make it, exactly half when it cannot
 static even_pace::State g_evenState; static std::atomic<long long> g_evenStepUs{0}; static std::atomic<u64> g_evUs{0}, g_evN{0}, g_evenDowns{0}, g_evenUps{0};
 static std::atomic<u64> g_busyUs{0}, g_busyN{0}, g_drUs{0}, g_drN{0};   // 0.22.173 g_dr*: the same, read once a second by DRES   // 0.22.28 the game thread's own time per paced pair (between two pacing points, the wait not counted)
+// Both the sample and its one-second drain run on the game thread.
+static aer_pacing::Work g_aerWork;
 static void capPace(int fps, long long stepUs = 0, bool pairs = false) {   // stepUs (29 Nov): the wait between two pairs given exactly (even pacing's two headset frames), fps then only switches it on
     if (fps <= 0) return; static LARGE_INTEGER fq{}, next{}; static bool tp = false; if (!fq.QuadPart) QueryPerformanceFrequency(&fq); if (!tp) { tp = true; typedef UINT (WINAPI *TBP)(UINT); HMODULE wm = LoadLibraryW(L"winmm.dll"); TBP f = wm ? (TBP)(void *)GetProcAddress(wm, "timeBeginPeriod") : nullptr; if (f) f(1); }
     const LONGLONG step = stepUs > 0 ? fq.QuadPart * stepUs / 1000000 : fq.QuadPart / fps; LARGE_INTEGER now; QueryPerformanceCounter(&now);
@@ -4397,6 +4609,7 @@ static void capPace(int fps, long long stepUs = 0, bool pairs = false) {   // st
             g_theatreWorkUs.fetch_add(workUs,std::memory_order_relaxed);
             g_theatreWorkFrames.fetch_add(1,std::memory_order_relaxed);
         }
+        if (pairs && !g_zSF && !g_afw.load(std::memory_order_relaxed)) g_aerWork.add(workUs);
         g_busyUs += workUs; g_busyN++; if (pairs && g_evenPace) { g_evUs += (u64)((now.QuadPart - lastOut) * 1000000 / fq.QuadPart); g_evN++; } g_drUs += (u64)((now.QuadPart - lastOut) * 1000000 / fq.QuadPart); g_drN++; } struct Z { LONGLONG *p; LARGE_INTEGER f; ~Z() { LARGE_INTEGER e; QueryPerformanceCounter(&e); *p = e.QuadPart; } } z{&lastOut, fq}; (void)z.f;
     if (!next.QuadPart || now.QuadPart - next.QuadPart > step * 4) next.QuadPart = now.QuadPart;   // first, or far behind (a load): no catch-up burst
     if (next.QuadPart > now.QuadPart) { const LONGLONG t0 = now.QuadPart; g_capWaits++;
@@ -4431,12 +4644,19 @@ static void paceAdapt(bool adapt) {   // 0.22.58 adapt = false (AFW pacing owns 
     const u64 hf = S ? (u64)S->hostFrames : 0, pt = g_pairTicks.load(); const double sec = last ? (now - last) / 1000.0 : 0.0;
     const double hfps = sec > 0 && hf >= lastHF ? (hf - lastHF) / sec : 0.0, pps = sec > 0 ? (pt - lastPT) / sec : 0.0; last = now; lastHF = hf; lastPT = pt;
     static theatre_pacing::State theatreState{};
+    static aer_pacing::State aerState;
+    static u64 lastCopied=0;
+    const u64 copied=S?(u64)S->hostCopied:0;
+    const double copiesPerSec=sec>0 && copied>=lastCopied?(copied-lastCopied)/sec:0;
+    lastCopied=copied;
+    const auto aerWork=g_aerWork;
+    g_aerWork={};
     static u64 lastTheatre=0;
     const u64 theatre=S?(u64)S->hostTheater:0;
     const u64 theatreFrames=theatre>=lastTheatre?theatre-lastTheatre:0;
     lastTheatre=theatre;
     const u64 workUs=g_theatreWorkUs.exchange(0), workFrames=g_theatreWorkFrames.exchange(0);
-    if (sec <= 0 || sec > 3.0 || !S) { theatreState={}; g_flatCap=0; return; }
+    if (sec <= 0 || sec > 3.0 || !S) { theatreState={}; aerState={}; g_flatCap=0; return; }
     g_hostFps = (float)hfps;
     // 0.22.248 (owner: "we need the frame gen to work based on the headset's fps - what if I change back to 72"): everything below is a fraction of the
     // HEADSET's rate as the host shows it (72 Hz -> 36 real + 36 generated, 90 -> 45 + 45, 120 -> 60 + 60). The rate is the best host loop seen; it used to
@@ -4464,7 +4684,17 @@ static void paceAdapt(bool adapt) {   // 0.22.58 adapt = false (AFW pacing owns 
             g_flatCap = nc;
         } else { g_flatCap=0; theatreState={}; }
     } else { g_flatCap=0; theatreState={}; }
-    if (!adapt || !g_paceAdaptive || g_cfg.xr != 4 || g_flatRender.load() || g_pairCapMax <= 0 || dh < 50.0f) return;
+    const bool mayAdapt=adapt && g_paceAdaptive && g_cfg.xr==4 && !g_flatRender.load() && g_pairCapMax>0 && dh>=50.f;
+    // Only a complete interval of working plain alternate-eye gameplay
+    // can protect against an unnecessary reduction. Never use a menu,
+    // lost host, fallback from another mode, or guessed refresh as proof.
+    const bool plainAer=mayAdapt && g_capDisplay && !g_zSF && g_zPhase.load()<0 &&
+        !g_afw.load() && !S->afwOn && !optical && !S->nativeFgPace &&
+        fresh && S->imagesOk && !S->gameRefuse && reported>=50.f && reported<=160.f &&
+        !theatreFrames && !workFrames && sec<=1.5 && aerWork.pairs>=5 &&
+        double(aerWork.pairs)>=0.95*pps*sec;
+    if(!plainAer) aerState={};
+    if(!mayAdapt) return;
     // The bridge says which multiplier is enabled. A 24-fps dip at 72 Hz
     // must not be misclassified as 3x and impose a 25-fps cap on a 2x session.
     const int opticalCap=g_zSF&&g_zPhase.load()>=0&&!g_afw.load()?render_policy::opticalPairCap(optical,dh,g_pairCapMax):0;
@@ -4511,6 +4741,14 @@ static void paceAdapt(bool adapt) {   // 0.22.58 adapt = false (AFW pacing owns 
         g_pairCap = cap; return; }
     g_evenStepUs = 0;
     static int bad = 0; const int was = g_pairCap; g_pairCap = paceStep(g_pairCap, g_pairCapMax, g_pairCapMin, hfps, dh, pps, bad, good);
+    if(plainAer) {
+        const int proposed=g_pairCap;
+        g_pairCap=aer_pacing::recover(aerState,was,proposed,g_pairCapMax,dh,hfps,pps,copiesPerSec,aerWork.meanMs());
+        if(g_pairCap!=proposed && g_pairCap!=was) {
+            static int notices=0;
+            if(notices++<24) logf("PACE: AER recovery %d -> %d pairs/s (host %.1f of %.1f, %.1f pairs/s, %.1f eye copies/s, %.2f ms work/pair)",was,g_pairCap,hfps,double(dh),pps,copiesPerSec,aerWork.meanMs());
+        }
+    }
     if (g_pairCap < was) g_capDowns++; else if (g_pairCap > was) g_capUps++;
 }
 // 0.22.56 (owner: "the vast majority of the frame rate boost from before is totally gone"; docs/AFW_PERF_AND_WOBBLE_HANDOFF.md 1-3.1, a second Claude
@@ -4537,7 +4775,9 @@ static void afwPace() {
     if (st == 0) { g_afwTicket = t; g_afwStalled = false; g_afwPaceFree++; return; }
     if (st == 2) { if (!S->poseValid) g_afwPaceNoPose++; else g_afwPaceUnpaced++; return; }
     LARGE_INTEGER q0, q1, fq; QueryPerformanceCounter(&q0); QueryPerformanceFrequency(&fq); g_afwPaceWaits++;
-    for (;;) { Sleep(1); t = S->poseSeq; QueryPerformanceCounter(&q1);
+    static afw_pose_signal::Reader signal;
+    afw_pose_signal::Poll poll{signal.get(S->hostPid)};
+    for (;;) { poll.wait(); t = S->poseSeq; QueryPerformanceCounter(&q1);
         st = afwPaceStep(t, g_afwTicket, S->poseValid, false);
         if (st == 0) { g_afwTicket = t; break; }
         if (st == 2) { g_afwPaceNoPose++; break; }   // the pose went invalid while waiting
@@ -4598,6 +4838,26 @@ static particle_basis::StereoEmitter emitter;
 static particle_basis::EmitterHistory emitterHistory;
 static particle_basis::EmitterMotion emitterMotion;
 static bool emitterLayout=false,observerLayout=false,velocityLayout=false;
+static particle_basis::AfwEmitter liveEmitter{};
+static std::atomic<u64> weatherRevision{0};
+static void centerLiveWeather(u8 *self){
+    if(!emitterLayout || !observerLayout ||
+       !particle_basis::afwWeatherView(g_cfg.xr,g_afw.load(),g_flatRender.load(),g_afwFixedEye,g_zPhase.load()) ||
+       !self || !TryAcquireSRWLockShared(&emitterLock))return;
+    const auto current=liveEmitter;
+    ReleaseSRWLockShared(&emitterLock);
+    if(!current.pair.camera || current.revision!=weatherRevision.load() ||
+       !readable(self+0x498,8) || !readable(self+0x4F0,12))return;
+    auto *block=*(u8 **)(self+0x498);
+    if(!block || ((uintptr_t)block&3) || !readable(block,0x510))return;
+    if(current.center(*(uintptr_t *)(g_base+RVA_CAMB),g_renderEpoch.load(),frameCtr(),
+            g_simTicks.load(),g_consumedLocalOrigin.load(),weatherRevision.load(),
+            (float*)block,(float*)(block+0x80),(float*)(self+0x4F0),(float*)(block+0x100))){
+        static std::atomic<bool> logged{false};
+        if(!logged.load(std::memory_order_relaxed) && !logged.exchange(true))
+            logf("AFW WEATHER: centered current emitter and observer, native velocity and simulation retained");
+    }
+}
 using Fn = u64 (*)(u8 *); static Fn o = nullptr;   // one argument (rcx); whatever it leaves in rax is passed through
 static u64 h(u8 *self) {
     nCalls++; particle_basis::Swap s; u8 *cam = nullptr;
@@ -4635,6 +4895,7 @@ static u64 h(u8 *self) {
     // 74F517 remembers the forward frame for next tick. Upload follows this call.
     // Draws keep their own view and soft depth. Only the shared compute update
     // takes the pair-center observer and its matching horizontal velocity.
+    if(g_afw.load(std::memory_order_relaxed))centerLiveWeather(self);
     const int emitterPhase=particle_basis::pairedPhase(g_cfg.xr,g_flatRender.load(),g_afw.load(),zp,g_pairPhase);
     if(emitterLayout && emitterPhase>=0 &&
        self && readable(self+0x498,8) && readable(self+0x4F0,12)){
@@ -4850,13 +5111,13 @@ static inline bool want() { return inTick && depth == 0; }
 typedef DWORD (WINAPI *FWso)(HANDLE, DWORD); typedef DWORD (WINAPI *FWsoEx)(HANDLE, DWORD, BOOL); typedef DWORD (WINAPI *FWmo)(DWORD, const HANDLE *, BOOL, DWORD); typedef DWORD (WINAPI *FWmoEx)(DWORD, const HANDLE *, BOOL, DWORD, BOOL);
 typedef void (WINAPI *FSl)(DWORD); typedef DWORD (WINAPI *FSlEx)(DWORD, BOOL);
 static FWso oWso; static FWsoEx oWsoEx; static FWmo oWmo; static FWmoEx oWmoEx; static FSl oSl; static FSlEx oSlEx;
-#define TW_WRAP(call) const bool w_ = want(); const u64 ra_ = (u64)__builtin_return_address(0); depth++; const u64 t0_ = w_ ? afwt::us() : 0; auto r_ = call; depth--; if (w_) note(ra_, afwt::us() - t0_); return r_;
+#define TW_WRAP(call) if (!want()) return call; const u64 ra_ = (u64)__builtin_return_address(0); depth++; const u64 t0_ = afwt::us(); auto r_ = call; depth--; note(ra_, afwt::us() - t0_); return r_;
 static DWORD WINAPI hWso(HANDLE h, DWORD ms) { TW_WRAP(oWso(h, ms)) }
 static DWORD WINAPI hWsoEx(HANDLE h, DWORD ms, BOOL a) { TW_WRAP(oWsoEx(h, ms, a)) }
 static DWORD WINAPI hWmo(DWORD c, const HANDLE *h, BOOL all, DWORD ms) { TW_WRAP(oWmo(c, h, all, ms)) }
 static DWORD WINAPI hWmoEx(DWORD c, const HANDLE *h, BOOL all, DWORD ms, BOOL a) { TW_WRAP(oWmoEx(c, h, all, ms, a)) }
 static DWORD WINAPI hSlEx(DWORD ms, BOOL a) { TW_WRAP(oSlEx(ms, a)) }
-static void WINAPI hSl(DWORD ms) { const bool w_ = want(); const u64 ra_ = (u64)__builtin_return_address(0); depth++; const u64 t0_ = w_ ? afwt::us() : 0; oSl(ms); depth--; if (w_) note(ra_, afwt::us() - t0_); }
+static void WINAPI hSl(DWORD ms) { if (!want()) return oSl(ms); const u64 ra_ = (u64)__builtin_return_address(0); depth++; const u64 t0_ = afwt::us(); oSl(ms); depth--; note(ra_, afwt::us() - t0_); }
 #undef TW_WRAP
 static bool ok = false;
 static void install() {
@@ -5007,6 +5268,7 @@ static void runNativeGameTick() {
 }
 static void hGameTickBody() {
     activityTick();
+    haiku_timing::Tick haikuTick(g_activityMode.load()==scripted_activity::Haiku);
     c_tick++; t_tick = GetCurrentThreadId(); gpt::tick(); thrr::rangedRead(); fluteGuard(); swd::flg::restoreTick(GetTickCount64());
     const bool afwOwns = g_cfg.xr == 4 && S && afwOwnsPacing(g_afwPace, g_afw.load(), g_zPhase.load(), S->depthOn != 0, g_flatRender.load());   // 0.22.58 one pacer under AFW
     const bool fgOwns = S && render_policy::nativePace(S->nativeFgPace != 0, hostFresh(), g_zSF && g_zLive.load(), g_afw.load() != 0, g_flatRender.load());
@@ -5062,7 +5324,12 @@ static void hGameTickBody() {
         g_pairPhase = 0; return; }
 
     const bool freeze = g_pairPhase == 1 && !g_afw.load() && S && hostFresh() && S->imagesOk && !S->gameRefuse;   // 0.22.54 AFW: every tick simulated
-    if (S) { S->afwDebug = g_afwDebug.load() | (g_afwDepth.load() ? 0 : 4) | (g_afwLateOff.load() ? 8 : 0) | (g_afwFixedEye ? 16 : 0); S->afwAgree = g_afwAgree; }   // 0.22.107 bit 4: the fixed eye (the host)
+    // A live switch may land just before phase 1. Latch it for this tick
+    // before selecting the history bank, camera, HUD and next phase.
+    const bool fixedRequested=g_afwFixedEye!=0;
+    const bool fixedTick=g_afw.load() && fixedRequested;
+    if(fixedTick)g_pairPhase=0;
+    if (S) { S->afwDebug = g_afwDebug.load() | (g_afwDepth.load() ? 0 : 4) | (g_afwLateOff.load() ? 8 : 0) | (fixedRequested ? 16 : 0); S->afwAgree = g_afwAgree; }   // 0.22.107 bit 4: the fixed eye (the host)
     float *clk = (float *)(g_base + RVA_CLOCK); float saved[24];
     const u64 tA = afwt::us(); afwt::preUs += tA - afwt::tEntry;
     { static u64 tLast=0; static u32 lastFrame=0; const u32 frame=frameCtr();
@@ -5094,7 +5361,7 @@ static void hGameTickBody() {
     // for the host. Ticket parity would starve an eye whenever the game runs at an even fraction of the headset (36 renders/s on 72 Hz: every ticket
     // +2 -> always the same eye, the other never rendered) and repeat an eye at every missed frame; alternation can do neither. The timed-out case the
     // review names (a duplicate pose) is now rare (no wait without a pose, none again after a give-up) and the host counts it (AFW/10s "same pose again").
-    g_pairPhase = g_afw.load() && g_afwFixedEye ? 0 : g_pairPhase ^ 1;   // 0.22.107 afw_fixed_eye: always the left eye under AFW
+    g_pairPhase = fixedTick ? 0 : g_pairPhase ^ 1;   // 0.22.107 afw_fixed_eye: always the left eye under AFW
 }
 
 static void hSetLocal(void *cam, const float *m) {
@@ -5160,13 +5427,21 @@ static void poseLocal(const GvPose &h, float Rg[3][3], float dg[3]) {
 // (1; 0 = as before), Ctrl+Alt+R switches it live; AFWANC/s logs how far the anchor moved between images.
 // 0.22.186 R3-3 (guide 4.7, rule 2's rigid move): the controller grips each AFW tick's hands were posed from, keyed by the tick's packet frame
 // (as afwanc's anchors), published with the image (GvSlotX::grip, shared v33)
-namespace afwgrip { struct G { u32 frame = 0; u32 ok = 0; bool still=false; GvPose g[2] = {}; }; static G ring[32]; static SRWLOCK lock=SRWLOCK_INIT;
-static void note(u32 f,u32 mask,const GvPose (&grips)[2],bool still) {
-    G value; value.frame=f; value.ok=mask; value.still=still; memcpy(value.g,grips,sizeof value.g);
+namespace afwgrip {
+static afw_quiet::History<GvPose> history; // guarded by fp::apubLock
+struct G { u32 frame = 0; u32 ok = 0, quiet=0; bool still=false; GvPose g[2] = {}; GvSurface surface{}; }; static G ring[32]; static SRWLOCK lock=SRWLOCK_INIT;
+static void note(u32 f,u32 mask,const GvPose (&grips)[2],bool still,u32 quiet=0) {
+    G value; value.frame=f; value.ok=mask; value.still=still; value.quiet=mask==3 && !still ? afw_quiet::single(quiet):0u; memcpy(value.g,grips,sizeof value.g);
     AcquireSRWLockExclusive(&lock); ring[f&31]=value; ReleaseSRWLockExclusive(&lock);
 }
+static void placed(const GvSurface& v) {
+    AcquireSRWLockExclusive(&lock);
+    G& image=ring[v.frame&31];
+    if(image.frame==v.frame && ((v.mask&afw_surface::NativePose) ? !image.ok : image.ok))image.surface=v;
+    ReleaseSRWLockExclusive(&lock);
+}
 static std::atomic<u64> nPub{0}, nNone{0};
-static bool get(u32 f, G &x) { G t; AcquireSRWLockShared(&lock); t=ring[f&31]; ReleaseSRWLockShared(&lock); if (t.frame != f || !t.ok) return false; x = t; return true; } }
+static bool get(u32 f, G &x) { G t; AcquireSRWLockShared(&lock); t=ring[f&31]; ReleaseSRWLockShared(&lock); if (t.frame != f || (!t.ok && !(t.surface.mask&afw_surface::NativePose))) return false; x = t; return true; } }
 namespace afwanc {
 struct Anc { u32 frame = 0; bool ok = false; float o[3] = {0, 0, 0}, L[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}; };   // world = o + L * room (L row-major, columns = the room's unit axes in the world)
 static Anc ring[32]; static SRWLOCK lock=SRWLOCK_INIT; static std::atomic<int> on{0};   /* 0.22.99: off by default - the jumping was the host's shared constant block (host 0.18.20); Ctrl+Alt+R to try */
@@ -5175,9 +5450,29 @@ static bool make(const float *o, const float *x, const float *y, const float *z,
     for (int c = 0; c < 3; c++) { a.o[c] = o[c]; a.L[c * 3 + 0] = x[c] - o[c]; a.L[c * 3 + 1] = y[c] - o[c]; a.L[c * 3 + 2] = z[c] - o[c]; }
     const float *A = a.L; const float det = A[0] * (A[4] * A[8] - A[5] * A[7]) - A[1] * (A[3] * A[8] - A[5] * A[6]) + A[2] * (A[3] * A[7] - A[4] * A[6]);
     a.ok = std::isfinite(det) && fabsf(det) > 1e-6f; return a.ok; }
-static void note(u32 f, const float *o, const float *x, const float *y, const float *z) { Anc a; make(o, x, y, z, a); a.frame = f;
-    AcquireSRWLockExclusive(&lock); ring[f&31]=a; ReleaseSRWLockExclusive(&lock); }
-static bool get(u32 f, Anc &a) { Anc t; AcquireSRWLockShared(&lock); t=ring[f&31]; ReleaseSRWLockShared(&lock); if (!t.ok || t.frame != f) return false; a = t; return true; }
+// Keep the authored lens with this exact pre-VR camera and its LOCAL map.
+static activity_ui::View activityViews[32];
+static void note(u32 f, const float *o, const float *x, const float *y, const float *z,
+                 const activity_ui::View *native=nullptr,const float *camera=nullptr,float units=0) {
+    Anc a;
+    // AFW image metadata only. The zero-pose camera already maps LOCAL axes
+    // into the world. Reading right, up and back directly avoids subtracting
+    // large world positions rounded to e.g. 1/32 cm.
+    if(camera && units>0 && std::isfinite(o[0]+o[1]+o[2])) {
+        const float zero[3]{};float r[3],u[3],b[3];
+        for(int i=0;i<3;++i){r[i]=-camera[4+i]*units;u[i]=camera[8+i]*units;b[i]=-camera[i]*units;}
+        if(make(zero,r,u,b,a))memcpy(a.o,o,sizeof a.o);
+    }
+    if(!a.ok)make(o,x,y,z,a);
+    a.frame=f;
+    AcquireSRWLockExclusive(&lock); ring[f&31]=a;
+    activityViews[f&31]=native ? *native : activity_ui::View{};
+    ReleaseSRWLockExclusive(&lock); }
+static bool get(u32 f, Anc &a, activity_ui::View *native=nullptr) { Anc t; AcquireSRWLockShared(&lock); t=ring[f&31];
+    // Rotation-only tracking has no invertible room map. Its fixed panel
+    // still belongs to this image. Defend the ordinary map users below.
+    if(native)*native=t.frame==f ? activityViews[f&31] : activity_ui::View{};
+    ReleaseSRWLockShared(&lock); if (!t.ok || t.frame != f) return false; a = t; return true; }
 static bool inv3(const float *A, float *I) { const float det = A[0] * (A[4] * A[8] - A[5] * A[7]) - A[1] * (A[3] * A[8] - A[5] * A[6]) + A[2] * (A[3] * A[7] - A[4] * A[6]); if (!(fabsf(det) > 1e-12f) || !std::isfinite(det)) return false;
     I[0] = (A[4] * A[8] - A[5] * A[7]) / det; I[1] = (A[2] * A[7] - A[1] * A[8]) / det; I[2] = (A[1] * A[5] - A[2] * A[4]) / det; I[3] = (A[5] * A[6] - A[3] * A[8]) / det; I[4] = (A[0] * A[8] - A[2] * A[6]) / det;
     I[5] = (A[2] * A[3] - A[0] * A[5]) / det; I[6] = (A[3] * A[7] - A[4] * A[6]) / det; I[7] = (A[1] * A[6] - A[0] * A[7]) / det; I[8] = (A[0] * A[4] - A[1] * A[3]) / det; return true; }
@@ -5192,8 +5487,16 @@ static void matQuat(const float m[3][3], float *q) {   // a rotation matrix (qua
 // the pose of an image rendered under anchor J, re-expressed under anchor N: the same world camera (position and axes); deg / m: how far it moved
 static bool rebase(const GvPose &p, const Anc &J, const Anc &N, GvPose &out, float *deg = nullptr, float *m = nullptr) {
     if (!J.ok || !N.ok) return false; float Ni[9]; if (!inv3(N.L, Ni)) return false;
-    float w[3]; for (int c = 0; c < 3; c++) w[c] = J.o[c] + J.L[c * 3] * p.p[0] + J.L[c * 3 + 1] * p.p[1] + J.L[c * 3 + 2] * p.p[2];
-    const float d[3] = {w[0] - N.o[0], w[1] - N.o[1], w[2] - N.o[2]}; float np[3]; for (int i = 0; i < 3; i++) np[i] = Ni[i * 3] * d[0] + Ni[i * 3 + 1] * d[1] + Ni[i * 3 + 2] * d[2];
+    float d[3]; afw_anchor_point::delta(J,N,p.p,d);
+    float np[3]; for (int i = 0; i < 3; i++) np[i] = Ni[i * 3] * d[0] + Ni[i * 3 + 1] * d[1] + Ni[i * 3 + 2] * d[2];
+    if (afw_anchor_point::sameAxes(J,N)) {
+        for (float v : p.q) if (!std::isfinite(v)) return false;
+        for (float v : np) if (!std::isfinite(v)) return false;
+        out=p; for (int i=0;i<3;++i) out.p[i]=np[i];
+        if (deg) *deg=0;
+        if (m) { const float x=np[0]-p.p[0], y=np[1]-p.p[1], z=np[2]-p.p[2]; *m=sqrtf(x*x+y*y+z*z); }
+        return true;
+    }
     float Ju[9], Nu[9]; unitCols(J.L, Ju); unitCols(N.L, Nu); float C[3][3];   // C = Nu^T Ju: a room direction under J -> the room direction under N
     for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { float v = 0; for (int k = 0; k < 3; k++) v += Nu[k * 3 + i] * Ju[k * 3 + j]; C[i][j] = v; }
     float R[3][3], R2[3][3]; quatMat(p.q, R); for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { float v = 0; for (int k = 0; k < 3; k++) v += C[i][k] * R[k][j]; R2[i][j] = v; }
@@ -5312,7 +5615,10 @@ static void buildPacket(u32 f, FramePkt &p) {
     p.ticket = pfr;   // 0.22.58 (docs/AFW_REVIEW_0_22_56.md 2.2) goes into this image's GvSlot: which headset frame's pose it was rendered with
     // 0.22.58 the AFW pace's ticket = the packet this render really used (the host may have published a newer one since the tick's wait): the next
     // tick then waits for a packet newer than THIS one - before, it could start at once and render the same pose again (host: "the same pose again")
-    if (g_cfg.xr == 4 && g_afw.load() && !(psq & 1)) g_afwTicket = psq;
+    // A compatibility fallback can reuse an older complete sample while
+    // hands catch up. Its sequence must not refund a pose already consumed
+    // by afwPace(). A matched or head-only packet can still advance it.
+    if (g_cfg.xr == 4 && g_afw.load() && trackingResult!=render_tracking::Result::reused && !(psq & 1)) g_afwTicket = psq;
     const bool fullCenter=m_recenter.exchange(0)!=0;
     if (!g_refValid || fullCenter) {
         recentre(head); m_recenterPos = 0;
@@ -5349,7 +5655,10 @@ static void buildPacket(u32 f, FramePkt &p) {
             if (g_zPhase.load() >= 0 && !g_afw.load() && GetTickCount64() < g_sameEyeControlUntil.load()) sameEyes(g_pairSample);
 #endif
         }
-        if (g_pairPhase == 0 && g_eyeSwapLatched != g_eyeSwap.load()) { g_eyeSwapLatched = g_eyeSwap.load(); g_flatCut = 2; }   // no history across the swap
+        // Fixed AFW always supplies physical left. Preserve the requested
+        // order for the next alternating pair, even after a live swap.
+        const int effectiveSwap=p.afwRender && (S->afwDebug&16) ? 0 : g_eyeSwap.load();
+        if (g_pairPhase == 0 && g_eyeSwapLatched != effectiveSwap) { g_eyeSwapLatched = effectiveSwap; g_flatCut = 2; }   // no history across the swap
         int e = g_eyeSwapLatched ? 1 - g_pairPhase : g_pairPhase; p.eye = e; p.phase = g_pairPhase; p.pose = g_pairSample.e[e]; memcpy(p.fov, g_pairSample.f[e], 16);
         p.tracking=g_pairSample.tracking;p.ticket=p.tracking.ticket;
     }
@@ -5380,6 +5689,9 @@ static void currentPacket() {   // game thread: (re)build when the engine's fram
     // Captured at the game-thread camera boundary, never inferred from host timing.
     static u32 previous[12]{};static bool haveSettings=false;
     u32 settings[12]={(u32)g_cfg.xr,(u32)g_cur.afwRender,(u32)g_cur.nativePair,(u32)g_cur.flat,(u32)g_eyeSwapLatched,(u32)g_levelRoll,(u32)g_afwUnion,(u32)g_hdSameEyes.load(),0,0,0,(u32)g_cfg.headPos};
+    // Changing fixed-eye mode invalidates held-eye history even when the
+    // requested order was already left-first. Keep this in the eye-order key.
+    if(g_cur.afwRender && S && (S->afwDebug&16))settings[4]|=2u;
     memcpy(settings+8,&g_cfg.unitsPerM,4);memcpy(settings+9,&g_fovMarginDeg,4);memcpy(settings+10,&g_levelMarginDeg,4);
     if(haveSettings && memcmp(previous,settings,sizeof settings)) {
         bool presentationOnly=true;for(int i=0;i<12;++i)if(i!=2 && i!=3 && previous[i]!=settings[i])presentationOnly=false;
@@ -5433,6 +5745,7 @@ static void cacheOffFor(Cache &c, u64) { cacheOff(c); }
 namespace ui { static int fpBlockReason(); static bool flat(); }
 namespace fov { static void onPassEnd(u8 *ctx); static void noteFov(int eye, const float *f); static void soloNext(); static void soloFileTick(); }
 static float len3_st(const float *v) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }   // 0 = allowed; else why the game camera keeps the view (flat / cutscene / title)
+namespace cbt { namespace gtr { namespace r6 { namespace brace { static void render(u8 *nd,u8 *job); } } } }
 namespace fp {
 static float poseDelta(body_policy::DeltaClock &clock, float limit=.1f) {
     static const int64_t frequency=[] { LARGE_INTEGER f{}; QueryPerformanceFrequency(&f); return f.QuadPart; }();
@@ -5646,6 +5959,9 @@ static std::atomic<float> rsCons[2], rsApplied{0}; static std::atomic<u64> nRsBl
 static std::atomic<u64> stabResets[8], stabFiltered{0}; static int stabLost[2] = {0, 0}; static std::atomic<float> stabSpeed[2];   // 0.18.24 hand stabilisation
 static fbik::Leg legsD[2]; static std::atomic<int> legsReady{0};   // 0.18.66 declared before the riding test
 static std::atomic<int> rideMarkersHigh{0}; static std::atomic<float> rideKneeCm{-1}; static std::atomic<u64> nStopCaps{0}, nDeadTurns{0}, nSnapTurns{0}, nStopTurns{0}, nDownHeld{0}; static std::atomic<float> moveOffDeg{0}; static std::atomic<float> headPitchDeg{0}; static std::atomic<int> lookDownNow{0};   // 0.18.26
+// One sample for both eyes. NaN pitch means no centre view was published
+// (e.g. an offline pose). An invalid live sample explicitly holds the torso.
+static std::atomic<movement_policy::TorsoAim> torsoAim{movement_policy::TorsoAim{}};
 static bool ridingRaw(const float *root, const float *U) {
     const float s = g_cfg.unitsPerM * 0.01f; int high = 0;
     for (int k = 0; k < nLone; k++) { const float *m = J(lone[k]); if (!shown(m)) continue; const float d[3] = {m[12] - root[12], m[13] - root[13], m[14] - root[14]};
@@ -5666,13 +5982,13 @@ static bool ridingRaw(const float *root, const float *U) {
 static bool rideState = false; static float rideFor = 0.0f; static std::atomic<u64> nRideCombatHeld{0};
 // 0.22.234 traversal (traversal.h): a wall climb, a grapple, a crawlspace - the game owns the body and arms, the view is turned once onto Jin's facing
 static std::atomic<u64> travUntil{0}, handAboveAt{0}, nTravTicks{0}; static std::atomic<int> travKind{0}; static traversal::State travState;
-static bool riding(const float *root, const float *U, float dt) {
+static bool riding(const float *root, const float *U, float dt, bool enteringWall = false) {
     // 0.19.21 (owner: "when I stopped moving on the log, the animation no longer faced the headset"; v46: "riding" 27-57 frames/s all through
     // Jin's controller mode 4 - the log / beam): never riding in mode 4 (balance) or 18
     // 0.22.237 (owner, 15 Nov: "when I moved on the horse, my fists would open up"; his log: "riding off (thigh: knee 26 cm below the hip)" ten times in a two
     // minute ride, each time the horse moved - Jin stands in the stirrups - while his controller mode was 15 throughout): the game's own Horse mode (15) IS
     // riding, at once and for as long as it lasts; the gear / thigh test remains for anything else it used to catch
-    const int jm = g_jinMode.load(); const bool gear = ridingRaw(root, U) && jm != 4 && jm != 18 && jm != 12 && jm != 20 && jm != 7; const bool raw = jm == 15 || gear;   /* 0.22.234 nor on the rope (12), in the short climb (20) or the crawlspace move (7) */
+    const int jm = g_jinMode.load(); const bool gear = !enteringWall && ridingRaw(root, U) && jm != 4 && jm != 18 && jm != 12 && jm != 20 && jm != 7; const bool raw = jm == 15 || gear;   /* 0.22.234 nor on the rope (12), in the short climb (20) or the crawlspace move (7) */
     {   // 0.18.23: on foot, a jump / its fall / its landing never STARTS riding (gear flies up past the markers' height)
         const u64 tj = GetTickCount64(), sinceJ = tj - vrin::jumpAt.load(), sinceAir = tj - airAt.load();
         if (jm != 15 && raw && !rideState && (sinceJ < 1200 || (sinceJ < 4000 && sinceAir < 600))) { rideFor = 0.0f; nJumpHeld++; return rideState; } }
@@ -5805,16 +6121,34 @@ static void bodyStep(const float *root, const float *U, const float *F, bool was
     if (!wasActive) { bodyYawCur = 0; bodyAlignArm(1); }
     float target = 0; bool expo = false; bool alignNow = false;
     const bool ladder=ladderBody();
-    const bool ride = riding(root, U, dt) && !ladder; ridingNow = ride ? 1 : 0;
+    const int jmT=g_jinMode.load();
+    // Jumping down to hang and jumping away both use mode 2. Only the
+    // native drop-to-wall action owns this turn. In midair the knees tuck
+    // and the gear rises, briefly satisfying the on-foot riding heuristic.
+    const bool allowEntry=g_travOn && wasActive && !rideState && !ladder && !g_playFlat && !activityBody() &&
+        g_activityMode.load()!=scripted_activity::Cutscene && !g_mythStandoff.load();
+    u64 ledgeAt=0;
+    if(allowEntry && jmT==2){
+        AcquireSRWLockShared(&g_activityLock);
+        ledgeAt=g_ladderActions.ledge((uintptr_t)hero,now);
+        ReleaseSRWLockShared(&g_activityLock);
+    }
+    const bool ledge=allowEntry && travState.ledgeEntry(now,jmT,ledgeAt,(uintptr_t)hero);
+    const bool ride = riding(root, U, dt, ledge) && !ladder; ridingNow = ride ? 1 : 0;
     bool trav = false;
     {   // 0.22.234 traversal (traversal.h)
-        const int jmT = g_jinMode.load(); const float nyD = atan2f(F[1], F[0]) * D; const bool hOkT = headOk; const float hyD = hOkT ? atan2f(headF[1], headF[0]) * D : 0.0f;
+        const float nyD = atan2f(F[1], F[0]) * D; const bool hOkT = headOk; const float hyD = hOkT ? atan2f(headF[1], headF[0]) * D : 0.0f;
         const traversal::Kind was = travState.kind, tk = (g_travOn && wasActive && !ride && (!activityBody() || ladder) && !g_playFlat) ?
-            (ladder ? traversal::Ladder : traversal::classify(jmT, now - handAboveAt.load() < 400, travState.kind)) : traversal::None;
+            (ladder ? traversal::Ladder : ledge ? traversal::Climb : traversal::classify(jmT, now - handAboveAt.load() < 400, travState.kind)) : traversal::None;
         travState.ladderSecPer180 = g_ladderTurnMs * 0.001f;   /* 23 Nov */
-        const bool wasTurning = travState.turning; const float add = travState.step(now, tk, nyD, hOkT, hyD, dt, tk == traversal::Crawl && g_crawlFade ? 1e9f : g_travFaceDeg, tk == traversal::Crawl && vrin::scoutUse());   /* 0.22.237 a crawlspace: the turn is made in the black instead (fade_hold.h) */
+        const bool wasTurning = travState.turning; const float add = travState.step(now, tk, nyD, hOkT, hyD, dt, tk == traversal::Crawl && g_crawlFade ? 1e9f : g_travFaceDeg, tk == traversal::Crawl && vrin::scoutUse(), ledge);   /* 0.22.237 a crawlspace: the turn is made in the black instead (fade_hold.h) */
         if (add != 0.0f) vrin::holdAdd(add);
-        if (travState.turning && !wasTurning) { vrin::turnSeq++; logf("TRAVERSAL: %s - the view turns %.0f deg onto Jin's facing (your head was that far from it; over %.2f s)", traversal::name(tk), travState.remaining, travState.duration); }
+        if (travState.turning && !wasTurning) {
+            vrin::turnSeq++;
+            if(ledge)logf("TRAVERSAL: ledge turn during approach, mode %d, +%llu ms from launch, Jin %.1f head %.1f deg, following native turn",
+                jmT,(unsigned long long)(now-travState.ledgeAt),nyD,hyD);
+            else logf("TRAVERSAL: %s - the view turns %.0f deg onto Jin's facing (your head was that far from it; over %.2f s)", traversal::name(tk), travState.remaining, travState.duration);
+        }
         if (tk != was) logf("TRAVERSAL: %s -> %s (Jin's mode %d)%s", traversal::name(was), traversal::name(tk), jmT, tk != traversal::None ? " - the game's animation owns the body and arms" : wasTurning ? " - the turn under way is dropped" : "");
         trav = tk != traversal::None; travKind = (int)tk; if (trav) { travUntil = now + 300; nTravTicks++; } }
     {   // 0.22.236 getting on the horse (horse_mount.h): a short black, the view onto the horse's facing and the position recentred while it is black.
@@ -5920,6 +6254,15 @@ static void bodyStep(const float *root, const float *U, const float *F, bool was
     //            faces where you look, the legs run in that frame
     // The pose is turned by Hw - node yaw (the hip squaring of 0.18.15 keeps the drawn HIPS on Hw while standing).
     static float Hw = 0.0f; static bool HwOk = false;
+    static bool lookDown=false, heldLastTick=false, snapFast=false;
+    static float hv=0.f;
+    static bool moveTurning=false, mvSeen=false;
+    static float off=0.f, lastMv=0.f;
+    if(!wasActive || !g_fp.bodyFollow || !refOk || ride || trav || sp>g_fp.bodyMaxSpeed) {
+        lookDown=heldLastTick=snapFast=moveTurning=mvSeen=false;
+        lookDownNow=0;
+        hv=off=0.f;
+    }
     static u32 handledCenter=0;
     const u32 centerSerial=g_manualBodyCenter.load();
     const bool manualCenter=handledCenter!=centerSerial;
@@ -5945,67 +6288,89 @@ static void bodyStep(const float *root, const float *U, const float *F, bool was
           else { tws = ride_upright::Twist{}; rideTwist.store(0.0f, std::memory_order_relaxed); } }
         if (ride || trav) { if (ride) nBodyRiding++; headTurning = false; Hw = nodeYaw; }   /* 0.22.234 a climb / grapple / crawlspace: the game's body */
         else if (sp > g_fp.bodyMaxSpeed) { nBodyFast++; headTurning = false; Hw = nodeYaw; }
-        // 0.18.22 (owner: "Jin always rotates to match the headset after a small threshold (5-10 deg); movement totally headset oriented"):
-        // with move_follows_head the body uses the same head follow standing AND moving (dead zone fp_body_head_deadzone_deg 7.5 around
-        // the drawn body, then it turns to your head until within 2 deg); the captured-forward branch below is for move_follows_head=0
-        else if ((sp < 0.6f || vrin::cfg.moveHead) && g_fp.bodyHead) {
-            if (g_fp.bodyTurnInstant) { bodyTurnLive = 1; if (dTurn != 0.0f) { Hw = wrapPi(Hw + dTurn); bodyYawCur = wrapPi(bodyYawCur + dTurn); nBodyTurnWith++; } }   // 0.22.18
-            float e = wrapPi(headYaw - Hw);
-            // 0.18.68 (owner, session 23: "when I snap turn, the body turns a little too late so I can see it trying to catch up"): a snap /
-            // smooth turn turns the body in fp_body_snap_turn_s (0.06 s) instead of the eased fp_body_turn_s - it lands with the view
-            static bool snapFast = false;
-            { static u64 seenTurn = 0; const u64 tn = vrin::turnSeq.load(); if (tn != seenTurn) { seenTurn = tn; if (fabsf(e) * D > 2.0f) { headTurning = true; snapFast = true; nSnapTurns++; } } }
-            // 0.18.26 (owner: "if the player is looking down at the body, increase the follow threshold to 30"): below -35 deg pitch the
-            // threshold is fp_body_head_deadzone_down_deg (30), back above -25 deg it is the normal one again
-            static bool lookDown = false; { const float pt = headPitchDeg.load(); if (pt < -35.0f) lookDown = true; else if (pt > -25.0f) lookDown = false; }
-            const float dead = lookDown ? fmaxf(g_fp.headDeadDeg, g_fp.headDeadDownDeg) : g_fp.headDeadDeg; lookDownNow = lookDown ? 1 : 0;
-            // Preserve look-down hold at every speed. Only an explicit recenter,
-            // just like a user stick turn, can realign the held heading here.
-            if (manualCenter && headOk && !soWide() && fabsf(e)*D>2.f) {
-                headTurning=true; snapFast=true;
+        else {
+            // Use one pitch latch and one down-look spring across stops, starts
+            // and captured-forward movement. Releasing a held shoulder direction
+            // must never recapture the player's stick direction.
+            const auto aim=torsoAim.load(std::memory_order_relaxed);
+            const bool centre=g_fp.bodyStillDown && !std::isnan(aim.pitch);
+            const float pt=centre?aim.pitch:headPitchDeg.load();
+            if(std::isfinite(pt)) {
+                if(pt < -35.f)lookDown=true;
+                else if(pt > -25.f)lookDown=false;
             }
-            const bool stillDown = lookDown && g_fp.bodyStillDown; if (stillDown && !snapFast && headTurning) { headTurning = false; nDownHeld++; }
-            if (!headTurning && !stillDown && fabsf(e) * D > dead) { headTurning = true; nDeadTurns++; }
-            {   // 0.18.28 (owner: "set Jin's body rotation to the headset rotation whenever the player stops moving"): after moving (> 0.6 m/s),
-                // once you are below 0.3 m/s for 0.2 s the body turns square to your headset (the same eased turn), whatever the dead zone
-                bool &wasMoving = stopWasMoving; float &stillT = stopStill;
-                if (sp > 0.6f) { wasMoving = true; stillT = 0.0f; }
-                else if (wasMoving && sp < 0.3f) { stillT += dt; if (stillT >= 0.2f) { wasMoving = false; stillT = 0.0f; if (g_fp.bodySquareOnStop && !headTurning && !stillDown && fabsf(e) * D > 0.5f) { headTurning = true; nStopTurns++; } } }
-                else if (wasMoving) stillT = 0.0f;   // 0.22.20: 0.22.19's creeping-stop change removed (owner: "when I stop moving, it turns (too soon)")
+            lookDownNow=lookDown;
+            const bool stillDown=lookDown && g_fp.bodyStillDown;
+            const bool held=stillDown && g_fp.bodyHead;
+            const bool entering=held && !heldLastTick;
+            heldLastTick=held;
+            const bool canFollow=headOk && (!centre || (std::isfinite(pt) && std::isfinite(aim.yaw)));
+            const float wanted=held && centre && canFollow ? aim.yaw : headYaw;
+            if ((sp < 0.6f || vrin::cfg.moveHead || held) && g_fp.bodyHead) {
+                if (g_fp.bodyTurnInstant) { bodyTurnLive = 1; if (dTurn != 0.0f) { Hw = wrapPi(Hw + dTurn); bodyYawCur = wrapPi(bodyYawCur + dTurn); nBodyTurnWith++; } }   // 0.22.18
+                float e = wrapPi(wanted - Hw);
+                // 0.18.68 (owner, session 23: "when I snap turn, the body turns a little too late so I can see it trying to catch up"): a snap /
+                // smooth turn turns the body in fp_body_snap_turn_s (0.06 s) instead of the eased fp_body_turn_s - it lands with the view
+                { static u64 seenTurn = 0; const u64 tn = vrin::turnSeq.load(); if (tn != seenTurn) { seenTurn = tn; if (fabsf(e) * D > 2.0f) { headTurning = true; snapFast = true; nSnapTurns++; } } }
+                const float dead=lookDown?fmaxf(g_fp.headDeadDeg,g_fp.headDeadDownDeg):g_fp.headDeadDeg;
+                if(manualCenter && headOk && !soWide() && fabsf(e)*D>2.f) {
+                    headTurning=true; snapFast=true;
+                }
+                // Cancel an ordinary turn carried in from level view, not the
+                // catch-up begun past the down threshold. Finish that turn before
+                // holding again. Stop-squaring remains disabled while looking down.
+                if(held && !snapFast && (entering || !canFollow || soWide() || activityBody())) {
+                    if(headTurning)++nDownHeld;
+                    headTurning=false; hv=0.f;
+                }
+                if(!headTurning && (!held || (canFollow && !soWide() && !activityBody())) &&
+                   fabsf(e)*D > dead + (held ? .0001f : 0.f)) {
+                    headTurning=true; ++nDeadTurns;
+                }
+                {   // 0.18.28 (owner: "set Jin's body rotation to the headset rotation whenever the player stops moving"): after moving (> 0.6 m/s),
+                    // once you are below 0.3 m/s for 0.2 s the body turns square to your headset (the same eased turn), whatever the dead zone
+                    bool &wasMoving = stopWasMoving; float &stillT = stopStill;
+                    if (sp > 0.6f) { wasMoving = true; stillT = 0.0f; }
+                    else if (wasMoving && sp < 0.3f) { stillT += dt; if (stillT >= 0.2f) { wasMoving = false; stillT = 0.0f; if (g_fp.bodySquareOnStop && !headTurning && !stillDown && fabsf(e) * D > 0.5f) { headTurning = true; nStopTurns++; } } }
+                    else if (wasMoving) stillT = 0.0f;   // 0.22.20: 0.22.19's creeping-stop change removed (owner: "when I stop moving, it turns (too soon)")
+                }
+                if (headTurning && fabsf(e) * D < (held && !snapFast ? 1.f : .5f)) headTurning = false;   // 0.18.22: 2 -> 0.5 deg, the body ends square to the view
+                // 0.18.25 (owner: "when I first pass the threshold, have Jin's body rotate a bit slower - tween - until it catches up; now it snaps"):
+                // the turn is a critically damped spring (eases in and out, no overshoot), ~90 % there after fp_body_turn_s (0.35 s)
+                if (!headTurning) snapFast = false;
+                if (headTurning && g_fp.bodyTurnS <= 0.0f) { Hw = wanted; hv = 0.0f; }   // 0 = at once
+                else if (headTurning && dt > 0.0f) { const float om = 3.9f / fmaxf(0.03f, snapFast ? 0.06f : g_fp.bodyTurnS), x = -e, tmp = (hv + om * x) * dt, ex = expf(-om * dt);
+                    const float x1 = (x + tmp) * ex; hv = (hv - om * tmp) * ex; Hw = wrapPi(wanted + x1); if (!std::isfinite(Hw) || !std::isfinite(hv)) { Hw = wanted; hv = 0.0f; } }
+                else if (headTurning) {} else hv = 0.0f;
+                if(held && !vrin::cfg.moveHead) {
+                    // Keep the captured-forward offset consistent while this
+                    // branch owns the torso, including a new capture mid-turn.
+                    lastMv=vrin::moveYawOk.load()?vrin::moveYaw.load()/D:headYaw;
+                    mvSeen=true; off=wrapPi(Hw-lastMv); moveTurning=false; moveOffDeg=off*D;
+                }
             }
-            if (headTurning && fabsf(e) * D < 0.5f) headTurning = false;   // 0.18.22: 2 -> 0.5 deg, the body ends square to the view
-            // 0.18.25 (owner: "when I first pass the threshold, have Jin's body rotate a bit slower - tween - until it catches up; now it snaps"):
-            // the turn is a critically damped spring (eases in and out, no overshoot), ~90 % there after fp_body_turn_s (0.35 s)
-            static float hv = 0.0f;
-            if (!headTurning) snapFast = false;
-            if (headTurning && g_fp.bodyTurnS <= 0.0f) { Hw = headYaw; hv = 0.0f; }   // 0 = at once
-            else if (headTurning && dt > 0.0f) { const float om = 3.9f / fmaxf(0.03f, snapFast ? 0.06f : g_fp.bodyTurnS), x = -e, tmp = (hv + om * x) * dt, ex = expf(-om * dt);
-                const float x1 = (x + tmp) * ex; hv = (hv - om * tmp) * ex; Hw = wrapPi(headYaw + x1); if (!std::isfinite(Hw) || !std::isfinite(hv)) { Hw = headYaw; hv = 0.0f; } }
-            else if (headTurning) {} else hv = 0.0f;
-        }
-        else { headTurning = false;   // 0.18.17: moving, the body faces the MOVEMENT forward (your headset's forward at the last snap / start / menu exit)
-            // 0.18.20 (owner: "when moving, Jin's body and sword must still rotate when the player exceeds the look threshold, like standing
-            // still"): beyond fp_body_head_deadzone_deg from the body the body turns to your head - and the movement forward turns with it
-            // 0.18.21: the body faces movement forward + an offset; the offset (not the forward) takes the turn past the threshold and
-            // stays until the forward is taken again (the next start from rest / snap / menu / recenter), which squares the body to it.
-            static bool moveTurning = false, mvSeen = false; static float off = 0.0f, lastMv = 0.0f;
-            const float mv = vrin::moveYawOk.load() ? vrin::moveYaw.load() / D : headYaw;
-            bool newFwd = false; if (!mvSeen || fabsf(wrapPi(mv - lastMv)) > 1e-4f) { mvSeen = true; lastMv = mv; off = 0.0f; moveTurning = false; newFwd = true; }   // a new forward
-            if (g_fp.bodyTurnInstant) { bodyTurnLive = 1; if (dTurn != 0.0f) { Hw = wrapPi(Hw + dTurn); bodyYawCur = wrapPi(bodyYawCur + dTurn); if (!newFwd) off = wrapPi(off + dTurn); nBodyTurnWith++; } }   // 0.22.18 (the forward is taken again 30 ms after a turn - a new one already has the turn in it)
-            const float eh = wrapPi(headYaw - Hw);
-            static bool lookDownM = false; { const float pt = headPitchDeg.load(); if (pt < -35.0f) lookDownM = true; else if (pt > -25.0f) lookDownM = false; }   // 0.22.60 moving too
-            if (manualCenter && headOk && !soWide()) { off=wrapPi(headYaw-mv); moveTurning=false; }
-            if (lookDownM && g_fp.bodyStillDown) { if (moveTurning) nDownHeld++; moveTurning = false; }
-            else if (!moveTurning && fabsf(eh) * D > g_fp.headDeadDeg) { moveTurning = true; nDeadTurns++; }
-            if (moveTurning) { const float eo = wrapPi(headYaw - (mv + off)); off = wrapPi(off + eo * (g_fp.headTau > 0.0f ? 1.0f - expf(-dt / g_fp.headTau) : 1.0f)); if (fabsf(eo) * D < 2.0f) moveTurning = false; }
-            moveOffDeg = off * D;
-            const float e = wrapPi(mv + off - Hw);
-            Hw = wrapPi(Hw + e * (g_fp.moveTau > 0.0f && !bowKnockNow() ? 1.0f - expf(-dt / g_fp.moveTau) : 1.0f));   // 0.22.51 at once while the bow is up and Jin is knocked back
+            else { headTurning = false; snapFast=false; hv=0.f;   // 0.18.17: moving, the body faces the MOVEMENT forward (your headset's forward at the last snap / start / menu exit)
+                // 0.18.20 (owner: "when moving, Jin's body and sword must still rotate when the player exceeds the look threshold, like standing
+                // still"): beyond fp_body_head_deadzone_deg from the body the body turns to your head - and the movement forward turns with it
+                // 0.18.21: the body faces movement forward + an offset; the offset (not the forward) takes the turn past the threshold and
+                // stays until the forward is taken again (the next start from rest / snap / menu / recenter), which squares the body to it.
+                const float mv = vrin::moveYawOk.load() ? vrin::moveYaw.load() / D : headYaw;
+                bool newFwd = false; if (!mvSeen || fabsf(wrapPi(mv - lastMv)) > 1e-4f) { mvSeen = true; lastMv = mv; off = 0.0f; moveTurning = false; newFwd = true; }   // a new forward
+                if (g_fp.bodyTurnInstant) { bodyTurnLive = 1; if (dTurn != 0.0f) { Hw = wrapPi(Hw + dTurn); bodyYawCur = wrapPi(bodyYawCur + dTurn); if (!newFwd) off = wrapPi(off + dTurn); nBodyTurnWith++; } }   // 0.22.18 (the forward is taken again 30 ms after a turn - a new one already has the turn in it)
+                const float eh = wrapPi(headYaw - Hw);
+                if (manualCenter && headOk && !soWide()) { off=wrapPi(headYaw-mv); moveTurning=false; }
+                if (stillDown) { if (moveTurning) nDownHeld++; moveTurning = false; }
+                else if (!moveTurning && fabsf(eh) * D > g_fp.headDeadDeg) { moveTurning = true; nDeadTurns++; }
+                if (moveTurning) { const float eo = wrapPi(headYaw - (mv + off)); off = wrapPi(off + eo * (g_fp.headTau > 0.0f ? 1.0f - expf(-dt / g_fp.headTau) : 1.0f)); if (fabsf(eo) * D < 2.0f) moveTurning = false; }
+                moveOffDeg = off * D;
+                const float e = wrapPi(mv + off - Hw);
+                Hw = wrapPi(Hw + e * (g_fp.moveTau > 0.0f && !bowKnockNow() ? 1.0f - expf(-dt / g_fp.moveTau) : 1.0f));   // 0.22.51 at once while the bow is up and Jin is knocked back
+            }
         }
         if (g_fp.bodyAlignOnLoad && headOk && !ride && sp <= g_fp.bodyMaxSpeed && GetTickCount64() < bodyAlignUntil.load()) {   // 0.22.227 loading in: the body IS your head's heading
             static u64 loggedFor = 0; const u64 until = bodyAlignUntil.load();
             if (loggedFor != until) { loggedFor = until; logf("BODY ALIGN: %s - the drawn body is set to your headset's direction at once for %llu ms (it was %.1f deg off; node %.1f, head %.1f deg)", bodyAlignWhy.load() == 2 ? "the view was faced after a scene / load" : "first person started", (unsigned long long)bodyAlignMs, wrapPi(headYaw - Hw) * D, nodeYaw * D, headYaw * D); }
-            Hw = headYaw; headTurning = false; alignNow = true; nBodyAligned++; }
+            Hw = headYaw; headTurning = false; snapFast=false; hv=0.f; alignNow = true; nBodyAligned++; }
         // 0.22.257 (owner, the opening's ride, 16 Nov: "in cutscenes / letterbox scenes, when the camera changes angle, I am not facing the right direction"; his
         // log: back in first person after each scripted shot "BODY OFF: the drawn body is -161 deg from your headset's direction ... riding 1" - on foot the
         // body is set to your heading after a scene, in the saddle it cannot be, and nothing turned the view): in the saddle the VIEW goes onto Jin's facing,
@@ -6090,7 +6455,7 @@ static void writeHeadCache(const wchar_t *ini,const wchar_t *field,const wchar_t
     WritePrivateProfileStringW(L"gotvr",key,value,ini);
 }
 static std::atomic<u64> rigEpoch{1}; // never reset with diagnostic counters
-static scene_transition::TrainingLetterboxFacing trainingLetterboxFacing;
+static scene_transition::FirstPersonShot firstPersonShot;
 static std::atomic<int> rigKind{0}; // topology-identified avatar; count alone is insufficient for child attachment IDs
 static bool validate(u8 *h) {   // on hero / joint-array change only (VirtualQuery is not for the hot path)
     unpublish();
@@ -6185,6 +6550,9 @@ static std::atomic<float> hipYawDeg{0};   // 0.18.15: the drawn hips' yaw relati
 // (0.18.24: underW / underCm / underMoved declared earlier, with the room-scale state)
 static std::atomic<u64> katGameUntil{0}, nKatGame{0};   /* 0.22.67 a stance move's katana: the game's sword left in Jin's animated hand until then */ static std::atomic<u64> animUntil{0}, raisedUntil{0}; static std::atomic<int> animMove{0}; static std::atomic<u64> nAnimHolds{0}, nRaised{0};
 static std::atomic<float> gateW{0}, standDz{0}, standApplied{0}; static std::atomic<u64> nStand{0};
+static bool animationOwnsPose(u64 now) {
+    return now < animUntil.load() || now < raisedUntil.load() || now < travUntil.load() || vrin::chainOwnsPose(now);
+}
 // 0.22.18 (owner: "the hands sort of jutter back, or are late to stay updated with the controllers ... when I snap rotate, the arms come late"):
 // the hand / katana targets are made in the WORLD by the game thread (the controllers through the eye anchor) and used by the NEXT animation job,
 // a tick later, against that job's node. Running, Jin (and the anchor with him) has moved on by then (5 m/s at 60 fps = 8 cm) - the hands sat
@@ -6217,7 +6585,7 @@ struct BodyView {
         return true;
     }
 };
-struct ArmPub { BodyView bodyView{}; float pos[2][3], fing[2][3], thumb[2][3]; float w[2]; int ok[2]; float palm[2][3], grip[2], trig[2], thumbC[2]; TurnRef ref; GvPose sourceGrip[2]{}; u32 sourceGripMask=0; LONG sourceRecenter=0; bool sourceStill=false,leftSheathWorld=false; int64_t sourceTime=0; };
+struct ArmPub { BodyView bodyView{}; float pos[2][3], fing[2][3], thumb[2][3]; float w[2]; int ok[2]; float palm[2][3], grip[2], trig[2], thumbC[2]; TurnRef ref; GvPose sourceGrip[2]{}; u32 sourceGripMask=0,sourceQuiet=0; LONG sourceRecenter=0; bool sourceStill=false,leftSheathWorld=false; int64_t sourceTime=0; };
 // Diagnostic publication: camera callbacks must not sample the world's joint
 // array while an animation job is rewriting it, or mix two animation frames.
 // Authored height captured before mask/torso/leg/IK writes, never from a corrected camera.
@@ -6226,7 +6594,9 @@ static std::atomic<u64> heightDefenseAt{0}, nHeightDefense{0}; static std::atomi
 static void heightDefended(int outcome) { heightDefenseKind = outcome == 9 || outcome == 11 ? outcome : 10; heightDefenseAt = GetTickCount64(); const u64 n = ++nHeightDefense;
     if (g_fp.parryHold && n <= 30) logf("HEIGHT: a contact you %s - the eye level is kept for %u ms (the game's reaction does not lower the view) (%llu so far)", outcome == 11 ? "perfect-parried" : outcome == 9 ? "blocked" : "parried", camera_height::defenseWindowMs(heightDefenseKind.load(), (uint32_t)g_fp.parryHoldMs), (unsigned long long)n); }
 struct NativeHeightObservation { u8 *node=nullptr; u32 frame=0,epoch=0; float cm=0; camera_height::Motion motion=camera_height::Motion::Unknown;
-    u32 stillMs=0,fastMs=0; float learnedCm=0; bool seeded=false; };   // audit 22 Nov: what the stand / run reading saw, for HEIGHT/s
+    u32 stillMs=0,fastMs=0; float learnedCm=0; bool seeded=false;
+    bool comfortObserved=false;
+};   // audit 22 Nov: what the stand / run reading saw, for HEIGHT/s
 static NativeHeightObservation nativeHeightObservation;
 static SRWLOCK nativeHeightLock=SRWLOCK_INIT;
 static std::atomic<u64> heightTraceUntil{0};
@@ -6322,6 +6692,7 @@ static int swordSnapshot(SwordPub &out,ArmPub *arms=nullptr) {
     if(arms){
         arms->sourceTime=0;
         if(k>=0 && drawnArms.sourceTime>0 && (drawnArms.sourceTime==out.drawSample ||
+           (out.state==sword::S_SHEATHING && out.onHilt) ||
            (out.carrySheath && out.carrySerial && out.carryMount.trackedValid)) &&
            drawnArmsEpoch==g_renderEpoch.load() && g_simTicks.load()-drawnArmsTick<=1)
             *arms=drawnArms;
@@ -6340,6 +6711,10 @@ static void swordPublish(int k, const SwordPub &value,const ArmPub *arms=nullptr
     if(arms && value.owner.joints==655 && arms->sourceTime>0 && arms->sourceRecenter==value.sourceRecenter &&
        ((value.state==sword::S_DRAWN && value.katOk && arms->sourceTime==value.drawSample &&
          arms->ok[1] && (arms->sourceGripMask&2)) ||
+        // Pair the right wrist with the returning blade, without advancing
+        // the free sword's draw-easing clock. The ordinary arm slot can still
+        // belong to the previous body root when this job runs.
+        (value.state==sword::S_SHEATHING && value.onHilt && arms->ok[1] && (arms->sourceGripMask&2)) ||
         (rail && value.state!=sword::S_DRAWN && arms->ok[0] && (arms->sourceGripMask&1)))){
         drawnArms=*arms;
         drawnArmsTick=g_simTicks.load();
@@ -6458,10 +6833,13 @@ static bool kGameRead(float *m,const u8 *nodeNow,int count,int joint) {
 //  - left hand on the sheath at the mouth (the saya is a bit thicker, the koiguchi grip): fingers 60 / 80 / 45; the thumb stays nearly
 //    straight, resting along the sheath toward the tsuba - the thumb that pushes the guard to free the blade in Jin's draw (koiguchi o kiru)
 static const float kHoldLong[2][3] = {{60.0f, 80.0f, 45.0f}, {65.0f, 85.0f, 45.0f}}, kHoldThumb[2][3] = {{5.0f, 10.0f, 8.0f}, {15.0f, 40.0f, 55.0f}}, kHoldThumbCurl[2] = {1.0f, 1.0f};
-static float holdWeight(int side) { SwordPub sp; if (swordSnapshot(sp) < 0) return 0.0f; const float w = sp.holdW[side]; return std::isfinite(w) ? (w < 0 ? 0 : w > 1 ? 1 : w) : 0.0f; }
-static void holdBlend(int side, fing::Curl &cu, fing::Tune &tn) {
-    const float hw = holdWeight(side); if (hw <= 0.0f) return; std::atomic_fetch_add(&nHoldPosed[side], (u64)1);
-    int tb = side; { SwordPub sp; const int k = swordSnapshot(sp); if (side == 0 && k >= 0 && sp.twoHand) tb = 1; }   // 0.18.32 the left hand on the hilt: the hilt grip
+static void holdBlend(int side, fing::Curl &cu, fing::Tune &tn, const SwordPub* current=nullptr) {
+    SwordPub fallback;
+    if(!current){if(swordSnapshot(fallback)<0)return;current=&fallback;}
+    const float hw=std::clamp(current->holdW[side],0.f,1.f);
+    if(!std::isfinite(hw)||hw<=0.f)return;
+    std::atomic_fetch_add(&nHoldPosed[side],(u64)1);
+    const int tb=(side==0 && current->twoHand)?1:side;
     for (int i = 0; i < 3; i++) { tn.longDeg[i] += (kHoldLong[tb][i] - tn.longDeg[i]) * hw; tn.thumbDeg[i] += (kHoldThumb[tb][i] - tn.thumbDeg[i]) * hw; }
     cu.grip += (1.0f - cu.grip) * hw; cu.index += (1.0f - cu.index) * hw; cu.thumb += (kHoldThumbCurl[tb] - cu.thumb) * hw;
 }
@@ -6517,6 +6895,21 @@ static std::atomic<int> censusReq{0}; static std::atomic<u64> nCensus{0}; static
 static std::atomic<int> hideGameBlade{0}, hideGameBladeJ{-1};   // 0.18.96 sword_no_game_draw: the game's drawn sword (637) is never shown
 static std::atomic<u64> maskUntil{0}, autoAfterMs{0}, nAutoSheathe{0}, nMaskMoveOff{0}; static std::atomic<int> maskStance{0}, maskMoved{0}; static std::atomic<u64> nMasked{0}; static std::atomic<float> maskWOut{0};   // 0.18.39
 static std::atomic<u64> nGap{0};
+// Game-thread evidence only. A sheathed VR sword may coexist with a native
+// guard stance. Proximity without that stance also occurs on stealth approaches.
+// Pair the avatar generation and timestamp in a single pose-thread snapshot.
+static std::atomic<u64> stanceFight{0};
+static bool recentFight(u64 signal,u64 rig,u64 now) {
+    return signal && u32(signal>>32)==u32(rig) && u32(now-u32(signal))<420u;
+}
+static void publishFight(u64 rig,u64 now,bool nativeDrawn,bool nearEnemy,bool duel,
+                         u64 incoming,u64 defense,bool knownNear,bool attacking) {
+    const bool receipt=(incoming && now>=incoming && now-incoming<1500) ||
+                       (defense && now>=defense && now-defense<1500);
+    const bool ongoing=knownNear && recentFight(stanceFight.load(std::memory_order_relaxed),rig,now);
+    if(duel || attacking || (nearEnemy && (nativeDrawn || receipt || ongoing)))
+        stanceFight.store((u64(u32(rig))<<32)|u32(now),std::memory_order_release);
+}
 static std::atomic<int> gameDrawn{0}; static fing::Aff relHand; static std::atomic<int> relHandOk{0}; static std::atomic<int> relHandSave{0}; static std::atomic<u64> nGameBlade{0};
 static fing::Aff sheathX; static bool sheathXok = false;
 // 0.18.39 (owner: "I want to just grab the sword and have the sheath stay put ... I'm not saying don't draw the sword, but I don't want
@@ -7382,6 +7775,7 @@ static bool placePassiveSteel(u8* nd,float* pose,int count,const SwordPub& sp){
     }
     return true;
 }
+static thread_local float supportSeatOffsetCm=0.f;
 static bool armSolvedJob[2] = {false,false}; // per-job wrist ownership
 // Native copied skin jobs can hold a previous palette while a hand continues
 // moving. Keep the two real scabbard joints together without publishing a
@@ -7429,14 +7823,15 @@ struct CarriedCopy {
 static CarriedCopy carriedCopy;
 static SRWLOCK carriedCopyLock=SRWLOCK_INIT;
 static std::atomic<bool> scabbardWasCarried{false};
-static void rememberCarriedSteel(u8* nd,const float* pose,int cnt,const SwordPub& sp){
+static void rememberCarriedSteel(u8* nd,const float* pose,int cnt,const SwordPub& sp,bool returnGrip=false){
     if(!sp.carrySheath||!sp.carrySerial||!sp.onHilt||sp.looseBlade||cnt!=655||sp.joint!=591||sp.gameBlade!=637||
        (sp.state!=sword::S_DRAWING&&sp.state!=sword::S_SHEATHING)||!katanaShared.onHand(g_simTicks.load()))return;
     fing::Aff socket,inverse;
     if(!carriedSocketAt(nd,pose,sp,socket)||!fing::inv(socket,inverse))return;
     const auto local=fing::mul(inverse,fing::fromPose(pose+637*16));
     const auto& arm=armsD[1];
-    const bool right=sp.onHilt&&sp.holdW[1]>=.99f&&armSolvedJob[1]&&arm.frame&&arm.hand>=0&&arm.hand<cnt&&
+    const bool right=(sp.state!=sword::S_SHEATHING||returnGrip)&&
+                     sp.onHilt&&sp.holdW[1]>=.99f&&armSolvedJob[1]&&arm.frame&&arm.hand>=0&&arm.hand<cnt&&
                      fing::inv(fing::fromPose(pose+637*16),inverse);
     const auto wrist=right?fing::mul(inverse,fing::fromPose(pose+size_t(arm.hand)*16)):fing::Aff{};
     AcquireSRWLockExclusive(&carriedCopyLock);
@@ -7448,13 +7843,13 @@ static void rememberCarriedSteel(u8* nd,const float* pose,int cnt,const SwordPub
     }
     ReleaseSRWLockExclusive(&carriedCopyLock);
 }
-static void replayCarriedSteel(u8* nd,float* pose,int cnt,const SwordPub& sp,bool updateWrist){
-    if(placePassiveSteel(nd,pose,cnt,sp))return;
+static bool replayCarriedSteel(u8* nd,float* pose,int cnt,const SwordPub& sp,bool updateWrist){
+    if(placePassiveSteel(nd,pose,cnt,sp))return false;
     const u64 tick=g_simTicks.load();
     if(!sp.carrySheath||sp.looseBlade||cnt!=655||sp.joint!=591||sp.gameBlade!=637||!homeOk.load()||
        parState.load()<=0||!katanaShared.onHand(tick)||
-       (sp.state!=sword::S_DRAWING&&sp.state!=sword::S_SHEATHING&&sp.state!=sword::S_SHEATHED))return;
-    fing::Aff socket;if(!carriedSocketAt(nd,pose,sp,socket))return;
+       (sp.state!=sword::S_DRAWING&&sp.state!=sword::S_SHEATHING&&sp.state!=sword::S_SHEATHED))return false;
+    fing::Aff socket;if(!carriedSocketAt(nd,pose,sp,socket))return false;
     auto local=homeX;
     fing::Aff wristInBlade{};bool right=false;
     AcquireSRWLockShared(&carriedCopyLock);
@@ -7466,7 +7861,7 @@ static void replayCarriedSteel(u8* nd,float* pose,int cnt,const SwordPub& sp,boo
     ReleaseSRWLockShared(&carriedCopyLock);
     const auto blade=fing::mul(socket,local);
     if(!moveAttachedSteel(pose,cnt,blade)||!updateWrist||!right||!sp.onHilt||sp.holdW[1]<.99f||
-       !armsReady.load()||!armsWant.load()||!g_fp.arms||gateW.load()>=.001f)return;
+       !armsReady.load()||!armsWant.load()||!g_fp.arms||gateW.load()>=.001f)return false;
     const auto wrist=fing::mul(blade,wristInBlade);
     const auto& arm=armsD[1];fbik::Target target{};target.orient=true;
     std::memcpy(target.pos,wrist.t,sizeof target.pos);
@@ -7475,6 +7870,8 @@ static void replayCarriedSteel(u8* nd,float* pose,int cnt,const SwordPub& sp,boo
     fbik::Params params;params.bodyYaw=g_armBodyA;params.twist=g_fp.forearmTwist;
     params.stretch=fmaxf(armStretchNow(),g_fp.armStretchKatana);
     scabbard_mount::WristMount::retargetModel(pose,cnt,arm,1,target,params,g_cfg.unitsPerM);
+    // The target is authoritative even if retargetModel found it already aligned.
+    return true;
 }
 static bool replayCarriedScabbard(u8* nd,float* pose,int cnt,bool restoreNative=false,bool updateWrist=true,u64 tweenCarry=0,
                                   const SwordPub* jobPublication=nullptr){
@@ -7539,8 +7936,11 @@ static bool replayCarriedScabbard(u8* nd,float* pose,int cnt,bool restoreNative=
         // copy a partial draw or insertion too. Use the current exposed
         // grip relative to this rail, never the previous blade's old wrist.
         const bool railWrist=sp.onHilt && !sp.looseBlade && sp.state!=sword::S_DRAWN && sp.carryHilt.valid;
-        replayCarriedSteel(nd,pose,cnt,sp,updateWrist&&!railWrist);
-        if(updateWrist && railWrist && armsReady.load() && armsWant.load() && g_fp.arms && gateW.load()<.001f){
+        // A returning 637 can be partway through the pivot and draw ease.
+        // Replay the wrist fitted to that same model before trying the raw rail.
+        const bool useFitted=sp.state==sword::S_SHEATHING && !sp.capNoSnap[1];
+        const bool paired=replayCarriedSteel(nd,pose,cnt,sp,updateWrist&&(!railWrist||useFitted));
+        if(updateWrist && !paired && railWrist && armsReady.load() && armsWant.load() && g_fp.arms && gateW.load()<.001f){
             fbik::Target right{};
             if(sp.carryHilt.wristAt(target,right)){
                 fbik::Params p;p.bodyYaw=g_armBodyA;p.twist=g_fp.forearmTwist;
@@ -7549,7 +7949,8 @@ static bool replayCarriedScabbard(u8* nd,float* pose,int cnt,bool restoreNative=
             }
         }
         AcquireSRWLockExclusive(&carriedCopyLock);
-        if(sp.owner.matches(carriedCopy.owner))carriedCopy.remember(pose,target,relative,sp.onHilt!=0);
+        if(sp.owner.matches(carriedCopy.owner))carriedCopy.remember(pose,target,relative,
+            sp.onHilt && (sp.state==sword::S_DRAWING || sp.state==sword::S_SHEATHING));
         ReleaseSRWLockExclusive(&carriedCopyLock);
     }
     return true;
@@ -7637,7 +8038,10 @@ static bool swordApply(u8 *nd, float *pose, int cnt, const SwordPoseInput& jobSw
                         if(fing::inv(fing::fromPose(pose+5*16),hipsInverse)){
                             AcquireSRWLockExclusive(&carriedCopyLock);
                             if(!carriedCopy.owner.matches(sp.owner)){carriedCopy={};carriedCopy.owner=sp.owner;}
-                            carriedCopy.remember(pose,jointAtHand,fing::mul(hipsInverse,nativeJoint),sp.onHilt!=0);
+                            // A completed or abandoned insertion retires its fitted wrist,
+                            // even if both grips and the carry serial remain unchanged.
+                            carriedCopy.remember(pose,jointAtHand,fing::mul(hipsInverse,nativeJoint),
+                                sp.onHilt && (sp.state==sword::S_DRAWING || sp.state==sword::S_SHEATHING));
                             scabbardWasCarried.store(true,std::memory_order_relaxed);
                             ReleaseSRWLockExclusive(&carriedCopyLock);
                         }
@@ -7664,6 +8068,12 @@ static bool swordApply(u8 *nd, float *pose, int cnt, const SwordPoseInput& jobSw
     // carried, the old drawn-blade fallback must never send this same socket
     // to the right fist. The native hand-socket recovery still runs on tick.
     if(sp.carrySheath && !gbMode)return sheathMoved;
+    const bool nativeChain=cnt==655 && gbMode && !sp.carrySheath && !sp.looseBlade &&
+        vrin::chainOwnsPose(GetTickCount64());
+    if (nativeChain && sp.state==sword::S_SHEATHED) {
+        // The native action draws its own blade independently of the VR grip.
+        lastMtOk=false; lastState=sp.state; return sheathMoved;
+    }
     if (gbMode && sp.state == sword::S_SHEATHED) {   // home in the scabbard (the game's sword still out until its sheathe is through)
         const fing::Aff P7 = fing::fromPose(pose + (size_t)gb * 16); fing::Aff P7i; lastMtOk = false; lastState = sp.state; if (!fing::inv(P7, P7i)) return false;
         nGameBlade++; return moveSub(gb, fing::mul(fing::mul(fing::fromPose(pose + (size_t)j * 16), homeX), P7i)); }
@@ -7671,7 +8081,7 @@ static bool swordApply(u8 *nd, float *pose, int cnt, const SwordPoseInput& jobSw
     {   // 0.22.67 (owner: "the sword needs to not be following the player's controller during stance special moves besides the kick"): while a stance move
         // has the game's arms (stance.h policy: Stone / Water / Moon), the game's sword is left where the move animates it - in Jin's hand; the
         // easing back to your hand starts from that pose when the move is over (Mt = P7 homeX^-1 Pj^-1 Pb, the inverse of the game-sword placement below)
-        static bool wasGame = false; static avatar_rig::Owner gameOwner; if(!gameOwner.matches(sp.owner)){gameOwner=sp.owner;wasGame=false;} const bool gameMove = gbMode && sp.state == sword::S_DRAWN && GetTickCount64() < katGameUntil.load();
+        static bool wasGame = false; static avatar_rig::Owner gameOwner; if(!gameOwner.matches(sp.owner)){gameOwner=sp.owner;wasGame=false;} const bool gameMove = gbMode && sp.state == sword::S_DRAWN && (nativeChain || GetTickCount64() < katGameUntil.load());
         if (gameMove) { fing::Aff Hi, Pji; const fing::Aff Pj = fing::fromPose(pose + (size_t)j * 16), Pb0 = fing::fromPose(pose + (size_t)((sp.blade >= 0 && sp.blade < cnt) ? sp.blade : j) * 16);
             if (fing::inv(homeX, Hi) && fing::inv(Pj, Pji)) { lastMt = fing::mul(fing::fromPose(pose + (size_t)gb * 16), fing::mul(Hi, fing::mul(Pji, Pb0))); lastMtOk = true; } else lastMtOk = false;
             // Native animation owns the pose here. Observe the same calibrated
@@ -7731,7 +8141,11 @@ static bool swordApply(u8 *nd, float *pose, int cnt, const SwordPoseInput& jobSw
                 const fbik::Rot Rf = fbik::arc(drawnTgtA, Da); float Rn[9]; for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) Rn[r * 3 + c] = Rf.m[r * 3] * Mt.R[c] + Rf.m[r * 3 + 1] * Mt.R[3 + c] + Rf.m[r * 3 + 2] * Mt.R[6 + c];
                 float d[3] = {Mt.t[0] - drawnTgtP[0], Mt.t[1] - drawnTgtP[1], Mt.t[2] - drawnTgtP[2]}, e[3]; fbik::rotv(Rf, d, e); memcpy(Mt.R, Rn, 36); for (int c = 0; c < 3; c++) Mt.t[c] = fistGm[1][c] + e[c];
                 const float er[3] = {fistGm[1][0] - drawnTgtP[0], fistGm[1][1] - drawnTgtP[1], fistGm[1][2] - drawnTgtP[2]}; katFistErrCm = fbik::len3f(er) / u; nKatFistFix++; } }
-        const bool freeing=(lastState==sword::S_DRAWING || preWas) && lastMtOk;
+        // Backing out before the return ease finished must not translate
+        // the grip toward the old mouth while the arm is already free.
+        const bool interrupted=lastState==sword::S_SHEATHING && blendT<1.f &&
+            sp.onHilt && !sp.looseBlade && sp.drawSample>0 && drawnTgtOk && fistMOk[1];
+        const bool freeing=(lastState==sword::S_DRAWING || preWas || interrupted) && lastMtOk;
         if (freeing && sp.drawSample>0 && drawnTgtOk && fistMOk[1]) {
             drawEase.begin(sp.drawSample,lastMt.R,Mt.R);
             blendT=1.f;
@@ -7774,8 +8188,11 @@ static bool swordApply(u8 *nd, float *pose, int cnt, const SwordPoseInput& jobSw
     // as its rendered item (including the fist catch and draw easing).
     // This is metadata for optional contact; it never places a blade or a hand.
     float contactOrigin[3]{},contactAxis[3]{};bool contactGeometry=false;
-    const bool measureSupport=sp.state==sword::S_DRAWN&&sp.twoW>=.995f&&fistMOk[0]&&fistMOk[1];
-    if((contactItems.active()||measureSupport)&&sp.state==sword::S_DRAWN&&sp.contactSword.valid()){
+    const bool measureSupport=sp.state==sword::S_DRAWN&&sp.twoW>0.f&&fistMOk[0]&&fistMOk[1]&&
+        sp.katOk && !sp.carrySheath && !sp.looseBlade && cnt==655 && sp.joint==591 &&
+        sp.blade==592 && parents[592]==591 && armSolvedJob[0] && armSolvedJob[1] &&
+        !vrin::bowHeld.load() && !vrin::thrHeld[0].load() && !vrin::thrHeld[1].load();
+    if(contactItems.active()&&sp.state==sword::S_DRAWN&&sp.contactSword.valid()){
         float source[3]{};fing::Aff Ni;const auto Pj=fing::fromPose(pose+size_t(j)*16);
         if(sp.mouthLok){
             for(int c=0;c<3;++c)source[c]=Pj.t[c]+Pj.R[c*3]*sp.mouthL[0]+Pj.R[c*3+1]*sp.mouthL[1]+Pj.R[c*3+2]*sp.mouthL[2];
@@ -7791,23 +8208,58 @@ static bool swordApply(u8 *nd, float *pose, int cnt, const SwordPoseInput& jobSw
             contactAxis[c]=D.R[c*3]*am[0]+D.R[c*3+1]*am[1]+D.R[c*3+2]*am[2];
         }
     }
+    // The entry pivot and 180 ms ease belong to Mt. A wrist snapped
+    // to the unpivoted rail can miss the entire hilt during a slow return.
+    // Fit after successful item placement but before caching copied wrists.
+    const auto fitReturnHand=[&](){
+        if(sp.state!=sword::S_SHEATHING || !sp.onHilt || sp.looseBlade ||
+           cnt!=655 || j!=591 || b!=592 || parents[592]!=591 ||
+           !(jobSword.arms.sourceGripMask&2) || jobSword.arms.sourceTime<=0 || !(jobSword.arms.w[1]>.999f) ||
+           !armSolvedJob[1] || !fistMOk[1] || sp.holdW[1]<.99f || sp.capNoSnap[1] ||
+           gateW.load()>=.001f || vrin::bowHeld.load() || vrin::thrHeld[1].load())return false;
+        support_pose::Seat seat;
+        if(!seat.primary(Mt,sp.hiltT-sp.contactSword.guardCm,u))return false;
+        const auto error=[&](){
+            return support_pose::length(support_pose::sub(support_pose::vec(fistGm[1]),seat.center))/u;
+        };
+        const float before=error();
+        const bool fitted=support_pose::seatArm(pose,cnt,armsD[1],seat,fistGm[1],fistDm[1],g_armBodyA,1.f,1);
+        const float after=error();
+        if(before>3.f || after>1.f){
+            static u64 next=0;
+            const u64 now=GetTickCount64();
+            if(now>=next){
+                next=now+1000;
+                logf("KATANA RETURN: visual right grip error %.2f -> %.2f cm, fitted %d carry %d pivot %d out %.1f cm",
+                     before,after,int(fitted),int(sp.carrySheath),int(sp.sheXok),sp.s);
+            }
+        }
+        return fitted || (after<.1f && std::fabs(support_pose::dot(support_pose::vec(fistDm[1]),seat.axis))>.9999f);
+    };
     const auto publishContact=[&](int root){
         if(root==katana_gadget::handJoint)observeDrawnSteel(root,Mt);
         else if(wipeSteel && root==592 && sp.state==sword::S_DRAWN && sp.joint==591 &&
                 sp.blade==592 && cnt==655 && parents[592]==591)
             wipeSteel->bind(root,pose+size_t(root)*16,Mt);
-        if(contactGeometry && measureSupport){
-            const float span=fbik::len3f(contactAxis);
-            if(span>.001f && u>0){
-                float radial[3];
-                for(int k=0;k<3;++k)radial[k]=fistGm[0][k]-fistGm[1][k];
-                const float along=fbik::dot3(radial,contactAxis)/span;
-                for(int k=0;k<3;++k)radial[k]-=(along/span)*contactAxis[k];
-                const float crossCm=fbik::len3f(radial)/u,gapCm=along/u;
+        if(measureSupport && u>0.f && gateW.load()<.001f && !sp.onSheath) {
+            // The rail was sampled on the game thread, before this job's
+            // body turn. Measure and fit against the same skinned handle as
+            // swordModel, including the bend toward the pommel and draw ease.
+            support_pose::Seat seat;
+            if(seat.set(Mt,support_pose::vec(fistGm[1]),sp.twoGap+supportSeatOffsetCm,u)){
+                const auto error=[&](){
+                    return contact_constraints::length(contact_constraints::sub(
+                        support_pose::vec(fistGm[0]),seat.center))/u;
+                };
+                const float before=error();
+                const bool applied=support_pose::seatArm(pose,cnt,armsD[0],seat,
+                    fistGm[0],fistDm[0],g_armBodyA,sp.twoW);
+                const float after=error();
                 static u64 next=0;
-                if((crossCm>4.f || fabsf(gapCm-sp.twoGap)>5.f) && GetTickCount64()>=next){
+                if(sp.twoW>=.995f && (before>3.f||after>1.f) && GetTickCount64()>=next){
                     next=GetTickCount64()+1000;
-                    logf("KATANA SUPPORT: grip held, drawn left/right fists %.1f cm across the final hilt axis, %.1f cm apart along it (target %.1f cm)",crossCm,gapCm,sp.twoGap);
+                    logf("KATANA SUPPORT: visual left grip error %.1f -> %.1f cm, rendered handle seat %.1f cm, fitted %d",
+                         before,after,seat.gap/u,applied?1:0);
                 }
             }
         }
@@ -7821,7 +8273,8 @@ static bool swordApply(u8 *nd, float *pose, int cnt, const SwordPoseInput& jobSw
     if (gbMode) {   // 0.18.39: the katana joint where the drawn katana would put it, then the game's sword in it (homeX); the sheath stays
         const fing::Aff Jn = fing::mul(Mt, fing::mul(PbI, fing::fromPose(pose + (size_t)j * 16))); const fing::Aff P7 = fing::fromPose(pose + (size_t)gb * 16); fing::Aff P7i; if (!fing::inv(P7, P7i)) return false;
         nGameBlade++; if (moveSub(gb, fing::mul(fing::mul(Jn, homeX), P7i))) {
-            rememberCarriedSteel(nd,pose,cnt,sp);
+            const bool returnGrip=fitReturnHand();
+            rememberCarriedSteel(nd,pose,cnt,sp,returnGrip);
             nSwordMoves++;if(sp.state==sword::S_DRAWN){contactItems.subtree(1,contact_items::Sword,gb);publishContact(gb);}return true;
         } return false; }
     // the sheath's own subtree, kept when the blade joint carries it
@@ -7830,6 +8283,7 @@ static bool swordApply(u8 *nd, float *pose, int cnt, const SwordPoseInput& jobSw
     if (kj >= 0) { int nb = fbik::subtree(parents, cnt, b, sub, 512); for (int i = 0; i < nb; i++) if (sub[i] == kj) { keepSheath = true; break; }
         if (keepSheath) { ns = fbik::subtree(parents, cnt, kj, ssub, 512); if (ns > 64) ns = 64; for (int i = 0; i < ns; i++) memcpy(ssave[i], pose + (size_t)ssub[i] * 16, 64); } }
     if (moveSub(b, fing::mul(Mt, PbI))) { if (keepSheath) for (int i = 0; i < ns; i++) memcpy(pose + (size_t)ssub[i] * 16, ssave[i], 64);
+        fitReturnHand();
         if(sp.state==sword::S_DRAWN&&(contactItems.active()||measureSupport||wipeSteel)){
             if(contactItems.active()){
                 const int movedCount=fbik::subtree(parents,cnt,b,sub,512);
@@ -8007,6 +8461,7 @@ static float supportArmTarget(u8* nd,float* pose,int count,u32 worldEpoch,u64 no
 }
 static bool solveArms(u8 *nd, float *pose, int cnt, float bodyA, u32 poseFrame=~0u, int64_t *handTime=nullptr, const SwordPoseInput& jobSword={}) {   // job thread, after the head is hidden and the body turned
     armSolvedJob[0] = armSolvedJob[1] = false;
+    supportSeatOffsetCm=0.f;
     // Model-space centres expire with the job. Keep the hand-local calibration.
     fistMOk[0]=fistMOk[1]=false;drawnTgtOk=false;
     trainingItemPlaced=false;
@@ -8190,7 +8645,8 @@ static bool solveArms(u8 *nd, float *pose, int cnt, float bodyA, u32 poseFrame=~
                 contact_control::hands.load(std::memory_order_relaxed) && contact_control::weapons.load(std::memory_order_relaxed);
             const bool partner=contact_stereo::frozenView(g_freezeNow.load(std::memory_order_relaxed)!=0,
                                                          g_zPhase.load(std::memory_order_relaxed));
-            const bool replayed=adult&&(sp.twoHand||sp.supportPressure>.15f)&&supportEyes.apply(supportStamp,N,T.pos);
+            const bool replayed=adult&&(sp.twoHand||sp.supportPressure>.15f)&&
+                supportEyes.apply(supportStamp,N,T.pos,&supportSeatOffsetCm);
             if(!partner&&!replayed)
                 checkSupport=contacts::prepareSupportArm(adult&&sp.twoHand,adult?sp.supportPressure:0);
             if(checkSupport)beforeSupport.assign(pose,pose+size_t(cnt)*16);
@@ -8219,7 +8675,7 @@ static bool solveArms(u8 *nd, float *pose, int cnt, float bodyA, u32 poseFrame=~
             if (side == 1) cu.index = arrowIndexCurl(vrin::bowArrowSt.load(), cu.index, ap.grip[1]);   // 0.22.27 t6 (owner: "the pointer finger needs to wrap around it")
             if (vrin::thrHeld[side].load() != 0) { cu.index = 1.0f; cu.grip = fmaxf(cu.grip, 1.0f); cu.thumb = thrThumbCurl(vrin::thrHeld[side].load(), vrin::gwHeldKind.load(), cu.thumb); { const int gk = vrin::gwHeldKind.load(); if (vrin::thrHeld[side].load() == (int)thr::GADGET && gk > 0 && gk < vrin::GW_N) { const float g0 = vrin::gwCurl[gk][0].load(), i0 = vrin::gwCurl[gk][1].load(), t0 = vrin::gwCurl[gk][2].load(); if (g0 >= 0.0f) cu.grip = g0; if (i0 >= 0.0f) cu.index = i0; if (t0 >= 0.0f && gk != vrin::GW_FIRE) cu.thumb = t0; } }   /* 0.22.114 the hand round each ghost weapon (throw_gadget_curl_<name>) */ nThrFist++; }   // 0.22.101 (owner: "when holding a throwable or ghost weapon, the trigger finger needs to be down always") - a full fist round it
             float pm[3]; wD(ap.palm[side], pm); fing::Tune tn; tn.sign = g_fp.fingerSign; tn.relaxed = g_fp.fingerRelaxed;
-            holdBlend(side, cu, tn);   // 0.18.28 on the hilt / the sheath
+            if(spk>=0)holdBlend(side,cu,tn,&sp);   // same hold and hand shape as this job's weapon
             // 0.22.52 (owner: "try and have the horse reigns more in the hands (the reigns need to be a bit forward and down, they are sort of inside the
             // bottom of the palm as is)"): riding with fists (no katana, no bow), the hand's own non-finger joints - the sockets a held thing hangs on -
             // move fp_ride_rein_fwd_cm along the hand's level forward and fp_ride_rein_down_cm down (Ctrl+Alt+Z / X forward / back, N / M down / up)
@@ -8244,8 +8700,9 @@ static bool solveArms(u8 *nd, float *pose, int cnt, float bodyA, u32 poseFrame=~
                     float directed[3];fbik::rotv(correction,pommel,directed);memcpy(pommel,directed,sizeof pommel);
                 }
                 const float original[3]={T.pos[0],T.pos[1],T.pos[2]};
-                if(contacts::supportArmTarget(nd,pose,cnt,supportStamp.world,contact_control::nowNs(),
-                        sp.supportContactCm,sp.supportPressure,sp.twoHand!=0,pommel,w,T)!=0){
+                supportSeatOffsetCm=contacts::supportArmTarget(nd,pose,cnt,supportStamp.world,contact_control::nowNs(),
+                        sp.supportContactCm,sp.supportPressure,sp.twoHand!=0,pommel,w,T);
+                if(supportSeatOffsetCm!=0.f){
                     fbik::solveArm(beforeSupport.data(),A,side,T,w,pr2);
                     fing::apply(beforeSupport.data(),fingD[side],cu,pm,w,tn);
                     for(int j=0;j<A.nSub[0];++j){
@@ -8253,7 +8710,7 @@ static bool solveArms(u8 *nd, float *pose, int cnt, float bodyA, u32 poseFrame=~
                         memcpy(pose+at,beforeSupport.data()+at,16*sizeof(float));
                     }
                 }
-                supportEyes.remember(supportStamp,N,original,T.pos);
+                supportEyes.remember(supportStamp,N,original,T.pos,supportSeatOffsetCm);
             }
             nFingPosed++;
             {   // 0.18.30 measure the fist (model + hand-local) for the next solve and the katana in the hand
@@ -8331,9 +8788,49 @@ static bool solveArms(u8 *nd, float *pose, int cnt, float bodyA, u32 poseFrame=~
         u32 mask=0;
         if(S && S->theaterRecenter==ap.sourceRecenter)
             for(int h=0;h<2;h++)if(armSolvedJob[h] && ap.w[h]>.999f && gateW.load()<.001f)mask|=ap.sourceGripMask&(1u<<h);
-        afwgrip::note(poseFrame,mask,ap.sourceGrip,ap.sourceStill);
+        afwgrip::note(poseFrame,mask,ap.sourceGrip,ap.sourceStill,ap.sourceQuiet);
     }
     return any;
+}
+// Climbing suspends controller motion, not the visible skin. Observe the final
+// animated palette only in a real, current pose job. Neither the hand solver,
+// the native matrices nor the actor's gameplay attachments are touched.
+static void afwTraversalSurface(u8* node,const float* pose,int count,
+                                u32 frame,u32 epoch,const SwordPoseInput& swordJob) {
+    if(!armsReady.load() || parState.load()<=0 || count<1 || count>JOINT_CAP ||
+       !node || !pose || frame==~0u || g_cineCur.load() || g_gameCamView.load())return;
+    const auto* nodeM=(const float*)(node+0x150);
+    GvSurface v{};
+    v.frame=frame;v.epoch=epoch;v.rig=rigEpoch.load();
+    auto sample=[&](int slot,int id) {
+        if(id<0 || id>=count)return;
+        float W[32]{};
+        fing::toPose(fing::mul(fing::fromPose(nodeM),fing::fromPose(pose+(size_t)id*16)),W+16);
+        afw_surface::sample(v,slot,W,1,0);
+        if(slot!=3 || !(v.mask&8u))return;
+        v.root=(u32)id;
+        auto tip=contact_scene::worldPoint(contact_items::adultSteelTip,W+16,{},1.f);
+        auto pommel=contact_scene::worldPoint(contact_items::adultGripEnd,W+16,{},1.f);
+        v.pose[3].p[0]=pommel.x;v.pose[3].p[1]=pommel.y;v.pose[3].p[2]=pommel.z;
+        v.tip[0]=tip.x;v.tip[1]=tip.y;v.tip[2]=tip.z;
+    };
+    int start[2];
+    for(int h=0;h<2;h++){
+        const auto& arm=armsD[h];
+        sample(h,arm.hand);sample(h+4,arm.el);start[h]=arm.clav>=0?arm.clav:arm.sh;
+    }
+    sample(2,afw_surface::trunk(parents,count,start[0],start[1]));
+    if(count==655 && parents[592]==591 && parents[591]==5 && swordJob.index>=0 &&
+       swordJob.value.owner.matches(rigOwner(node,count)) && swordJob.value.joint==591 &&
+       swordJob.value.blade==592 && !gameDrawn.load() &&
+       !katanaOnHandJoint(node,count,swordJob.value.gameBlade) &&
+       swordJob.value.state==sword::S_SHEATHED &&
+       !swordJob.value.looseBlade && !swordJob.value.carrySheath)
+        sample(3,592);
+    if((v.mask&7u)==7u && v.rig==rigEpoch.load()){
+        v.mask|=afw_surface::NativePose;
+        afwgrip::placed(v);
+    }
 }
 static void sampleBodyWorld(body_render_trace::Sample &sample, const float *nodeMatrix, const float *pose, int cnt) {
     const int pelvis=legsReady.load() && legsD[0].hip>=0 && legsD[0].hip<cnt ? parents[legsD[0].hip] : -1;
@@ -8381,6 +8878,26 @@ static void worldFromPose(u8 *nd, const float *pose, int cnt, const HidePub &hp,
     for (int j = 0; j < cnt && j < JOINT_CAP; j++) { if (inHead[j]) continue; const float *M = pose + (size_t)j * 16; float *o = W + (size_t)(j + 1) * 16;
         for (int r = 0; r < 4; r++) { const float *v = M + 4 * r; for (int c = 0; c < 3; c++) o[4 * r + c] = v[0] * N[c] + v[1] * N[4 + c] + v[2] * N[8 + c] + (r == 3 ? N[12 + c] : 0.0f); } }
     if(wipeSteel)observeWipeArm(nd,W,cnt,poseFrame,poseEpoch,handTime,wipeSteel);
+    // Follow the actual final palette, including weight, contact and IK.
+    // Never refresh the AFW sample from an animation-only replay.
+    if(g_afw.load(std::memory_order_relaxed) && handTime && cnt>0 && cnt<=JOINT_CAP && armsReady.load()) {
+        GvSurface v{}; v.frame=poseFrame; v.epoch=poseEpoch; v.rig=rigEpoch.load();
+        int trunkStart[2];
+        for(int h=0;h<2;h++) {
+            const auto &arm=armsD[h];
+            afw_surface::sample(v,h,W,cnt,arm.hand);
+            afw_surface::sample(v,4+h,W,cnt,arm.el);
+            trunkStart[h]=arm.clav>=0 ? arm.clav:arm.sh;
+        }
+        if(parState.load()>0)afw_surface::sample(v,2,W,cnt,
+            afw_surface::trunk(parents,cnt,trunkStart[0],trunkStart[1]));
+        float guard[3];
+        if(wipeSteel && wipeSteel->rig==v.rig && wipeSteel->sample(W,cnt,g_nativeUnitsPerM,guard,v.tip)) {
+            v.root=wipeSteel->root;
+            afw_surface::sample(v,3,W,cnt,wipeSteel->root,guard);
+        }
+        if(v.rig==rigEpoch.load())afwgrip::placed(v);
+    }
     // World matrices above are gameplay; the remaining body sample is diagnostic.
     if (!bodyTraceWanted(GetTickCount64())) return;
     DrawnBodyObservation observed; observed.node=nd;observed.handTime=handTime;
@@ -8787,13 +9304,13 @@ static float hipSquareStep(HipSq &h, float raw, float sp, float dth, bool drawn)
 // squaring's own stopped weight (in over 0.35 s below 0.3 m/s, out over 0.2 s above 0.6 m/s - continuous, with hysteresis), and the correction never
 // changes faster than fp_body_slew_dps (90 deg/s). k goes back to the squaring's answer only while the body follow is turning the body anyway (your
 // head past the dead zone, a snap): the re-squaring hides inside a turn. fp_body_stop_hold 0 = 0.22.177 (test "stophold")
-struct StopHold { float k = 0.0f, kAvg = 0.0f, shF = 0.0f, out = 0.0f, w = 0.0f, vis = 0.0f; bool ok = false, frozen = false; };
+struct StopHold { float poleMix=0.0f, k = 0.0f, kAvg = 0.0f, shF = 0.0f, out = 0.0f, w = 0.0f, vis = 0.0f; bool ok = false, frozen = false; };
 // 0.22.178 sim run 1 (STOP TRACE with the shoulders): the shoulders still turned 5-14 deg in the first 0.75 s - the facing was taken when the squaring's
 // stopped weight began (below 0.3 m/s), after the slowing had already turned them. Now the facing is taken as Jin drops below 0.6 m/s (freed above 1.0),
 // from the moving facing averaged over 0.3 s (the stride's sway out), and the hold's own weight comes in over 0.2 s
-static float stopHoldStep(StopHold &h, float corrIn, float shRaw, bool shOk, float sp, bool turning, float dt, float slewDps, bool on) {
+static float stopHoldStep(StopHold &h, float corrIn, float shRaw, bool shOk, float sp, bool turning, float dt, float slewDps, bool on, bool fighting = false) {
     auto wr = [](float x) { if (!std::isfinite(x)) return 0.0f; while (x > 3.14159265f) x -= 6.2831853f; while (x < -3.14159265f) x += 6.2831853f; return x; };
-    if (!h.ok) { h.shF = shOk ? shRaw : 0.0f; h.k = h.kAvg = h.vis = corrIn + h.shF; h.out = corrIn; h.w = 0.0f; h.frozen = false; h.ok = true; }
+    if (!h.ok) { h.poleMix=0.f; h.shF = shOk ? shRaw : 0.0f; h.k = h.kAvg = h.vis = corrIn + h.shF; h.out = corrIn; h.w = 0.0f; h.frozen = false; h.ok = true; }
     if (shOk) h.shF = shRaw;   // unfiltered: a filter lags the idle hold's blend (125 deg/s: 0.15 s -> 12 deg, 0.04 s -> 5 deg off for its 0.2 s; test)
     const float now = wr(corrIn + h.shF);
     if (!h.frozen) { h.kAvg = wr(h.kAvg + wr(now - h.kAvg) * body_policy::blend(dt, 0.3f)); if (sp < 0.6f && on && shOk) { h.frozen = true; h.k = h.kAvg; } }
@@ -8804,9 +9321,19 @@ static float stopHoldStep(StopHold &h, float corrIn, float shRaw, bool shOk, flo
     const float target = ws > 0.001f ? wr(corrIn + ws * wr(wr(h.k - h.shF) - corrIn)) : corrIn;
     // the slew cap is on the FACING you see (correction + the shoulder line), not on the correction: sim run 2 trace 5 - the idle hold's blend turned the pose's
     // shoulders ~120 deg/s and a correction capped at 90 deg/s let the facing swing 14 deg for 0.3 s; what must not snap is the facing
-    if (!on) { h.out = corrIn; h.vis = now; return h.out; }
-    const float mx = slewDps > 0.0f ? slewDps / 57.2957795f * fmaxf(0.0f, dt) : 1e9f; const float d = fmaxf(-mx, fminf(mx, wr(wr(target + h.shF) - h.vis)));
-    h.vis = wr(h.vis + d); h.out = wr(h.vis - h.shF); return h.out; }
+    // In the drawn stance the shoulder line can be 50 degrees off even
+    // after the hip correction. Aim the visible shoulders at the existing
+    // body heading. Do not save the underlying animation's sideways idle
+    // for the next stop. Ease the arm poles onto the visible shoulder frame.
+    const bool square = fighting && shOk;
+    const float poleStep = fmaxf(dt,0.f)/.16f;
+    h.poleMix = !shOk ? 0.f : square ? fminf(1.f,h.poleMix+poleStep) : fmaxf(0.f,h.poleMix-poleStep);
+    if (!on && !square && h.poleMix<=0.f) { h.out = corrIn; h.vis = now; return h.out; }
+    const float facing = square ? 0.0f : wr(target + h.shF);
+    const float mx = slewDps > 0.0f ? slewDps / 57.2957795f * fmaxf(0.0f, dt) : 1e9f; const float d = fmaxf(-mx, fminf(mx, wr(facing - h.vis)));
+    h.vis = wr(h.vis + d);
+    if (square) h.k = h.kAvg = h.vis;
+    h.out = wr(h.vis - h.shF); return h.out; }
 static float shoulderRaw(const float *pose, int cnt, bool *ok) {   // the shoulder line's yaw in the pose (radians, model, like the hips' raw)
     *ok = false; if (!armsReady.load()) return 0.0f; const int a0 = armsD[0].sh, b0 = armsD[1].sh; if (a0 < 0 || b0 < 0 || a0 >= cnt || b0 >= cnt) return 0.0f;
     const float lx = pose[(size_t)a0 * 16 + 12] - pose[(size_t)b0 * 16 + 12], ly = pose[(size_t)a0 * 16 + 13] - pose[(size_t)b0 * 16 + 13]; if (!(lx * lx + ly * ly > 1e-4f)) return 0.0f;
@@ -8846,6 +9373,36 @@ static bool publishWipeDroplets(const float *world,const float *direction){
     return true;
 }
 #include "defense_recoil_game.inc"
+// The game thread chooses the shot before the hero job. The render job
+// and either eye can then ask only about this simulation and this rig.
+static SRWLOCK haikuViewLock=SRWLOCK_INIT;
+static haiku_body::View haikuView;
+static haiku_body::NativeRows haikuRows;
+static avatar_rig::Owner haikuExitOwner{};
+static u32 haikuExitEpoch=0;
+static void haikuSetView(u32 key,const float* camera,const float* head){
+    const u64 tick=g_simTicks.load(std::memory_order_relaxed);
+    const auto owner=rigOwner(node,nJ);
+    AcquireSRWLockExclusive(&haikuViewLock);
+    const auto before=haikuView;
+    haikuView.set(owner,tick,g_renderEpoch.load(),g_consumedLocalOrigin.load(),key,camera,head,g_nativeUnitsPerM);
+    const auto view=haikuView;
+    ReleaseSRWLockExclusive(&haikuViewLock);
+    if(before.show!=view.show || before.stage!=view.stage){
+        float dist=0;
+        if(head && camera)for(int i=0;i<3;++i)dist+=(camera[i]-head[i])*(camera[i]-head[i]);
+        logf("HAIKU BODY: stage %u external=%d camera-to-head %.2f m, rig %d",view.stage,int(view.show),
+             view.stage?sqrtf(dist)/g_nativeUnitsPerM:0.f,nJ);
+    }
+}
+static bool haikuExternal(const u8 *nd,int count,u32 epoch,u32 stage=0){
+    AcquireSRWLockShared(&haikuViewLock);
+    const auto shot=haikuView;
+    ReleaseSRWLockShared(&haikuViewLock);
+    return shot.show && (!stage || stage==shot.stage) &&
+        shot.owns(rigOwner(nd,count),g_simTicks.load(std::memory_order_relaxed),epoch,g_consumedLocalOrigin.load());
+}
+
 static void hideInPose(u8 *nd, float *pose) {
     const u32 poseFrame=frameCtr();
     const u32 poseEpoch=g_renderEpoch.load();int64_t handTime=0;
@@ -8859,37 +9416,65 @@ static void hideInPose(u8 *nd, float *pose) {
     const float pendTurn = pendingTurn(jobTurnNow);
     int cnt = nJ;
     for (int b = 0; b < 2; b++) if (*(float **)(nd + 0x508 + b * 0x18) == pose) { const int c = *(int *)(nd + 0x510 + b * 0x18); if (c > 0 && c < cnt) cnt = c; }
-    if (p.target >= cnt || p.head >= cnt) { nJobsNoBuf++; return; }
+    if (p.head < 0 || p.target >= cnt || p.head >= cnt) { nJobsNoBuf++; return; }
     float *T = pose + (size_t)p.target * 16, *H = pose + (size_t)p.head * 16;
     bool copiedMoved=practiceMovedCopy;
     const bool copied = len3(H) < 0.01f; const float H0[3] = {H[12], H[13], H[14]};
     if(copied&&tickSimulated(g_pairPhase,g_afw.load(),g_zPhase.load()))
         copiedMoved|=defense_view::restore(nd,pose,cnt,poseEpoch);
-    const bool needHeadAnchor=headwear::on.load(std::memory_order_relaxed)||contact_control::enabled.load(std::memory_order_relaxed)||g_fp.spineFollow||g_fp.drawnWalk;
+    const bool scripted=activityBody();
+    const bool haiku=scripted && g_activityMode.load(std::memory_order_relaxed)==scripted_activity::Haiku;
+    const bool external=haiku && haikuExternal(nd,cnt,poseEpoch);
+    const bool needHeadAnchor=haiku||headwear::on.load(std::memory_order_relaxed)||contact_control::enabled.load(std::memory_order_relaxed)||g_fp.spineFollow||g_fp.drawnWalk;
     const int hatAnchor=needHeadAnchor&&parState.load()>0?headwear_pose::anchor(parents,cnt,p.head,p.idx,p.n):-1;
-    if(headwear::on.load(std::memory_order_relaxed)){
+    bool keepRows=false;
+    if(haiku){
+        keepRows=haikuRows.prepare(rigOwner(nd,cnt),g_simTicks.load(),poseEpoch,
+            *(float **)(nd+0x508),*(float **)(nd+0x520),pose,p.head,p.target,hatAnchor,p.idx,p.n,copied,external);
+    }else if(haikuRows.owner.valid())haikuRows.invalidate();
+    if(!external && headwear::on.load(std::memory_order_relaxed)){
         if(hatAnchor>=0)headwear::before((uintptr_t)nd,pose,cnt,hatAnchor,p.head,p.idx,p.n,copied,rigEpoch.load(),poseFrame,poseEpoch);
     }
     contacts::beforeHead(nd,pose,cnt,p.target,p.head,copied,hatAnchor);
     if (copied) nSeenCollapsed++; else nSeenRestored++;   // already hidden on entry = the job copied the previous pose
     const float P[3] = {T[12], T[13], T[14]};
+    const bool saveExit=scripted && g_fp.exitTweenMs>0 && cnt>0 && cnt<=JOINT_CAP;
+    // Keep the authored pose intact for the skin worker. The transition
+    // back to VRIK must start with a hidden head even from an external shot.
+    if(external && saveExit)memcpy(exitRef,pose,(size_t)cnt*64);
+    if(keepRows && !external)memcpy(haikuRows.collapsed,P,12);
     int done = 0;
     for (int i = 0; i < p.n; i++) {
         const int j = p.idx[i]; if (j >= cnt) continue; float *m = pose + (size_t)j * 16;
-        if (len3(m) >= 0.01f) {   // fresh from the animation: a head joint stays within 45 cm of the neck (a hand does not)
+        // The collapse destination can be an arm. Its scripted motion
+        // must never evict headwear or expose a row during the exit blend.
+        if (!haiku && len3(m) >= 0.01f) {   // ordinary first-person stray filtering
             const float d[3] = {m[12] - P[0], m[13] - P[1], m[14] - P[2]};
             if (j != p.head && len3(d) > 45.0f) { if (j < JOINT_CAP) strayFlag[j].store(1, std::memory_order_relaxed); continue; }
         }
+        if(external){
+            if(!saveExit)continue;
+            m=exitRef+(size_t)j*16;
+        }else if(keepRows && !copied)haikuRows.remember(j,m);
         for (int c = 0; c < 12; c++) m[c] = 0.0f;
         m[12] = P[0]; m[13] = P[1]; m[14] = P[2]; done++;
     }
-    nJobsHidden++; nJointsHidden += (u64)done; nCollapse++;
-    // Native scripted body remains untouched except for the hidden first-person
-    // head. In particular no torso follow, IK, sword/controller or idle override.
-    if(activityBody()){armSolvedJob[0]=armSolvedJob[1]=false;
-        if (g_fp.exitTweenMs > 0 && cnt > 0 && cnt <= JOINT_CAP) { memcpy(exitRef, pose, (size_t)cnt * 64); exitCnt = cnt; exitHave = true; exitAt = 0; exitSeenAt = GetTickCount64(); }   // 0.22.228
-        worldFromPose(nd,pose,cnt,p,poseFrame,poseEpoch,0);return;}
+    if(!external){nJobsHidden++; nJointsHidden += (u64)done; nCollapse++;}
+    // Scripted poses bypass all first-person torso, arm and item updates.
+    if(scripted){
+        armSolvedJob[0]=armSolvedJob[1]=false;
+        if(saveExit){
+            haikuExitOwner=haiku?rigOwner(nd,cnt):avatar_rig::Owner{};
+            haikuExitEpoch=poseEpoch;
+            if(!external)memcpy(exitRef,pose,(size_t)cnt*64);
+            exitCnt=cnt;exitHave=true;exitAt=0;exitSeenAt=GetTickCount64();
+        }
+        worldFromPose(nd,pose,cnt,p,poseFrame,poseEpoch,0);return;
+    }
+    if(exitHave && haikuExitOwner.valid() &&
+       (!haikuExitOwner.matches(rigOwner(nd,cnt)) || haikuExitEpoch!=poseEpoch))exitHave=false;
 
+    float armFacingOffset=0.f;
     {   // 0.18.5 body follow: turn the whole pose about the head's vertical (a copied pose already carries the last turn)
         // 0.18.15 (owner: "I need to look far left for the body to rotate, but only a little to the right - Jin is turned slightly ajar to
         // the right, the right shoulder too far back"): the game's standing stance is bladed ~32 deg to the right (IDLE/s), and the body
@@ -8920,12 +9505,51 @@ static void hideInPose(u8 *nd, float *pose) {
             // A recenter replaces the world axes. Do not reapply the shoulder
             // offset cached when the player stopped before the recenter.
             static u32 poseCenter=0;
+            static avatar_rig::Owner stanceOwner{};
+            const auto stanceNow=rigOwner(nd,cnt);
+            if(!stanceOwner.matches(stanceNow)){ stanceOwner=stanceNow; stopHold={}; hipSq={}; }
             const u32 center=g_manualBodyCenter.load();
             if (poseCenter!=center) { poseCenter=center; stopHold.ok=false; }
             const bool alignHips = g_fp.bodyAlignOnLoad && GetTickCount64() < bodyAlignUntil.load();   // 0.22.227 loading in: the hips are square at once (no 0.5 s ease, no stop hold)
             hipCorrIn = hipSquareStep(hipSq, raw, speedMs.load(), alignHips ? 10.0f : dth, gameDrawn.load()); hipS = hipSq.s; hipYawDeg = hipS * 57.2957795f;
             {   shRawT = shoulderRaw(pose, cnt, &shOkT);   // 0.22.178 N10 the stop hold (above)
-                hipCorr = (ridingNow.load() || !g_fp.stanceSquare || alignHips) ? (stopHold.ok = false, hipCorrIn) : stopHoldStep(stopHold, hipCorrIn, shRawT, shOkT, speedMs.load(), headTurning, dth, g_fp.bodySlewDps, g_fp.bodyStopHold != 0); }
+                // Visual adult pose only. Keep the heading, look-down hold,
+                // turn input and camera anchor independent of this correction.
+                // A copied pose already contains the rotation, including gear.
+                const u64 stamp=GetTickCount64();
+                const int mode=g_jinMode.load();
+                const bool riding=ridingNow.load();
+                const bool fighting = shOkT && cnt==655 && rigKind.load()==655 &&
+                    (mode==0 || mode==1 || mode==16) &&
+                    (g_vrKatanaDrawn.load() || recentFight(stanceFight.load(std::memory_order_acquire),stanceNow.epoch,stamp)) &&
+                    g_fp.bodyFollow && g_fp.stanceSquare && g_fp.arms && armsWant.load() &&
+                    !g_fp.drawnChest && !g_fp.drawnWalk && !riding && !vrin::manualThird() &&
+                    !g_playFlat && g_cfg.xr==4 && !g_flatRender.load() && !g_gameCamView.load() &&
+                    !g_cineCur.load() && !g_mythStandoff.load() && !g_mythNoHits.load() &&
+                    !vrin::bowHeld.load() && !vrin::thrHeld[0].load() && !vrin::thrHeld[1].load() &&
+                    stamp>=g_mythAnimUntil.load() && stamp>=katGameUntil.load() &&
+                    gateW.load()<.1f && !animationOwnsPose(stamp);
+                if (riding || !g_fp.stanceSquare || alignHips) {
+                    stopHold.ok=false;
+                    hipCorr=fighting ? -shRawT : hipCorrIn;
+                    if (fighting) {
+                        stopHoldStep(stopHold,hipCorr,shRawT,true,speedMs.load(),false,0,g_fp.bodySlewDps,true,true);
+                        stopHold.poleMix=1.f;
+                    }
+                } else {
+                    hipCorr=stopHoldStep(stopHold, hipCorrIn, shRawT, shOkT, speedMs.load(), headTurning,
+                                         dth, g_fp.bodySlewDps, g_fp.bodyStopHold != 0, fighting);
+                }
+                if (stopHold.ok && shOkT && stopHold.poleMix>0.f)
+                    armFacingOffset=shRawT*(.5f-.5f*cosf(stopHold.poleMix*3.14159265f));
+                static u64 nextStanceLog=0;
+                if (fighting && stamp>=nextStanceLog) {
+                    nextStanceLog=stamp+2000;
+                    logf("STANCE: adult %s, mode %d, shoulder offset from body before %.1f after %.1f deg, speed %.2f m/s",
+                         g_vrKatanaDrawn.load() ? "drawn" : "combat sheathed", mode, remainderf(hipCorrIn+shRawT,6.2831853f)*57.29578f,
+                         remainderf(hipCorr+shRawT,6.2831853f)*57.29578f,speedMs.load());
+                }
+            }
         }
         const auto walking=stepHeading.load();
         const bool walk=walking.current(poseFrame) && walkingEyeOwner() && !soWide() && !vrin::bowHeld.load() &&
@@ -9013,7 +9637,7 @@ static void hideInPose(u8 *nd, float *pose) {
         if (!copied) {
             jobApplied = 0;
             if (a != 0.0f) {
-                if (!(H0[2] > 60.0f * s) || sqrtf(H0[0] * H0[0] + H0[1] * H0[1]) > 80.0f * s) nBodyRefused++;   // not an upright model space: fail closed
+                if (!(H0[2] > 60.0f * s) || sqrtf(H0[0] * H0[0] + H0[1] * H0[1]) > 80.0f * s) { nBodyRefused++; armFacingOffset=0.f; }   // not an upright model space: fail closed
                 else { turnPose(pose, cnt, a, H0[0], H0[1]); jobApplied = a; jobPivot[0] = H0[0]; jobPivot[1] = H0[1]; nBodyJobs++;
                        if (g_fp.bodyAttach) turnWorld(nd, a, p.head); }
             }
@@ -9404,12 +10028,15 @@ static void hideInPose(u8 *nd, float *pose) {
         contactItems.begin(reacting||contact_control::enabled.load(std::memory_order_relaxed)||
                            g_defenseRecoil.checkActive(reactionAt),contactOwner,contactFrame,pose,parents);
         const u64 now = GetTickCount64(); static body_policy::DeltaClock gateClock; const float dtg = poseDelta(gateClock);
-        { static float gt = 0; const bool own = now < animUntil.load() || now < raisedUntil.load() || now < travUntil.load();   /* 0.22.234 traversal */ gt = fminf(1.0f, fmaxf(0.0f, gt + (own ? dtg : -dtg) / 0.3f)); gateW = 0.5f - 0.5f * cosf(gt * 3.14159265f); }
+        { static float gt = 0; const bool own = animationOwnsPose(now);   /* 0.22.234 traversal */ gt = fminf(1.0f, fmaxf(0.0f, gt + (own ? dtg : -dtg) / 0.3f)); gateW = 0.5f - 0.5f * cosf(gt * 3.14159265f); }
         bool moved = jobApplied != 0.0f;
         const float dz = standDz.load();
         if (legsReady.load() && dz > 0.05f && g_fp.standTall) { const float ap = fbik::standTall(pose, cnt, legsD, dz, jobApplied); standApplied = ap; if (ap > 0.0f) { moved = true; nStand++; } } else standApplied = 0.0f;
         const SwordPoseInput jobSword{};
-        moved |= solveArms(nd, pose, cnt, jobApplied, poseFrame, &handTime,jobSword);
+        // jobApplied is the rotation *applied to* the animated skeleton.
+        // Use the resulting heading for elbow poles, including hilt reseating.
+        const float armFacing=jobApplied+armFacingOffset;
+        moved |= solveArms(nd, pose, cnt, armFacing, poseFrame, &handTime,jobSword);
         moved |= replayCarriedScabbard(nd,pose,cnt,true); // recover the engine hip before publishing or reusing a carried palette
         wipe::SteelAnchor wipeSteel;
         const bool readWipe=cnt==655 && wipeArmThrough.load(std::memory_order_relaxed)>=GetTickCount64();
@@ -9448,13 +10075,19 @@ static void hideInPose(u8 *nd, float *pose) {
             sampleContactSteel(nd,pose,cnt,jobSword,wipeSample,handTime,poseEpoch,fittedBlade);
         const bool recoilApplied=defense_view::apply(nd,pose,cnt,poseEpoch,exitHave,now);
         moved |= recoilApplied;
-        if(repairPoseDiscontinuity(nd,pose,cnt,jobSword,poseEpoch,now,moved&&!exitHave)){
+        bool const replayRepair=repairPoseDiscontinuity(nd,pose,cnt,jobSword,poseEpoch,now,moved&&!exitHave);
+        if(replayRepair){
             // Do not attribute the retained palette to the latest controller
             // sample or use its stale visual contact as a fresh wipe gesture.
             handTime=0;wipeSample=nullptr;
         }
         if(haveBlade && handTime)bladePose.publish(jobSword.value.contactStamp,fittedBlade,g_nativeUnitsPerM);
         if (moved) { worldFromPose(nd, pose, cnt, p, poseFrame, poseEpoch, handTime,wipeSample); g_rgWorldTick = g_simTicks.load(); }   // 0.22.77 rigidmv: which tick the arms' world matrices are from
+        if(g_afw.load(std::memory_order_relaxed) && now<travUntil.load() && !exitHave && !replayRepair){
+            const int traversalKind=travKind.load();
+            if(traversalKind==traversal::Climb || traversalKind==traversal::Ladder)
+                afwTraversalSurface(nd,pose,cnt,poseFrame,poseEpoch,jobSword);
+        }
         if(moved && cnt==655)observeGripPath(nd,pose,cnt,jobSword,wipeSample,handTime,poseEpoch,recoilApplied,now);
         if (moved) nock::place(nd, pose, cnt);   // 0.19.69 the nocked arrow entity follows its joint as drawn
         if (moved) hlock::place(nd, pose, cnt);   // 0.22.102 a held throwable's model onto the hand as drawn
@@ -9703,7 +10336,7 @@ static bool idleApply(u8 *nd, float *pose, int cnt, bool inputQuiet) {
     if (!idleOn.load() || !g_fp.idleHold) why = 1;
     else if (!inputQuiet) why = 2;
     else if (speedMs.load() > 0.3f) why = 3;
-    else if (now < animUntil.load() || now < raisedUntil.load() || now < travUntil.load()) why = 4;
+    else if (animationOwnsPose(now)) why = 4;
     else if (ridingNow.load()) why = 5;
     else if (motion > 50.0f) why = 6;
     else if (cnt <= 0 || cnt > JOINT_CAP) why = 7;
@@ -9712,6 +10345,21 @@ static bool idleApply(u8 *nd, float *pose, int cnt, bool inputQuiet) {
     // - the game's crouch (or stand-up) comes in slower than the 50 cm/s motion test, and the hold re-took a pose mid-way. The game's own pose moving
     // more than 8 cm up or down from the held one now lets the hold go, and a new pose is taken only after it has settled again
     else if (idleCap && hp && hp->target >= 0 && hp->target < cnt && hp->target < idleCnt && fabsf(pose[(size_t)hp->target * 16 + 14] - idlePose[(size_t)hp->target * 16 + 14]) > 8.0f * s) { why = 8; nIdleHeightRel++; }
+    // A second hold must not capture an intermediate frame of the first
+    // hold, or preserve its bent reference after that hold fades out.
+    if(!why && cnt==655 && g_jinMode.load()==1 && hp && hp->head>=0 && hp->head<cnt &&
+       !vrin::bowHeld.load() && !vrin::gwFreezeView.load() && !ridingNow.load() &&
+       (gameDrawn.load() || maskMoved.load() || now<maskUntil.load()) &&
+       now>=vrin::bowGestMaskUntil.load() && now>=g_flameMaskUntil.load()){
+        const float held=maskWOut.load();
+        const size_t off=(size_t)hp->head*16;
+        const float *root=(const float*)(nd+0x150);
+        float current=0,saved=0;
+        if((held>0.f && held<.999f) ||
+           (camera_height::nativePoseHeight(pose+off,root,g_nativeUnitsPerM,current) &&
+            current>=143.f && (current<160.f || (idleCap && idleCnt==cnt &&
+             camera_height::nativePoseHeight(idlePose+off,root,g_nativeUnitsPerM,saved) && saved<160.f))))why=8;
+    }
     idleWhy = why;
     if (why) { idleStill = 0.0f; if (idleW > 0.0f) { idleW = fmaxf(0.0f, idleW - dt / 0.2f); if (idleW <= 0.0f) nIdleRelease++; } }
     else if (motion < 15.0f) idleStill += dt; else idleStill = 0.0f;   // 0.22.123 a pose is taken only once the game's pose has settled (a slow crouch / stand-up is not)
@@ -9748,7 +10396,7 @@ static uint8_t maskExcl[JOINT_CAP]; static int maskExclFor = -2, maskExclCnt = 0
 // put Jin in mode 17 - knocked back at 3 m/s, turned 91 deg from your forward - so the bow's upper-body hold let go (over 0.8 m/s counts as moving) and the
 // hit animation's twisted torso took both arms to their stretch limit): with the bow held, a knock-back is not moving - the upper body stays held, the legs
 // play the stumble
-static std::atomic<u64> nBowKnockHeld{0}, nBowMoveHeld{0}; static std::atomic<u64> nMaskHeightOff{0}, nMaskRetake{0};   // 0.22.130
+static std::atomic<u64> nBowKnockHeld{0}, nBowMoveHeld{0}; static std::atomic<u64> nMaskHeightOff{0};   // 0.22.130
 // 0.22.51 (owner, u0249 video: "The bow jittering while moving is still happening, especially when moving backwards"; u0249: walking with the bow (~1 m/s) the
 // hold let go and the walk bobbed the shoulders, and the torso step's weight (0.6-1.2 m/s ramp) swung with every speed wobble, sliding the body up to 18 cm
 // sideways - the bow hand, at its reach limit, rode both): with the bow held the upper body stays held while you move too (the legs walk), and the torso
@@ -9761,37 +10409,84 @@ static bool maskApply(u8 *nd, float *pose, int cnt, bool inputQuiet) {
     static avatar_rig::Owner maskOwner{};const auto maskRig=rigOwner(nd,cnt);
     if(!maskOwner.matches(maskRig)){maskOwner=maskRig;maskRefCnt=maskStandCnt=0;maskW=0;maskLastMs=0;maskUse=nullptr;maskExclFor=-2;maskExclCnt=0;}
     const u64 now = GetTickCount64(); const float dt = maskLastMs ? fminf((float)(now - maskLastMs) * 0.001f, 0.1f) : 0.0f; maskLastMs = now;
+    // A chain can open by drawing the native katana. Neither the draw mask
+    // nor the saved standing stance may overwrite or learn a chain frame.
+    if (cnt==655 && vrin::chainOwnsPose(now)) {
+        maskW=0.f;maskWOut=0.f;maskUse=nullptr;
+        return false;
+    }
     SwordPub swordState; const int k = swordSnapshot(swordState); const int gb = k >= 0 ? swordState.gameBlade : -1;
-    const bool gd = gameDrawn.load() != 0, trans = now < maskUntil.load(), still = speedMs.load() < 0.3f;
+    const float speed=speedMs.load();
+    const int mode=g_jinMode.load();
+    const bool gd = gameDrawn.load() != 0, trans = now < maskUntil.load(), still = speed < 0.3f;
     const bool gwAimNow = vrin::gwFreezeView.load() != 0; if (gwAimNow) nGwAimMasked++; const bool bowNow = bodyHeldForAim(vrin::bowHeld.load() != 0, gwAimNow);   /* 0.19.62 (owner, v65: "We also don't want the bow to play any animations"): the aim pose is never recorded, and Jin's upper body is held as for the draw */
     // 0.22.102 (owner: "WE NEED TO STOP JIN CROUCHING WHEN AIMING, AND HE NEEDS TO FACE THE HEADSET DIRECTION"): the game's aim of a ghost weapon (L2 held for its
     // model, 0.22.101) crouches Jin and turns his torso side-on for the throw - held exactly as the bow's aim is: the standing pose (legs too when still; the
     // legs walk when moving), facing where the drawn body faces (your headset)
     const bool bowGestHold = now < vrin::bowGestMaskUntil.load() && (maskStandCnt == cnt || maskRefCnt == cnt);   // 0.22.228 your physical bow: the game's own bow animation never shows (your real bow bends the body - spine_follow.h); moving, the legs walk
-    if (!gd && !trans && !bowNow && !bowGestHold && maskW <= 0.0f) { memcpy(maskRef, pose, (size_t)cnt * 64); maskRefCnt = cnt; if (still) { memcpy(maskRefStand, pose, (size_t)cnt * 64); maskStandCnt = cnt; } }
-    // the drawn stance standing still is held only while you give no pad input (0.3 s) and the game keeps Jin's head about where it was
-    // (a crouch, an aim or anything else that really changes his pose shows through)
-    bool stanceOk = maskStance.load() && gd && still && inputQuiet && maskStandCnt == cnt;
-    if (stanceOk) { HidePub hcopy_kh{}; const int kh = hideSnapshot(hcopy_kh) ? 0 : -1; const int hd = kh >= 0 ? hcopy_kh.head : -1;
-        if (hd >= 0 && hd < cnt) stanceOk = fabsf(pose[(size_t)hd * 16 + 14] - maskRefStand[(size_t)hd * 16 + 14]) < 20.0f * g_cfg.unitsPerM * 0.01f; }
+    // Remember the provenance of the normal pose buffers. They are shared
+    // with aimed items, which can intentionally hold a crouched reference.
+    static bool standOnFoot=false, lastOnFoot=false;
+    if (!gd && !trans && !bowNow && !bowGestHold && maskW <= 0.f) {
+        lastOnFoot=cnt==655 && mode==1 && !ridingNow.load() && !animationOwnsPose(now) &&
+            now>=g_flameMaskUntil.load() && now>=g_mythAnimUntil.load();
+        memcpy(maskRef,pose,(size_t)cnt*64); maskRefCnt=cnt;
+        if(still) {
+            memcpy(maskRefStand,pose,(size_t)cnt*64); maskStandCnt=cnt;
+            standOnFoot=lastOnFoot;
+        }
+    }
+    const bool stance=maskStance.load() && gd && still && inputQuiet && maskStandCnt==cnt;
     // 0.19.56 (owner: "the frozen standing pose still plays when moving sometimes, which I don't like"; v62: masked 56-59 frames a second for
     // 7 s at 4 m/s, sword drawn): moving (over 0.8 m/s) the upper body is no longer held - the drawn walk torso (the recorded walk) takes it
-    const bool movingNow = maskMoving(speedMs.load(), bowNow, g_jinMode.load()); if (movingNow && (trans || stanceOk)) nMaskMoveOff++;
+    const bool movingNow = maskMoving(speed, bowNow, mode); if (movingNow && (trans || stance)) nMaskMoveOff++;
     const bool bowHold = bowNow && (maskStandCnt == cnt || maskRefCnt == cnt);
     const bool flameHold = (now < g_flameMaskUntil.load() && (maskStandCnt == cnt || maskRefCnt == cnt)) || bowGestHold;
-    // 0.22.130 (owner: "crouching still has the same bug, particularly after drawing my sword (even if I then put it back)"; u0.22.129 CROUCH: standing presses
-    // "NOT crouched", moving ones did): with the game's own sword out (it stays out after you sheathe until it is put away) the standing mask (trans, held on
-    // every frame you stand) held the pose from before the draw - standing, or crouched if you were - so the game's crouch / stand-up only showed once you
-    // moved. Now a pose of the game's whose head is more than 20 cm off the held one is not held: the crouch shows at once, and once it has settled (300 ms)
-    // it becomes the pose held
-    bool transOk = trans; { HidePub hcopy_kh{}; const int kh = hideSnapshot(hcopy_kh) ? 0 : -1; const int hd = kh >= 0 ? hcopy_kh.head : -1; const float *ref = (still && maskStandCnt == cnt) ? maskRefStand : maskRefCnt == cnt ? maskRef : nullptr;
-        static float hdPrevZ = 0.0f; static u64 hdStillSince = 0;
-        if (trans && ref && hd >= 0 && hd < cnt) { const float s9 = g_cfg.unitsPerM * 0.01f, z = pose[(size_t)hd * 16 + 14];
-            if (fabsf(z - hdPrevZ) > 0.6f * s9) hdStillSince = now; hdPrevZ = z;
-            if (fabsf(z - ref[(size_t)hd * 16 + 14]) > 20.0f * s9) { transOk = false; nMaskHeightOff++;
-                if (false && gd && still && !bowNow && hdStillSince && now - hdStillSince > 300) {   /* 0.22.135 the retake off (owner: "my body dissapeared and I was just holding a sword ... glitching out when i turned") */ memcpy(maskRefStand, pose, (size_t)cnt * 64); maskStandCnt = cnt; memcpy(maskRef, pose, (size_t)cnt * 64); maskRefCnt = cnt; nMaskRetake++; } } } }
-    const bool want = g_fp.on && (((gb >= 0 && (transOk || stanceOk)) || bowHold) && !movingNow || flameHold) && GetTickCount64() >= g_mythAnimUntil.load();   // 0.19.16 the game's mythic move shows
-    if (want && maskW <= 0.0f) maskUse = ((still || bowHold) && maskStandCnt == cnt) ? maskRefStand : maskRefCnt == cnt ? maskRef : nullptr;   // the pose to hold, chosen as it starts
+    // When decelerating the draw hold can start at .6 m/s, before "still"
+    // at .3 m/s. Validate the exact pose being blended, even after coming
+    // to rest. The previous test checked the standing buffer while it
+    // continued to draw a different (sometimes deeply bent) walking pose.
+    const float *stand=maskStandCnt==cnt?maskRefStand:nullptr;
+    const float *last=maskRefCnt==cnt?maskRef:nullptr;
+    const float *candidate=(still || bowHold) && stand?stand:last;
+    bool stanceOk=stance,transOk=trans;
+    const bool adultHold=cnt==655 && mode==1 && !ridingNow.load() && !bowHold && !flameHold;
+    if(trans || stance) {
+        HidePub body{};
+        if(hideSnapshot(body) && body.head>=0 && body.head<cnt){
+            const size_t off=(size_t)body.head*16;
+            if(adultHold) {
+                const float *root=(const float*)(nd+0x150);
+                float raw=0;
+                const bool fresh=camera_height::nativePoseHeight(pose+off,root,g_nativeUnitsPerM,raw);
+                const auto fits=[&](const float *ref) {
+                    float saved=0;
+                    return fresh && ref && camera_height::nativePoseHeight(ref+off,root,g_nativeUnitsPerM,saved) &&
+                        camera_height::stanceMatches(raw,saved,ref==stand?standOnFoot:lastOnFoot);
+                };
+                if(raw>=143.f && !movingNow && maskW<=0.f)
+                    candidate=fits(stand)?stand:fits(last)?last:nullptr;
+                if(!fits(maskW>0.f?maskUse:candidate)){
+                    transOk=stanceOk=false;
+                    if(stand || last)nMaskHeightOff++;
+                }
+            } else {
+                // Preserve the training rig and all other animation owners'
+                // original height thresholds and reference selection.
+                const float limit=20.f*g_cfg.unitsPerM*.01f;
+                if(stance)stanceOk=fabsf(pose[off+14]-stand[off+14])<limit;
+                const float *ref=still && stand?stand:last;
+                const float step=g_cfg.unitsPerM*.01f;
+                if(trans && ref && fabsf(pose[off+14]-ref[off+14])>20.f*step){
+                    transOk=false;
+                    nMaskHeightOff++;
+                }
+            }
+        }
+    }
+    const bool want=g_fp.on && (((gb>=0 && (transOk || stanceOk)) || bowHold) && !movingNow || flameHold)
+        && GetTickCount64()>=g_mythAnimUntil.load() && (!adultHold || (maskW>0.f?maskUse:candidate));
+    if(want && maskW<=0.f)maskUse=candidate;
     maskW = fminf(1.0f, fmaxf(0.0f, maskW + (want ? dt / 0.15f : -dt / 0.3f))); maskWOut = maskW;
     if (maskW <= 0.0f || !maskUse) return false;
     if (maskExclFor != gb || maskExclCnt != cnt) { memset(maskExcl, 0, sizeof maskExcl); maskExclFor = gb; maskExclCnt = cnt; if (gb >= 0 && gb < cnt && parState.load() > 0) { static uint16_t sb[512]; const int n = fbik::subtree(parents, cnt, gb, sb, 512); for (int i = 0; i < n; i++) if (sb[i] < JOINT_CAP) maskExcl[sb[i]] = 1; } }
@@ -9990,6 +10685,7 @@ static void hAnimJob(u8 *job) {
             break;
         }
     }
+    cbt::gtr::r6::brace::render(nd,job);
     rein::other(nd, job);   // 0.22.239 the horse's rein ends (another model's job; Jin's own is left at once)
     if (g_playFlat && nd == g_flatJin.load(std::memory_order_relaxed)) {   // 0.18.93 flat draw scan: the game's sword state from Jin's own pose (read only)
         const float *pz = *(const float **)(job + 0xA8); int cnt = 0; if (pz) for (int b = 0; b < 2; b++) if (*(float **)(nd + 0x508 + b * 0x18) == pz) cnt = *(int *)(nd + 0x510 + b * 0x18);
@@ -10115,7 +10811,8 @@ static void hAnimJob(u8 *job) {
         }
     }
 #endif
-    if ((g_fp.runDropScale<1.f || g_fp.rollComfort || g_fp.parryHold || GetTickCount64()<heightTraceUntil.load()) && hcopy_k.head>=0 && hcopy_k.head<observationCount) {
+    const bool measureComfort=g_fp.runDropScale<1.f || g_fp.rollComfort || g_fp.parryHold || GetTickCount64()<heightTraceUntil.load();
+    if ((measureComfort || observationCount==655) && hcopy_k.head>=0 && hcopy_k.head<observationCount) {
         const float* head=pose+(size_t)hcopy_k.head*16;
         const float* root=(const float*)(nd+0x150);
         NativeHeightObservation h;h.node=nd;h.frame=frameCtr();h.epoch=g_renderEpoch.load();
@@ -10128,6 +10825,12 @@ static void hAnimJob(u8 *job) {
         upright.bind((uintptr_t)nd,observationCount,g_nativeUnitsPerM);
         auto &upStillAt=upright.stillAt;auto &upFastAt=upright.fastAt;auto &upStoodCm=upright.standingCm;
         const bool young=parState.load()>0 && avatar_rig::youngJin(parents,observationCount);
+        // Compare the adult animation to authored bands. At 1.10x a 151 cm
+        // combat stance otherwise looks 166 cm tall and becomes a stand.
+        // Keep the shared observer/reference in physical centimetres.
+        const float authored=(!young && observationCount==655 && g_nativeUnitsPerM>0)?
+            g_cfg.unitsPerM/g_nativeUnitsPerM:1.f;
+        const float poseCm=h.cm*authored;
         const float minimumStandingCm=young?110.f:160.f,maximumStandingCm=young?155.f:185.f;
         static std::atomic<u64> nIdleDipHeld{0}; const u64 upNow=GetTickCount64(); const float upSpeed=speedMs.load();
         // Audit 22 Nov (owner: "the run height hold didn't work" in the 14:53 run; log: every HEIGHT/s line until a known standing action 20 s later says
@@ -10140,13 +10843,13 @@ static void hAnimJob(u8 *job) {
         if(mode!=1 || !nativeFresh){upStillAt=upFastAt=0;} else { if(upSpeed<.1f){if(!upStillAt)upStillAt=upNow;}else upStillAt=0; if(upSpeed>=3.f){if(!upFastAt)upFastAt=upNow;}else if(upSpeed<2.f)upFastAt=0; }
         const bool knownStand=action==0x0B8C197DC0CA1831ull || action==0xE4E5E370CBBCAEDCull ||
             (young && action==0x0B7CC655658E2E2Eull); // observed upright training idle, not a generic low-height guess
-        const bool upStand=mode==1 && nativeFresh && !knownStand && !locomotion_action::running(action) && locomotion_action::uprightStanding(upSpeed,h.cm,upStillAt?upNow-upStillAt:0);
-        bool upRun=mode==1 && nativeFresh && !locomotion_action::running(action) && locomotion_action::uprightRunning(upSpeed,h.cm,upRefCm,upFastAt?upNow-upFastAt:0,minimumStandingCm);
+        const bool upStand=mode==1 && nativeFresh && !knownStand && !locomotion_action::running(action) && locomotion_action::uprightStanding(upSpeed,poseCm,upStillAt?upNow-upStillAt:0);
+        bool upRun=mode==1 && nativeFresh && !locomotion_action::running(action) && locomotion_action::uprightRunning(upSpeed,poseCm,upRefCm*authored,upFastAt?upNow-upFastAt:0,minimumStandingCm);
         // 0.22.277 (owner's prologue run: "did the run headset drop not work this session?"; log: of 30 running seconds under 82c9ecb17be316f9 (4.0 - 4.9 m/s)
         // 10 were taken as recovery with no lift - the run's speed dips under 3 m/s between strides restart the 0.4 s count, and the run itself is on the
         // recovery list). Once an upright run is seen it holds while he keeps moving: it ends when he is under 2 m/s for 0.25 s or the head leaves the band.
         { auto &upRunOn=upright.runOn;auto &upSlowAt=upright.slowAt;
-          const bool band=upRefCm>=minimumStandingCm && h.cm>=upRefCm-30.f && h.cm<=upRefCm+3.f;
+          const bool band=upRefCm*authored>=minimumStandingCm && poseCm>=upRefCm*authored-30.f && poseCm<=upRefCm*authored+3.f;
           if(upRun){upRunOn=true;upSlowAt=0;}
           else if(upRunOn){ if(mode!=1 || !nativeFresh || locomotion_action::running(action) || !band)upRunOn=false;
               else if(upSpeed<2.f){if(!upSlowAt)upSlowAt=upNow; if(upNow-upSlowAt>=250)upRunOn=false;} else upSlowAt=0; }
@@ -10165,7 +10868,7 @@ static void hAnimJob(u8 *job) {
         // the level of the tick before, let go over 0.35 s when the animation is up again, 45 cm at most). Any other action (a crouch) is followed as before.
         // Restrict this to the measured pain idle: learning any briefly upright
         // action also learned crouch and raised its camera only while still.
-        else if(nativeFresh && locomotion_action::woundedIdleDip(action,mode,upSpeed,h.cm,upStoodCm)) { h.motion=camera_height::Motion::Defense; nIdleDipHeld++; }
+        else if(nativeFresh && locomotion_action::woundedIdleDip(action,mode,upSpeed,poseCm,upStoodCm*authored)) { h.motion=camera_height::Motion::Defense; nIdleDipHeld++; }
         else if(mode==1 && locomotion_action::recovery(action)) h.motion=camera_height::Motion::Recovery;
         // The lesson's idle mixer is also used while coming out of an attack.
         // Do not let that bent frame become the baseline for the next stride.
@@ -10174,10 +10877,13 @@ static void hAnimJob(u8 *job) {
            (!nativeFresh || !(g_nativeUnitsPerM>0) ||
             !training_presentation::standingSample(h.cm*g_cfg.unitsPerM/g_nativeUnitsPerM)))
             h.motion=camera_height::Motion::Recovery;
-        if(nativeFresh && h.motion==camera_height::Motion::Standing && h.cm>=minimumStandingCm && h.cm<=maximumStandingCm) upStoodCm=upStoodCm>0?upStoodCm+(h.cm-upStoodCm)*.05f:h.cm;
+        if(!young && observationCount==655 && h.motion==camera_height::Motion::Standing &&
+           (poseCm<minimumStandingCm || poseCm>maximumStandingCm))h.motion=camera_height::Motion::Unknown;
+        if(nativeFresh && h.motion==camera_height::Motion::Standing && poseCm>=minimumStandingCm && poseCm<=maximumStandingCm) upStoodCm=upStoodCm>0?upStoodCm+(h.cm-upStoodCm)*.05f:h.cm;
         { static u64 nIdleLog=0,idleLogAt=0; if(nIdleDipHeld.load()!=nIdleLog && upNow-idleLogAt>=5000){idleLogAt=upNow;nIdleLog=nIdleDipHeld.load();logf("HEIGHT: the wounded idle's dip (action %016llx, head joint %.0f cm, standing %.0f cm) - the eye level is kept (%llu poses so far)",(unsigned long long)action,h.cm,upStoodCm,(unsigned long long)nIdleLog);} }
         { static std::atomic<u64> nUpStand{0},nUpRun{0}; static u64 upTold=0; if(upStand)nUpStand++; if(upRun)nUpRun++; if((upStand||upRun) && upNow-upTold>=10000){upTold=upNow;logf("HEIGHT: Jin's action %016llx is not one the height rule knows - read from what he does: %s (%.1f m/s, head joint %.0f cm, standing %.0f cm; so far standing %llu, running %llu poses)",(unsigned long long)action,upRun?"an upright run":"an upright stand",upSpeed,h.cm,upStoodCm,(unsigned long long)nUpStand.load(),(unsigned long long)nUpRun.load());} }
         h.stillMs=(u32)(upStillAt?upNow-upStillAt:0);h.fastMs=(u32)(upFastAt?upNow-upFastAt:0);h.learnedCm=upStoodCm;h.seeded=upStoodCm<=0 && seedStandingCm>0;
+        h.comfortObserved=measureComfort;
         if(nativeFresh) {AcquireSRWLockExclusive(&nativeHeightLock);nativeHeightObservation=h;ReleaseSRWLockExclusive(&nativeHeightLock);}
     }
     snapTake(nd, pose);   // 0.18.25: the game's own pose / world matrices, before the mod changes them (put back when the game freezes)
@@ -10326,7 +11032,9 @@ static bool anchorFrom(float out[3],body_eye_anchor::WalkingOffsets &walking) {
     const float s = g_cfg.unitsPerM * 0.01f;   // cm -> game units
     float comfortLift=0;
     NativeHeightObservation rawHeight;AcquireSRWLockShared(&nativeHeightLock);rawHeight=nativeHeightObservation;ReleaseSRWLockShared(&nativeHeightLock);
-    if(rawHeight.node==node && rawHeight.frame==frameCtr() && rawHeight.epoch==g_renderEpoch.load()) {
+    const u32 viewFrame=frameCtr(),viewScene=g_renderEpoch.load();
+    const bool freshHeight=rawHeight.node==node && rawHeight.frame==viewFrame && rawHeight.epoch==viewScene;
+    if(freshHeight && rawHeight.comfortObserved) {
         camera_height::Config cfg;cfg.runScale=g_fp.runDropScale;cfg.rollScale=g_fp.rollComfort?g_fp.rollDropScale:1.f;
         heightReference.bind((uintptr_t)node,g_cfg.unitsPerM);
         // The last standing action can persist over the game's low aim pose.
@@ -10358,9 +11066,20 @@ static bool anchorFrom(float out[3],body_eye_anchor::WalkingOffsets &walking) {
     // the height of Jin's upright stand (169 cm head joint) when the pose is lower - at most 10 cm, eased over 0.3 s; walking, running, crouching and
     // anything else are as animated.
     { static camera_height::IdleLift idleLift;
-      const bool standing=rawHeight.node==node && (rawHeight.motion==camera_height::Motion::Standing || rawHeight.motion==camera_height::Motion::Defense);
-      const float cm=s>0?(relUpF+comfortLift)/s:NAN;
-      comfortLift+=idleLift.step(rigEpoch.load(),GetTickCount64(),nJ==655,standing,g_jinMode.load(),speedMs.load(),cm)*s; }
+      // A stopped pose stream must not keep raising a bent adult to a
+      // previous stand. Let IdleLift fade normally after the policy's grace.
+      const bool standing=rawHeight.comfortObserved && rawHeight.node==node &&
+          (nJ!=655 || (rawHeight.epoch==viewScene &&
+                       viewFrame-rawHeight.frame<=camera_height::Config{}.staleGraceFrames)) &&
+          (rawHeight.motion==camera_height::Motion::Standing || rawHeight.motion==camera_height::Motion::Defense);
+      const float unit=nJ==655?g_nativeUnitsPerM*.01f:s;
+      const float cm=unit>0?(relUpF+comfortLift+rz)/unit:NAN;
+      const float add=idleLift.step(rigEpoch.load(),GetTickCount64(),nJ==655,standing,g_jinMode.load(),speedMs.load(),cm);
+      // When the underlying pose rises, do not overshoot the standing
+      // height while the smoothed idle correction is still fading.
+      comfortLift+=fminf(add,fmaxf(0.f,169.f-cm))*unit; }
+    // A bent combat pose has its own eye level. Reject stale draw and idle
+    // poses at their source so the camera stays with the displayed body.
     // Freezing only relUpF still lost up to 31 cm as the sprint lift faded
     // during aim. Hold the corrected shared anchor before tracking/offsets.
     if(nJ==655 && !ridingNow.load()){
@@ -10387,8 +11106,9 @@ static bool anchorFrom(float out[3],body_eye_anchor::WalkingOffsets &walking) {
             training_presentation::locomotion(action),up/(g_nativeUnitsPerM*.01f),viewUp,practicePoseWeight);
     }
     {   // 0.22.265 what the view's height is made of, once a second (which of Jin's actions is the standing / running one where the height rule does not know it)
-        static u64 hAt = 0; const u64 hn = GetTickCount64(); if (hn - hAt >= 1000) { hAt = hn; logf("   HEIGHT/s: Jin's action %016llx (mode %d, %.1f m/s) is taken as %s | head joint %.0f cm over the root, view %.0f cm (the height rule adds %.1f) | standing reference %s %.0f cm | the pose was read %u frames ago: head %.0f cm, still for %u ms, fast for %u ms, stand learned from what he does %.0f cm%s", (unsigned long long)g_jinActId.load(), g_jinMode.load(), speedMs.load(), rawHeight.motion == camera_height::Motion::Standing ? "STANDING" : rawHeight.motion == camera_height::Motion::Running ? "RUNNING" : rawHeight.motion == camera_height::Motion::Rolling ? "rolling" : rawHeight.motion == camera_height::Motion::Recovery ? "recovery" : rawHeight.motion == camera_height::Motion::Defense ? "a defence" : "UNKNOWN (no height rule)", relUpF / s, viewUp / s, comfortLift / s, heightPolicy.haveReference ? (heightReference.get() ? "known" : "ASSUMED (169 cm until he is seen standing)") : "NOT known", heightPolicy.referenceCm,
-            (unsigned)(frameCtr() - rawHeight.frame), rawHeight.cm, (unsigned)rawHeight.stillMs, (unsigned)rawHeight.fastMs, rawHeight.learnedCm, rawHeight.seeded ? " (169 cm assumed for the run)" : ""); } }
+        static u64 hAt = 0; const u64 hn = GetTickCount64(); if (hn - hAt >= 1000) { hAt = hn; logf("   HEIGHT/s: Jin's action %016llx (mode %d, %.1f m/s) is taken as %s | head joint %.0f cm over the root, view %.0f cm (the height rule adds %.1f) | standing reference %s %.0f cm | the pose was read %u frames ago: head %.0f cm, still for %u ms, fast for %u ms, stand learned from what he does %.0f cm%s | native drawn %d, draw mask %.2f idle %.2f, posed %.1f cm", (unsigned long long)g_jinActId.load(), g_jinMode.load(), speedMs.load(), rawHeight.motion == camera_height::Motion::Standing ? "STANDING" : rawHeight.motion == camera_height::Motion::Running ? "RUNNING" : rawHeight.motion == camera_height::Motion::Rolling ? "rolling" : rawHeight.motion == camera_height::Motion::Recovery ? "recovery" : rawHeight.motion == camera_height::Motion::Defense ? "a defence" : "UNKNOWN (no height rule)", relUpF / s, viewUp / s, comfortLift / s, heightPolicy.haveReference ? (heightReference.get() ? "known" : "ASSUMED (169 cm until he is seen standing)") : "NOT known", heightPolicy.referenceCm,
+            (unsigned)(frameCtr() - rawHeight.frame), rawHeight.cm, (unsigned)rawHeight.stillMs, (unsigned)rawHeight.fastMs, rawHeight.learnedCm, rawHeight.seeded ? " (169 cm assumed for the run)" : "",
+            int(gameDrawn.load()),maskWOut.load(),idleWOut.load(),up/s); } }
 #ifdef GOTVR_ISOLATED_VR_TEST
     if (GetTickCount64() < heightTraceUntil.load())
         logf("VR TEST ANCHOR frame=%u native=%.4f view=%.4f manual=%.4f units_per_m=%.4f filtered=%.4f comfort=%.4f action=%llx action_age_ms=%lld action_stopped_ms=%lld posture_offset_cm=%.3f run_s=%.3f reference_cm=%.3f have_reference=%d policy_frame=%u pose_frame=%u pose_match=%d motion=%d raw_cm=%.3f",
@@ -10662,7 +11382,7 @@ static bool update(float *gm) {
             static float standH = -1e9f; static body_policy::DeltaClock standClock; const float dt2 = poseDelta(standClock);
             const float s1 = g_cfg.unitsPerM * 0.01f, hNow = relUpC;
             if (!wasActive || standH < -1e8f) standH = hNow; else if (hNow > standH) standH = hNow; else standH += (hNow - standH) * (1.0f - expf(-dt2 / 20.0f));
-            const float drop = standH - hNow; const bool owned = GetTickCount64() < animUntil.load() || GetTickCount64() < raisedUntil.load() || GetTickCount64() < travUntil.load();
+            const float drop = standH - hNow; const bool owned = animationOwnsPose(GetTickCount64());
             const float want = (g_fp.standTall && legsReady.load() && !ridingNow.load() && !owned && speedMs.load() < 2.5f && drop > 1.0f * s1 && drop < g_fp.stanceMaxCm * s1) ? drop : 0.0f;
             static float cur = 0; cur += (want - cur) * body_policy::blend(dt2, 0.15f); standDz = cur;
         }
@@ -10770,6 +11490,7 @@ static bool update(float *gm) {
     return true;
 }
 } // namespace fp
+#include "fragment_draw.inc"
 #include "headwear_runtime.inc"
 // 0.22.77 (docs/AFW_REVIEW_0_22_76.md 1, rigidmv.h): the segments of everything the mod poses, now - each with the world matrix it moves with (the hero's
 // world array, node + 0x278, entry joint + 1, as the mod left it; row vectors, translation in row 3) and its capsule: left / right upper arm, forearm, hand
@@ -11005,6 +11726,7 @@ static void hSetHealth(u8 *ch, float hp) {
     scripted_observer::push(event);
 #endif
     const bool hero = ch == fp::heroPtr(); if (hero) nHealthHero++;
+    if (hero && rdF(ch+0x1974)<old-.01f) g_dodgeHealthLossAt=GetTickCount64();
     if (allow()) logf("COMBAT health: %s %p (class %d) %.1f -> %.1f (%+.1f) of %.1f%s %s", hero ? "JIN" : "other", (void *)ch, fp::classId(ch), old, hp, hp - old, rdF(ch + 0x1970), obs::tag.load() ? obs::kTag[obs::tag.load()] : "",hero?"":enemyLabel(ch));
 }
 namespace rscan { static void event(const char *what); }
@@ -11400,6 +12122,7 @@ namespace gdw { static bool nativeGuardWillPlay(u8 *enemy); static bool dropWant
 #ifdef GOTVR_SCRIPTED_OBSERVER
 #include "native_charge_probe.inc"
 #endif
+namespace fragments { static void nativeDeath(u8*,u8*,u32,u32,bool,u64); }
 static u64 hHandleHit(u8 *ch, u8 *d) {
     if(vrin::manualThird())return oHandleHit(ch,d);
     // 0.22.118 GUARD RESEARCH R3 (flat, debug_guard_research): Jin's blows reach the enemy here (0.22.117 looked at HitSubmit, which Jin's never pass);
@@ -11422,6 +12145,7 @@ static u64 hHandleHit(u8 *ch, u8 *d) {
     if (gdw::dropWanted(ch, d) && gdw::zero(ch, d)) { nHits++; const u64 n = ++nTelSkipped; if (n <= 20 || n % 50 == 0) logf("GUARD: the telegraph's own hit on %p not given to the game - no second hit sound / spark / reaction (%llu so far)", (void *)ch, (unsigned long long)n); return lastRet; }   // 0.22.119 the telegraph's own hit: zeroed, and never a template (noteHit)
     noteHit(ch, d);
     const bool dw = diffWant(ch, d); if (dw) diffReal(ch, d, true);
+    const bool inStandoff=!injecting && g_mythStandoff.load()!=0;
     const float before = rdF(ch + 0x1974); const u64 r = oHandleHit(ch, d); lastRet = r; const float after = rdF(ch + 0x1974); nHits++;
     if(trainingNative::ownsHit&&trainingNative::acceptedHit&&trainingNative::HitScope::current&&!trainingNative::feedbackGiven&&!injecting&&
        (uintptr_t)ch==trainingNative::nativeTarget){
@@ -11459,6 +12183,9 @@ static u64 hHandleHit(u8 *ch, u8 *d) {
     if (!injecting && before > 0.0f && after <= 0.0f && d && readable(d + 0x48, 8) && *(u8 **)(d + 0x48) == fp::heroPtr() && fp::classId(ch) == 14) {   // 0.22.121 a kill of Jin's own (an assassination): the chain window
         const u64 tn=GetTickCount64();
         vrin::chainKilled((u64)ch,tn,g_jinActId.load(),g_jinActAt.load());
+        if(ch!=fp::heroPtr() && readable(d,0x94) && death_fx::lethal(before,after))
+            fragments::nativeDeath(ch,*(u8 **)(d+0x48),*(const u32 *)(d+0x90),
+                                   *(const u32 *)(d+0x2C),inStandoff,tn);
         if ((u64)ch==vrin::assnPressTarget.load()) {
             const u64 until=vrin::chainAfterKill(tn,vrin::assnPressAt.load(),vrin::chainMs.load());
             if (until) { vrin::chainUntil=until; logf("controls: assassination target %p killed; waiting for a separate chain offer",(void*)ch); }
@@ -11593,6 +12320,7 @@ static atk::Cfg acfg; static float swingRumble = 0.35f, swingRumbleHeavy = 0.7f,
 static u32 secSwings = 0, secTurnSwings = 0, secHeavy = 0, secLunges = 0, secCharges = 0; static atk::Intent intent; static atk::Weight weightLag; static u64 nWeightResets = 0;
 // the enemy registry (game thread only)
 static const int NR = 256;   /* 0.22.263 was 48 (owner, the prologue's beach battle, 16 Nov: "so many of my hits randomly seemed ignored", no lunge, no hit sounds / rumble; his log: 190 characters spawned in that session, 52 of them inside one 30 s - a character the registry has no slot for does not exist for the blade, the lunge, the flash or the parry line, and the one not seen for longest was thrown out for every newcomer of a hit between two others anywhere on the beach) */ static std::atomic<u64> nRegEvictLive{0}; static u8 *reg[NR] = {}; static u64 regSeen[NR] = {}; static u8 regHostile[NR] = {}; static u32 regGen[NR] = {};
+static u64 regBornAt[NR] = {};   // First assignment of this weak handle, on the game thread.
 static float rdF3(const u8 *m, float *p) { if (!m || !readable(m + 0x150, 64)) return 0; const float *M = (const float *)(m + 0x150); p[0] = M[12]; p[1] = M[13]; p[2] = M[14]; return std::isfinite(p[0]) && std::isfinite(p[1]) && std::isfinite(p[2]) ? 1.0f : 0.0f; }
 // 0.18.77 (owner, session 29: "I didn't notice any displacement when swinging"; the log has 22 swing steps of 25 cm): the step pushed the
 // stick for 25 cm / 4.5 m/s = 55 ms - Jin barely starts walking in that. Now the push lasts until Jin has really moved the distance
@@ -11648,10 +12376,18 @@ static void regNote(u8 *c, bool hostile, u64 now) {
     if (!pSetH || !c || c == fp::heroPtr()) return; const int k = clsOf(c); if (k != 14 && k != 16) return;
     int fr = -1, old = -1; for (int i = 0; i < NR; i++) { if (reg[i] == c) { regSeen[i] = now; if (hostile && !regHostile[i]) { regHostile[i] = 1; logf("STRIKE: enemy %p (class %d) now known hostile (in a hit with Jin)", (void *)c, k); } return; }
         if (!reg[i]) { if (fr < 0) fr = i; } else if (old < 0 || regSeen[i] < regSeen[old]) old = i; }
-    int dead = -1; if (fr < 0) for (int i = 0; i < NR && dead < 0; i++) if (reg[i] && !alive(reg[i])) dead = i;   // 0.22.263 full: a dead one goes before a living one
+    // Health zero can still be a wounded, moving character. Retain its weak
+    // handle just like a living one while there are actual corpses to reuse.
+    int dead = -1;
+    if (fr < 0) for (int i = 0; i < NR; i++) {
+        u8 *actor=reg[i];
+        if (!actor || alive(actor)) continue;
+        if (clsOf(actor)==14 && readable(actor+0x3DFC,4) && *(const int *)(actor+0x3DFC)==2) continue;
+        dead=i;break;
+    }
     const int i = fr >= 0 ? fr : dead >= 0 ? dead : old; if (i < 0) return;
     if (fr < 0 && dead < 0) { const u64 n = ++nRegEvictLive; if (n <= 5 || n % 100 == 0) logf("STRIKE: more living characters than the mod keeps (%d) - the one not seen for longest is forgotten (%llu so far)", NR, (unsigned long long)n); }
-    pSetH(&reg[i], c); regSeen[i] = now; regHostile[i] = hostile ? 1 : 0; regGen[i]++;   // the game's own weak handle: it nulls reg[i] when c goes
+    pSetH(&reg[i], c); regSeen[i] = now; regHostile[i] = hostile ? 1 : 0; regGen[i]++; regBornAt[i]=now;   // the game's own weak handle: it nulls reg[i] when c goes
     const u8* df=readable(c+0x28,8)?*(u8**)(c+0x28):nullptr;
     const u64 definition=df && !((uintptr_t)df&7) && readable(df+0x18,8)?*(const u64*)(df+0x18):0;
     enemyLog[i].reset((uintptr_t)c,regGen[i],k,definition);
@@ -12348,7 +13084,7 @@ static void startAttackWindup(u8 *actor,u64 now) {
 static void acceptedAttack(u8 *actor,u64 key,int code,u64 now) {
     AttackBookGuard lock;
     auto &r=observedAttacks.forActor(actor);
-    if(r.attack==key && r.activeAt(now) && code==10 && !r.plain) r.plain=now;
+    if(r.attack==key) r.offer(code,now);
 }
 static u64 firstAttackQuery(u8 *actor,u64 key,u64 now) {
     AttackBookGuard lock;
@@ -12359,6 +13095,7 @@ struct NativeTurn {
     u8 *actor=nullptr,*component=nullptr;
     u32 instance=0; u64 first=0,at=0;
     int outcome=0; bool pending=false;
+    u64 scene=0,attack=0;
 };
 static NativeTurn nativeTurns[32]; static unsigned nextNativeTurn=0;
 static std::atomic<bool> nativeTurnPending{false};
@@ -12380,9 +13117,9 @@ static void nativeDefenseEvidence(u8 *actor,int taken,u64 now,const char *source
         }
     } receipt{actor,source,now,taken,instance};
     AttackBookGuard lock;
-    u64 first=0;
+    u64 first=0,attack=0;
     for(auto &r:observedAttacks.rows) if(r.actor==actor && r.activeAt(now)) {
-        first=r.first;
+        first=r.first;attack=r.attack;
         if (!(taken==9?r.nativeBlock:taken==10?r.nativeParry:r.nativePerfect)) {
             receipt.first=first;receipt.attack=r.attack;
         }
@@ -12395,14 +13132,14 @@ static void nativeDefenseEvidence(u8 *actor,int taken,u64 now,const char *source
         fp::rigEpoch.load(),first,now,taken);
     if(taken==9)return;
     for(auto &entry:nativeTurns) {
-        if(entry.actor!=actor)continue;
+        if(entry.actor!=actor || entry.scene!=fp::rigEpoch.load())continue;
         const bool same=comp && entry.component==comp && instance==entry.instance &&
             ((!first || !entry.first || first==entry.first) && now>=entry.at && now-entry.at<4000);
         if(!same && !(first && first==entry.first))continue;
         if(taken==11 && entry.outcome!=11) { entry.outcome=11; entry.pending=true; nativeTurnPending=true; }
         return;
     }
-    nativeTurns[nextNativeTurn++%32]={actor,comp,instance,first,now,taken,true};
+    nativeTurns[nextNativeTurn++%32]={actor,comp,instance,first,now,taken,true,fp::rigEpoch.load(),attack};
     nativeTurnPending=true;
 }
 static u64 lastNativeParry(u8 *actor,u64 now,u64 maximumAge) {
@@ -12412,6 +13149,22 @@ static u64 lastNativeParry(u8 *actor,u64 now,u64 maximumAge) {
         if (entry.actor==actor && entry.outcome==10 && entry.at<=now &&
             now-entry.at<=maximumAge && entry.at>latest) latest=entry.at;
     return latest;
+}
+// Incoming queries can propose 11 for a blow that the game ultimately
+// takes as 10. Consult the committed result even after a new wind-up
+// replaced the query, and before trying the provisional counter path.
+// NativeTurn is retained when the optional camera turn is consumed.
+static u64 ordinaryWindowAt(int slot,u64 touched,u64 now,u64 duration) {
+    if (!duration || !touched || touched>now || slot<0 || slot>=NR || !reg[slot]) return 0;
+    const u64 scene=fp::rigEpoch.load();
+    AttackBookGuard lock;
+    const NativeTurn *last=nullptr;
+    for (const auto &entry:nativeTurns) {
+        if (entry.actor!=reg[slot] || entry.scene!=scene || !entry.at ||
+            entry.at<regBornAt[slot] || entry.at>touched || touched-entry.at>=duration) continue;
+        if (!last || entry.at>last->at || (entry.at==last->at && entry.outcome==11)) last=&entry;
+    }
+    return last && last->outcome==10 ? last->at : 0;
 }
 struct AttackProof { u64 plain=0,impact=0; bool perfect=false; };
 static AttackProof attackProof(u8 *actor,u64 attack,u64 first,u64 edge,bool takeLearn=false) {
@@ -12691,7 +13444,7 @@ static bool parryTry(u8 *rec) {   // game thread, inside HitProc, an enemy's blo
     if (at == swAtt && GetTickCount64() < swUntil) { nSwallowed++; return true; }   // 0.18.64 the same swing again: already defended
     if (ppend.on) return false;
     const int ca = fp::classId(at); if (ca != 14 && ca != 16) return false;
-    regNote(at, true, GetTickCount64());
+    regNote(at, true, lastBlowAt);   // Same time as the receipt, even if first registration crossed a clock tick.
     if (*(const int *)(rec + 0x40) == 9) chip(hero, "the game blocked the blow");
     // 0.19.38 (owner, v56: "the game keeps stopping me from taking damage, like when getting shot from arrows"; log: 14 arrows "blocked" by the
     // mod's own guard - the arrow's line passed the blade held in front of you): the mod defends only blows from an attacker within 3.5 m
@@ -13275,6 +14028,11 @@ static void hSetMode(u8 *ctl, int mode, u8 *prm) {
 #ifdef GOTVR_SCRIPTED_OBSERVER
         if (old != mode) scripted_observer::push({scripted_observer::Mode, (u64)h, (u64)ctl, (u64)(int64_t)old, mode});
 #endif
+        if (old!=mode && fp::rigKind.load()==655) {
+            AcquireSRWLockExclusive(&g_rollActionLock);
+            g_dodgeCycle.mode(h,fp::rigEpoch.load(),old,mode,GetTickCount64());
+            ReleaseSRWLockExclusive(&g_rollActionLock);
+        }
         if (old==16 && mode!=16) witnessRecovery({});
         if (old != mode) {
             jinMode=mode; jinModeAt=GetTickCount64();
@@ -15701,9 +16459,10 @@ static void hLaunch(u8 *act) { const bool ok = act && readable(act + 0x28, 0x18)
         const bool tickValid=g_base&&readable(g_base+RVA_FRAMECTR,sizeof(u32));
         const u32 tick=tickValid?*(volatile u32*)(g_base+RVA_FRAMECTR):0;
         const int nativeActionClass=isHero&&readable(act,8)?fp::classId(act):-1;
+        const u64 activityId=flrId(act),activityTime=tickValid?GetTickCount64():0;
         AcquireSRWLockExclusive(&g_activityLock);
-        g_activityState.launch((uintptr_t)*(u8 **)(act+0x38),(uintptr_t)act,flrId(act),tick,tickValid?GetTickCount64():0);
-        g_ladderActions.launch(isHero?(uintptr_t)hero:0,(uintptr_t)act,nativeActionClass);
+        g_activityState.launch((uintptr_t)*(u8 **)(act+0x38),(uintptr_t)act,activityId,tick,activityTime);
+        g_ladderActions.launch(isHero?(uintptr_t)hero:0,(uintptr_t)act,nativeActionClass,activityId,activityTime);
         ReleaseSRWLockExclusive(&g_activityLock);
     }
     const bool childPracticeAction=isHero && fp::rigKind.load()==634 && !vrin::manualThird();
@@ -15713,7 +16472,15 @@ static void hLaunch(u8 *act) { const bool ok = act && readable(act + 0x28, 0x18)
             logf("BOW (gesture): the game's bow action %p launched %llu ms after your bow - its animation stays off the drawn body until it stops", (void *)act, (unsigned long long)(nowB - ga)); }
         if (nowB < vrin::bowTraceUntil.load()) { void *bt[4] = {}; const USHORT nb = RtlCaptureStackBackTrace(1, 3, bt, nullptr); u32 ra[3] = {}; for (int i = 0; i < 3; i++) ra[i] = i < nb && (u8 *)bt[i] >= g_base && (u8 *)bt[i] < g_base + 0x4000000 ? (u32)((u8 *)bt[i] - g_base) : 0;
             logf("BOW TRACE: +%llu ms Jin LAUNCH %p id %016llx from 0x%x < 0x%x < 0x%x", (unsigned long long)(nowB - vrin::bowTraceFrom.load()), (void *)act, (unsigned long long)idB, ra[0], ra[1], ra[2]); } }
-    if(isHero){AcquireSRWLockExclusive(&g_rollActionLock);g_rollAction.launch((uintptr_t)act,(uintptr_t)hero,flrId(act),g_renderEpoch.load());ReleaseSRWLockExclusive(&g_rollActionLock);}
+    if(isHero){
+        const u64 actionId=flrId(act);
+        const bool playerDodge=!g_playFlat && !vrin::manualThird() && fp::rigKind.load()==655 &&
+            (actionId==dodge_recovery::sidestepId || actionId==dodge_recovery::rollId);
+        AcquireSRWLockExclusive(&g_rollActionLock);
+        g_rollAction.launch((uintptr_t)act,(uintptr_t)hero,actionId,g_renderEpoch.load());
+        if(playerDodge)g_dodgeCycle.launch(hero,fp::rigEpoch.load(),actionId,::g_dodgeAt.load(),GetTickCount64());
+        ReleaseSRWLockExclusive(&g_rollActionLock);
+    }
 #ifdef GOTVR_SCRIPTED_OBSERVER
     if (ok && *(u8 **)(act + 0x38)) scripted_observer::push({scripted_observer::Launch,
         (u64)*(u8 **)(act + 0x38), (u64)act, flrId(act)});
@@ -15725,6 +16492,7 @@ static void hLaunch(u8 *act) { const bool ok = act && readable(act + 0x28, 0x18)
         logf("FLAME R1: +%llu ms Jin LAUNCH %p id %016llx from 0x%x < 0x%x < 0x%x", (unsigned long long)(GetTickCount64() - g_flrFrom.load()), (void *)act, (unsigned long long)flrId(act), ra[0], ra[1], ra[2]); }
     if (isHero) { const bool isStow = stowIsDef(*(u8 **)(act + 0x28)); const u64 now = GetTickCount64();
         { u8 *df = *(u8 **)(act + 0x28); const u64 id = df && readable(df + 0x18, 8) ? *(const u64 *)(df + 0x18) : 0ull; g_jinAct = act; g_jinActId = id; g_jinActAt = now; g_jinActStopAt = 0; recoveryHeroLaunch(act,id,now); if (id && stn::moveOf(id)) { g_stnLaunchId = id; g_stnLaunchAt = now; g_stnLaunchSeq++; }   // 0.22.62 a stance move
+          if (!g_playFlat) vrin::assassinationLaunch(id,now);
           if (id == flt::START) fluteEv(flt::E_LAUNCH, act); else if (id == flt::END) fluteEv(flt::E_END, act);
           if (flameIgniteId(id)) { g_flrIgAct = act; g_flrIgAt = now; }   // 0.22.66 research: the ignite action's clock (thrr::igClock)
           if (flameIgniteId(id) && now < g_flameMaskUntil.load()) { g_flameAct = act; { const u64 e = now + 1700; if (g_flameMaskUntil.load() < e) g_flameMaskUntil = e; if (g_stnBusyUntil.load() < e) g_stnBusyUntil = e; } logf("FLAME: the game's ignite action %p (id %016llx) launched - its flourish hidden until it stops", (void *)act, (unsigned long long)id); } }   // 0.22.62 the flute's arms follow its action
@@ -15762,9 +16530,8 @@ static void hLaunch(u8 *act) { const bool ok = act && readable(act + 0x28, 0x18)
 // a Stone hold's wind-up was taken for a put-away and its heavy start 0x32A96DD3F27E8E6E learned as the put-away - which the stow block then cancels)
 // Verified on a manual assassination and the Dec 12 contextual-X collision.
 // This action can put Jin's sword away, but it isn't the sheath animation.
-static constexpr u64 kAssassinationAction=0xA2B5F396F68702C2ull;
 static bool stowCandidate(const ActE &e, u64 at) { if (!(e.launch && e.hero && e.ra[0] == GV_RVA(0xB0D45E) && e.ra[1] == GV_RVA(0x87BC17) && e.t + 600 >= at && e.t <= at)) return false;
-    const u64 id = e.def && readable(e.def + 0x18, 8) ? *(const u64 *)(e.def + 0x18) : 0ull; return id && id!=kAssassinationAction && !stn::moveOf(id) && !flameIgniteId(id); }   // 0.22.65 nor the Way of the Flame ignite (simulator: its pour read as a put-away)
+    const u64 id = e.def && readable(e.def + 0x18, 8) ? *(const u64 *)(e.def + 0x18) : 0ull; return id && id!=vrin::kAssassinationAction && !stn::moveOf(id) && !flameIgniteId(id); }   // 0.22.65 nor the Way of the Flame ignite (simulator: its pour read as a put-away)
 static void stowLearn(u64 at) { const u32 n = actN.load(); u8 *best = nullptr; for (u32 i = n > 512 ? n - 512 : 0; i < n; i++) { const ActE &e = actRing[i & 511]; if (stowCandidate(e, at)) best = e.def; }
     if (best && best != g_stowDef.load()) { g_stowDef = best; logf("STOW: the game's own put-away action learned (def %p, id %016llx)", (void *)best, readable(best + 0x18, 8) ? (unsigned long long)*(const u64 *)(best + 0x18) : 0ull); } else if (!best) logf("STOW: no put-away launch found in the 600 ms before"); }
 static void actDump(u64 at, const char *why) { const u32 n = actN.load(); int nl = 0; logf("ACTLOG (%s): the actions the game made / launched from 3 s before (any character; Jin = %p; %u in all so far):", why, (void *)fp::heroPtr(), n);
@@ -15866,6 +16633,7 @@ static bool blockAnim(u8 *en) {   // game thread only: the enemy plays its own b
         snprintf(pbWhy, sizeof pbWhy, "its Blocked reaction 0x%016llx has no recorded timing yet (one real block of it in flat play records it)", (unsigned long long)oh); return false; }
     if (!c || !c->ok) { alignas(16) static u8 sq2[0x478]; int S = -1; if (!synthSeq(orr, sq2, &S)) { snprintf(pbWhy, sizeof pbWhy, "no timing could be built for its Blocked reaction 0x%016llx", (unsigned long long)oh); return false; } c = seqFor(oh, true); memcpy(c->seq, sq2, 0x478); c->ok = true; c->synth = true; }
     return playBlock(en, oh); }
+#include "guard_brace_game.inc"
 #include "guard_response_game.inc"
 static int gameBlockFx(u8 *en, bool anim,const float *contact=nullptr,u64 at=0) {
     if (!g_playFlat) {
@@ -16367,6 +17135,38 @@ static int msgState = 1;   // 0.18.48: 1 = the template's +0x28 (3, as on every 
 static bool comboFreeEnemy(u8 *en) { return en && comboOffHealth > 0.0f && fabsf(rdF(en + 0x1970) - comboOffHealth) < 0.5f; }
 static bool khotunDefFree(u8 *en);   // defined with noDefDropFor
 static bool adultDefenseBlocks(u8 *en, u64 now);
+static bool ordinaryDamageGateEnabled();
+static int g_dodgeNoHitMs = 700;
+static dodge_recovery::Cycle playerDodgeCycle() {
+    if(!g_dodgeAt.load() || g_playFlat || fp::rigKind.load()!=655 || vrin::manualThird())return {};
+    AcquireSRWLockShared(&g_rollActionLock);
+    const auto cycle=g_dodgeCycle;
+    ReleaseSRWLockShared(&g_rollActionLock);
+    if(!cycle.owns(fp::heroPtr(),fp::rigEpoch.load()))return {};
+    return cycle;
+}
+static bool dodgeProtected(u64 touched) {
+    const auto cycle=playerDodgeCycle();
+    if(!cycle.press)return false;
+    const u64 now=GetTickCount64();
+    // Recheck both times on queued and assisted deliveries. An old contact
+    // may not turn into a counter while waiting in a guard or intercept queue.
+    return cycle.protectedAt(touched,(u64)g_dodgeNoHitMs) ||
+           cycle.protectedAt(now,(u64)g_dodgeNoHitMs);
+}
+// Use the original contact on the game clock. A blade-pass ID is on the
+// tracker clock and a reversal starts a new pass even during protection.
+static bool ordinaryParryProtected(int slot,u64 touched,u64 stroke,const char *stage) {
+    if ((pcMode!=1 && pcMode!=3) || pcPostDefMs<=0 || g_playFlat || fp::rigKind.load()!=655 ||
+        vrin::manualThird() || g_ghOn.load() || g_mythStandoff.load() || g_mythNoHits.load()) return false;
+    const u64 now=GetTickCount64(), at=touched ? touched : now;
+    const u64 impact=ordinaryWindowAt(slot,at,now,(u64)pcPostDefMs);
+    if (!impact || khotunDefFree(reg[slot])) return false;
+    logf("STRIKE: %s at +%llu ms inside %d ms from confirmed ordinary parry on %p, pass %llu, queued %llu ms | %s",
+         stage,(unsigned long long)(at-impact),pcPostDefMs,(void*)reg[slot],(unsigned long long)stroke,
+         (unsigned long long)(now-at),enemyLabel(reg[slot]));
+    return true;
+}
 static bool dodgeFlankOpen(u8 *en, u64 now);
 static int khotunImpactProtection(u8 *en, u64 now) {
     if (pcMode == 0 || !g_atkInvuln || !comboFreeEnemy(en) || clsOf(en) != 14) return gdg::P_NONE;
@@ -16399,7 +17199,8 @@ namespace eg {
     static void confirmedBreak(int i,u8 *en,u64 at);
     static bool brokenFor(int i,u64 now);
 }
-namespace eg { static bool perfectOpen(u8 *en, u64 now); static void parryHitLanded(int i, u8 *en, u32 generation, u64 eventAt, u64 swingAt); static u64 stunBlockHitAt(int i, u64 at);   /* 30 Nov */ }
+namespace eg { static bool perfectOpen(u8 *en, u64 now); static void parryHitLanded(int i, u8 *en, u32 generation, u64 eventAt, u64 swingAt); static bool guardedFollowUp(int i,u64 at);
+    static u64 stunBlockHitAt(int i, u64 at);   /* 30 Nov */ }
 static impact_feedback::ContactHistory trialContacts;
 static impact_feedback::LiveContact activeImpact;
 // The same confirmation is used by the native record and message routes.
@@ -16421,13 +17222,18 @@ static void landedFeedback(const impact_feedback::ContactHistory::Entry &touch){
              (unsigned long long)touch.key.stroke,(unsigned long long)(now-touch.key.at),touch.posted,
              right?(long)S->hapPulseSeq[1]:0L,cue.rightMs,left?(long)S->hapPulseSeq[0]:0L,cue.leftMs);
 }
+#include "fragment_game.inc"
 static combat_contact::StrokeReceipts settledBlade[NR];
 static SRWLOCK bladeReceiptLock=SRWLOCK_INIT;
-static thread_local u64 deliveringStroke=0;
+static thread_local u64 deliveringStroke=0,deliveringTouch=0;
+static thread_local combat_contact::DeferredTouch releasedTouch;
 struct BladeDelivery {
-    u64 previous;
-    explicit BladeDelivery(u64 stroke) : previous(deliveringStroke) { deliveringStroke=stroke; }
-    ~BladeDelivery() { deliveringStroke=previous; }
+    u64 previous,previousTouch;
+    explicit BladeDelivery(u64 stroke,u64 touched=0)
+        : previous(deliveringStroke),previousTouch(deliveringTouch) {
+        deliveringStroke=stroke;deliveringTouch=touched;
+    }
+    ~BladeDelivery() { deliveringStroke=previous;deliveringTouch=previousTouch; }
 };
 static blade_clash::GuardKey currentGuardKey(u8 *enemy,u64 contact){
     if(enemy)for(int i=0;i<NR;i++)if(reg[i]==enemy)return {enemy,fp::rigEpoch.load(),deliveringStroke,contact,regGen[i]};
@@ -16495,6 +17301,11 @@ static bool strikeImpl(int i, float mult, bool kill, int kind, const char *src, 
         fp::rigKind.load()==655 && !vrin::manualThird() && !egSend && !kill &&
         src && !strcmp(src,"katana") ? trialContacts.lookup({en,fp::rigEpoch.load(),deliveringStroke,0,regGen[i]})
                                     : impact_feedback::ContactHistory::Entry{};
+    if (!trainingPhysical && !egSend && src && (!strcmp(src,"katana") || !strcmp(src,"katana (perfect-parry counter)")) &&
+        dodgeProtected(deliveringTouch)) {
+        settleBlade(i);
+        return false;
+    }
     if (!egSend && src && !strcmp(src, "katana") && comboBlocksDelivery(en)) {
         if (comboFreeEnemy(en)) { static u64 nk = 0; if (nk++ < 40) logf("COMBO: queued damage on %p is delivered in its combo - this enemy has no combo protection (enemy_combo_protect_off_health; %llu so far)", (void *)en, (unsigned long long)nk); }
         else { nInvuln[gdg::P_COMBO]++; logf("COMBO: queued damage on %p refused at delivery (protected combo)", (void *)en); return false; }
@@ -16504,6 +17315,11 @@ static bool strikeImpl(int i, float mult, bool kill, int kind, const char *src, 
     if (!egSend && src && (!strcmp(src, "katana") || !strcmp(src, "katana (perfect-parry counter)"))) {
         if (!trainingPhysical && khotunImpactProtection(en,GetTickCount64())) {
             logf("STRIKE: queued touch on %p refused in its short imminent-impact window (combo remains open)",(void*)en);
+            return false;
+        }
+        if (!trainingPhysical && ordinaryParryProtected(i,deliveringTouch,deliveringStroke,"delivery")) {
+            settleBlade(i); // Do not let an assist replay this refused pass later.
+            ++nDeflectDrops;
             return false;
         }
         const CtRec *defense = ctRec(en);
@@ -16523,6 +17339,14 @@ static bool strikeImpl(int i, float mult, bool kill, int kind, const char *src, 
     if(trainingPhysical){
         return trainingNative::contact(en,thrust?2:kind,deliveringStroke?deliveringStroke:trainingNative::recognizedStroke.load());
     }
+    // The original contact's uptime must be after this enemy's proven
+    // perfect defense and not from an older queued swing. The stroke ID
+    // uses a different clock. This controls only the optional finish.
+    const bool counterPrepared=!g_playFlat && !kill && !egSend && !recOnly && src &&
+        !strcmp(src,"katana (perfect-parry counter)") && deliveringTouch &&
+        deliveringTouch>=g_lastSwingBeganTick.load() && deliveringTouch<=GetTickCount64() &&
+        confirmedPerfect(en,deliveringTouch) &&
+        fragments::prepareCounter(i,opening.generation,deliveringStroke,ctc,GetTickCount64());
     if (cbtMode == 2 && oHitProc && !forceMsg) {   // 0.18.53 / 0.18.55 the game's whole hit path (composer, attack callbacks, delivery) on a record from the library
         // 0.18.60 the record for this target: a dog's own record if there is one, else the people's; heavy falls back to light x1.6
         const bool dogT = clsOf(en) == 16; float rm = mult; int rk = (kind ? 1 : 0) + (dogT ? 2 : 0);
@@ -16616,6 +17440,7 @@ static bool strikeImpl(int i, float mult, bool kill, int kind, const char *src, 
                 if (egf) { *egf = (*egf & ~1u) | (egOld & 1u); const float hh = rdF(en + 0x1974); if (hh < h0 && hh > 0.0f) { *(float *)(en + 0x1974) = h0; } if (rk == 4) { brec::nSent++; if (hh < h0 - 0.01f) brec::nSentDamaged++; }
                     logf("ENEMY GUARD: sent to the game %s - health %.1f -> %.1f, put back to %.1f", rk == 4 ? "with the BLOCKED record (the game's own block)" : "with its guard up", h0, hh, rdF(en + 0x1974)); }
                 const float h1 = rdF(en + 0x1974); nStrikes++; if (h1 <= 0.0f && h0 > 0.0f) nKills++;
+                fragments::landed(i,en,opening.generation,deliveringStroke,src,kill || egSend || recOnly || trainingPhysical,h0,h1,thrust,counterPrepared);
                 if (!strcmp(src, "katana") && !kill && h1 > 0.0f && h1 < h0 - 0.01f) dmgNote(i, h0 - h1);   // 0.22.174 a plain katana blow's damage (the "would die" estimate)
                 {   // 0.22.126 HITFX (owner: "no hit sound, no rumble, enemies die weird"): what the game did with this blow - logged, nothing changed
                     const u64 tn = GetTickCount64(); const u64 nd = ++g_nHitDiag;
@@ -16675,6 +17500,7 @@ msgPath:
     if (!viaGame) *(u32 *)(m + 0x28) = st0;
     const float h1 = rdF(en + 0x1974); const int rc = --*(int *)(m + 8); if (rc == 0) (*(void (**)(u8 *, u64))(*(u8 **)m + 0x10))(m, 1);   // the game's deleting destructor: back to its pool
     nStrikes++; if (lethal) nKills++;
+    fragments::landed(i,en,opening.generation,deliveringStroke,src,kill || egSend || recOnly || trainingPhysical,h0,h1,thrust,counterPrepared);
     if ((h1 < h0 - 0.01f || lethal) && src && !strncmp(src, "katana", 6)) {
         landedFeedback(touchFeedback);
         g_ourHitAt = GetTickCount64(); ksnd::hitPlay(ctc, adultPhysicalCut && !trainingPhysical && !egSend && !strcmp(src,"katana") && reg[i]==en && regGen[i]==opening.generation && h0>0.f && h1<h0-0.01f); }   // 0.22.135 (owner: "randomly when I would kill an enemy, there would be no rumble or hit sound"): the message path (a record not usable) too
@@ -16762,7 +17588,7 @@ static void noteBladeContact(u64 stroke,u64 now,int slot) {
         vrin::lungeUntil=0; vrin::lungeMag=1.0f; stepUntil=0; stepTgt=nullptr; stepTgtI=-1;
     }
 }
-static melee::Core core; struct Req { int i; float mult; u8 kill, kind; float ctc[6]; bool hasC; u32 gen; u64 stroke=0, touchedAt=0; }; static Req q[8]; static int qn = 0;
+static melee::Core core; struct Req { int i; float mult; u8 kill, kind; float ctc[6]; bool hasC; u32 gen; u64 stroke=0, touchedAt=0; combat_contact::LateIntercept intercept{}; u64 physicalBegan=0; }; static Req q[8]; static int qn = 0;
 static u32 secHits = 0; static u64 lastHeroMs = 0; static float lastHero[3] = {0, 0, 0};
 // returns 1 = a blow landed (strong rumble), 2 = the blade touched an enemy too slowly (a light touch), 0 = nothing
 static float parryHiltCm = 30.0f, parryTipCm = 12.0f;   // 0.18.65 the parry hitbox beyond the blade: below the guard (hilt + hands) / past the tip
@@ -16822,6 +17648,54 @@ static void unhitTake(melee::Core &core, u64 now) { static u32 unhitR = 0; const
 #include "low_target.inc"
 #include "wounded_contact.inc"
 #include "blade_contact_game.inc"
+
+static bool bladeStepActive() {
+    return vrin::nowMs() < vrin::lungeUntil.load() + 300 || GetTickCount64() < stepUntil + 300 ||
+            (stoppedSwingStepAt && combat_policy::recent(GetTickCount64(),stoppedSwingStepAt,300));
+}
+
+// Only the two room-motion vetoes may leave an adult light contact pending.
+// The target is offered again by Core, never from a saved damage request.
+// The pass and tracking samples use QPC. Defense timers use the game clock.
+static melee::MotionReview reviewBladeMotion(const melee::Target& target,melee::MotionRetry& r,
+                                              uint64_t now,float closing) {
+    using Review=melee::MotionReview;
+    const int i=target.id/4096;
+    if(i<0 || i>=NR || !reg[i] || target.owner>=0 || target.awaitMotion ||
+       target.id!=melee::bodyOwnerId(i,regGen[i]) || !target.stroke ||
+       target.stroke!=physicalPass.id || physicalPass.rearmed || !intent.motionAt ||
+       !std::isfinite(closing) || fp::rigKind.load()!=655 || g_cfg.xr!=4 || g_playFlat ||
+       g_flatRender.load() || vrin::manualThird() || g_mythStandoff.load() ||
+       g_mythNoHits.load() || g_ghOn.load() || activityBody() || bladeStepActive()) return Review::Cancel;
+    const auto scene=fp::rigEpoch.load(), tick=g_simTicks.load();
+    const auto origin=g_consumedLocalOrigin.load();
+    if(r.at && (r.scene!=scene || r.origin!=origin || r.generation!=regGen[i] ||
+       tick<r.tick || tick-r.tick>1 || xtAt<r.sample)) return Review::Cancel;
+    const auto at=GetTickCount64();
+    const auto recent=[&](u64 stamp,int ms) {
+        return stamp && ms>0 && combat_policy::recent(at,stamp,(u64)ms);
+    };
+    if(dodgeProtected(at) || bladeClaimed(i,target.stroke) || gtr::phase(reg[i]) || gtr::inCombo(reg[i]) ||
+       (reg[i]==clashAtt && recent(clashAt,300)) ||
+       (reg[i]==ppAtt.load() && recent(ppFirst.load(),ppOpenMs)) ||
+       (reg[i]==defAtt && recent(defAt,stumbleMs)) || recent(ctFor(reg[i]),stumbleMs) ||
+       adultDefenseBlocks(reg[i],at)) return Review::Cancel;
+    float net=0,path=0,speed=0;
+    if(!xtAt || xtAt>now || !xtMotion(now,150.f,net,path,speed) || !std::isfinite(speed) || speed<0.f)
+        return Review::Cancel;
+    if(!r.at) {
+        r.at=now; r.sample=xtAt; r.scene=scene; r.tick=tick; r.generation=regGen[i];
+        r.origin=origin; r.initial=speed;
+        return Review::Wait;
+    }
+    r.tick=tick;
+    if(!target.reeval || !target.reevalPass || !physicalPass.recognizedPass ||
+       xtAt<=r.sample || intent.lastNow<=r.at || speed<=r.initial || speed<hitHandMin ||
+       shareRefuses(speed,closing,hitHandShare,swingLungeMinSpeed)) return Review::Wait;
+    const auto evidence=strike_motion::measure(intent,now,target.stroke);
+    return evidence.contact(acfg) && evidence.endSpeed>=acfg.minSpeed ? Review::Ready : Review::Wait;
+}
+
 static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int strikeKind, float *hitPos, float *hitSpeed, int *guardOwner=nullptr, float guardLeadMs=0) {
     const bool heavy=strikeKind!=0;
     {   // 0.18.65 (owner, session 20: "make sure the hitbox extends the entire blade and below the hilt as well, with good margin for
@@ -16879,15 +17753,11 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
     if (lastTipMs && now > lastTipMs && now - lastTipMs < 100) { const float s = 1000.0f / (float)(now - lastTipMs); for (int c = 0; c < 3; c++) tipVel[c] = (tipW[c] - lastTipV[c]) * s; tipVelOk = true; }
     lastTipMs = now; memcpy(lastTipV, tipW, 12);
     melee::Target tg[16]; int idx[16]; int nt = 0;
-    const auto woundedPass=wounded_contact::begin(woodenLesson || targetingLesson!=0);
     for (int i = 0; i < NR && nt < 16; i++) {
         // Wounded characters have zero health but are not corpses. Keep them
         // out of living target selection, guard planning, parries and lunges.
         if(woodenDefenseOnly && (!reg[i] || !gtr::phase(reg[i])))continue;
-        if (!alive(reg[i]) || !hostile(i)) {
-            if(woundedPass.stroke && reg[i])wounded_contact::sample(woundedPass,i,now,hp3,gd,tip,twoHands);
-            continue;
-        }
+        if (!alive(reg[i]) || !hostile(i)) continue;
         float p[3]; if (!rdF3(reg[i], p)) continue;
         const float candidateCm = prologue_target_reach::candidateRange(targetingLesson, (float)reachCm);   // 22 Nov: in the frozen lesson the enemies the long blade can reach are candidates too
         const float dx = p[0] - hp3[0], dy = p[1] - hp3[1]; if (dx * dx + dy * dy > candidateCm * candidateCm) continue;
@@ -16902,7 +17772,10 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
         { u64 su = 0; const u64 tn = GetTickCount64(); const u64 defdMs = (pcMode == 1 || pcMode == 3) ? (u64)(pcPostDefMs > 0 ? pcPostDefMs : 0) : 2000ull;
           const u64 dA = reg[i] == defAtt ? defAt : 0, dC = ctFor(reg[i]), dF = reg[i] == g_defFirstAtt.load() ? (g_defFirst.load() > g_defLast.load() ? g_defFirst.load() : g_defLast.load()) : 0;
           const bool defd = (dA && tn >= dA && tn - dA < defdMs) || (dC && tn >= dC && tn - dC < defdMs) || (dF && tn >= dF && tn - dF < defdMs), sw = tn - g_lastSwingAt.load() < 400;
-          T.reeval = gtr::phase(reg[i], &su) == 0 && !defd && sw;
+          const bool openContact=gtr::phase(reg[i], &su)==0 && !defd;
+          T.reeval = openContact && sw;
+          if(openContact && !dog && !heavy && !woodenLesson && !targetingLesson)
+              T.review=reviewBladeMotion;
           const bool fresh=defd && sw && fp::rigKind.load()!=634 && combat_contact::freshCounter(
               g_lastSwingBeganTick.load(),g_lastSwingAt.load(),lastNativeParry(reg[i],tn,3000),tn,defdMs);
           T.reevalPass = (!defd && sw) || fresh; T.swingAt = g_lastSwingAt.load(); T.swingClockNow = tn; }   /* 0.19.28 (owner, v48: "my sword went through enemies and didn't do anything"; 62 of 110 blade contacts were refused "too slow" - judged once, on the pass's first touch, often the extended tip grazing the edge): a real swing's pass is judged again for its first 250 ms inside */   // 0.19.21 the blade resting in an idle enemy cuts with a real swing (never while it attacks / just after you defended it)
@@ -16911,7 +17784,7 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
               const float su = g_cfg.unitsPerM * 0.01f, off = sqrtf(bc[0] * bc[0] + bc[1] * bc[1]);
               if (std::isfinite(off) && off >= 20.0f * su && off <= 100.0f * su) { T.a.x += bc[0]; T.a.y += bc[1]; T.b.x += bc[0]; T.b.y += bc[1]; nBodyShift++;
                   static u64 told = 0; const u64 tb = GetTickCount64(); if (tb - told > 2000) { told = tb; logf("katana: enemy %p's body is %.0f cm off its root (a lunge / lean) - its hit box is moved onto the body (%llu samples so far; sword_hit_follow_body 1)", (void *)reg[i], off / su, (unsigned long long)nBodyShift); } } }
-          if (low) { T.a = melee::v3(hp[0], hp[1], hp[2]); T.b = melee::v3(hd[0], hd[1], hd[2]); T.r = 45.0f; nLowTargets++;
+          if (low) { T.review=nullptr; T.a = melee::v3(hp[0], hp[1], hp[2]); T.b = melee::v3(hd[0], hd[1], hd[2]); T.r = 45.0f; nLowTargets++;
             {   // 0.22.137 (owner: "I couldn't hit a downed enemy" / "a bunch of my attacks just not going through on this spearman"; u0.22.135: a spearman knocked down
                 // at 25.9 health - 3 real swings at it, not one blade contact): a REAL swing (tip 4 m/s in the room) whose blade comes within 55 cm of a downed
                 // enemy's body lands one blow per swing, the melee core's contact test aside (the ground is hard to reach with a VR blade)
@@ -16921,7 +17794,7 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
                         const float ab[3] = {hd[0] - hp[0], hd[1] - hp[1], hd[2] - hp[2]}, ap[3] = {bp[0] - hp[0], bp[1] - hp[1], bp[2] - hp[2]}; const float l2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
                         float tt = l2 > 1e-3f ? (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / l2 : 0.0f; tt = tt < 0 ? 0 : tt > 1 ? 1 : tt; const float d3[3] = {ap[0] - ab[0] * tt, ap[1] - ab[1] * tt, ap[2] - ab[2] * tt};
                         const float dd = sqrtf(d3[0] * d3[0] + d3[1] * d3[1] + d3[2] * d3[2]) / s9; if (dd < best) best = dd; }
-                    if (best < 55.0f) { lowSwing[i] = ls; Req &R = q[qn++]; R.touchedAt=GetTickCount64(); R.i = i; R.gen = regGen[i]; R.stroke = T.stroke; noteBladeContact(T.stroke,now,i); R.mult = dmgMax; R.kill = 0; R.kind = (u8)strikeKind; R.hasC = false; nLowAssist++;
+                    if (best < 55.0f) { lowSwing[i] = ls; Req &R = q[qn++]; R.intercept={}; R.physicalBegan=0; R.touchedAt=GetTickCount64(); R.i = i; R.gen = regGen[i]; R.stroke = T.stroke; noteBladeContact(T.stroke,now,i); R.mult = dmgMax; R.kill = 0; R.kind = (u8)strikeKind; R.hasC = false; nLowAssist++;
                         logf("CRAWL: your swing passed %.0f cm from downed enemy %p's body - the blow lands (health %.1f)", best, (void *)reg[i], rdF(reg[i] + 0x1974)); } } }   /* 0.22.122 30 -> 45 cm: a body on the ground is hard to reach with a VR blade */
             static u64 lt2 = 0; const u64 tq = GetTickCount64(); if (tq - lt2 > 3000) { lt2 = tq; logf("CRAWL: enemy %p is low (hips %.0f %.0f %.0f, head %.0f %.0f %.0f) - the blade's target is its body on the ground (health %.1f, +0xE2 0x%02x)", (void *)reg[i], hp[0], hp[1], hp[2], hd[0], hd[1], hd[2], rdF(reg[i] + 0x1974), readable(reg[i] + 0xE2, 1) ? *(u8 *)(reg[i] + 0xE2) : 0); } } }
         idx[nt++] = i; { const int bi = nt - 1; bool sh = false;
@@ -16990,8 +17863,23 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
         contactRules.measuredPass=physicalPass.id;
     if(woodenThrust && trainingNative::physicalIntent.owns(chargedMotion))
         training_stroke::useMeasuredPush(contactRules,core,now,chargedMotion,trainingNative::physicalIntent.pointTravelCm);
+    // Use the tracking-space motion from this sample, independently of
+    // whether an eye is being rendered. Shifting an enemy or walking
+    // forward into an existing overlap cannot trigger an earned block.
+    if(!heavy && contactRules.rigidArc && nt && g_cfg.xr==4 && !g_flatRender.load() &&
+       !g_mythStandoff.load() && !g_ghOn.load()){
+        const auto pass=physicalStroke.load();
+        const auto evidence=strike_motion::measure(intent,now,pass);
+        if(!evidence.contact(acfg)){
+            const u64 at=GetTickCount64();
+            for(int j=0;j<nt;++j)
+                if(eg::guardedFollowUp(idx[j],at))tg[j].awaitMotion=true;
+        }
+    }
     if(stageBlade(contactRules,tg,idx,nt,now,gd,contactTip,bodyNow,sv,guardW,tipVel,tipVelOk,
                   strikeKind,twoHands,chargedMotion,bl))return 0;
+    if(contactRules.rigidArc)
+        wounded_contact::scan(now,bodyNow,gd,tip,twoHands,contactRules,nullptr);
     const int nh = core.step(now, gd, contactTip, tg, nt, contactRules, h, 4, sv, &bodyNow, chargedMotion);
     return judgeBlade(h,nh,slow0,tg,idx,nt,now,gd,tip,guardW,tipVel,tipVelOk,strikeKind,twoHands,
                       targetingLesson,woodenThrust,chargedMotion,hitPos,hitSpeed,nullptr);
@@ -17004,9 +17892,20 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
     if (core.peakSpeed > secPeak) secPeak = core.peakSpeed; core.peakSpeed = 0;
     int res = core.tooSlow + core.tooShort != slow0 ? 2 : 0;
     for (int k = 0; k < nh; k++) { int j = -1; for (int t = 0; t < nt; t++) if (tg[t].id == h[k].target) j = idx[t]; if (j < 0 || qn >= 8) continue; shieldNote(h[k].target, j);
-        bool checkBrush=false;
+        bool checkBrush=false,checkBluePass=false;
         noteBladeContact(h[k].stroke,now,j);
-        if (!targetingLesson && perfectFollowThrough(reg[j],GetTickCount64())) {
+        const u64 touchTick=GetTickCount64();
+        if (!targetingLesson && (ordinaryParryProtected(j,touchTick,h[k].stroke,"contact") ||
+                                  dodgeProtected(touchTick))) {
+            core.rejectStroke(h[k].target,h[k].stroke,now);
+            // Body and shield can both report this same pass. Consume only
+            // this enemy/pass, leaving the next real cut immediately eligible.
+            BladeDelivery refused(h[k].stroke,touchTick);
+            settleBlade(j);
+            ++nDeflectDrops;
+            continue;
+        }
+        if (!targetingLesson && perfectFollowThrough(reg[j],touchTick)) {
             core.rejectStroke(h[k].target,h[k].stroke,now);
             ++nDeflectDrops;
             logf("STRIKE: rejected follow-through after defense candidate 11 on %p, pass %llu; no counter or ordinary hit | %s",
@@ -17027,10 +17926,15 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
                a bow shot or a bomb throw never does, at any distance (0.19.52 used the distance at the wind-up's start - owner: "what if a bowman is
                shooting me from close by") */
             const bool meleeWu = gtr::isMeleeDef(wdef);
-            checkBrush = !heavy && !targetingLesson && fp::rigKind.load()==655 && !g_playFlat &&
+            // The shield-arm capsule and the body have the same owner. A
+            // defensive motion must not become damage through the other shape.
+            const bool defender = !heavy && !targetingLesson && fp::rigKind.load()==655 && !g_playFlat &&
                 !vrin::manualThird() && !g_mythStandoff.load() && !g_mythNoHits.load() &&
-                h[k].target==melee::bodyOwnerId(j,regGen[j]) && meleeWu && (aph==1 || aph==2) &&
+                (h[k].target==melee::bodyOwnerId(j,regGen[j]) || h[k].target==shieldId(j)) &&
                 clsOf(reg[j])==14 && !activityBody();
+            checkBrush=defender && meleeWu && (aph==1 || aph==2);
+            checkBluePass=defender && pcMode==3 && ordinaryDamageGateEnabled() && gtr::icpt::on &&
+                !g_flatRender.load() && !g_ghOn.load() && h[k].stroke && physicalPass.id==h[k].stroke;
             // 0.18.91 (owner: "some of my attacks still did nothing, especially noticeable when an enemy was throwing a firecracker at me"; log: 15
             // touches on enemies late in a wind-up / striking taken as deflects): with parry_engine = outcome the game itself decides your block /
             // parry at ITS contact, so a cut on an enemy's body in the middle of its attack (a throw too) is a cut - parry_touch_deflect = 1 for the old way
@@ -17094,13 +17998,30 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
         // got hit when stumbling into me"): the blade's speed against the enemy also comes from Jin walking, turning (a snap turn swings the
         // whole blade through the world) or the enemy moving into it. A cut needs YOUR swing: the blade's tip moving sword_hit_hand_min_speed
         // (1.2 m/s) in the room (your controller, over the last 150 ms) - locomotion and turns don't move it there
+        const auto rejectSlow=[&](){
+            const auto& hit=h[k];
+            melee::MotionRetry retry{};
+            if(hit.endedInside && !hit.reviewedAt && hit.stroke && !heavy && !targetingLesson) {
+                for(int n=0;n<nt;++n) if(tg[n].id==hit.target && tg[n].review) {
+                    tg[n].review(tg[n],retry,now,hit.speed);
+                    break;
+                }
+            }
+            core.rejectStroke(hit.target,hit.stroke,now,retry);
+            if(retry.at) logf("STRIKE: checking continued motion on %p, pass %llu, tracked %.2f m/s, closing %.2f m/s",
+                (void*)reg[j],(unsigned long long)hit.stroke,retry.initial,hit.speed);
+        };
         float hv9 = -1.0f; { float hn9=0,hp9=0;
             const float handWindow=woodenThrust && now>chargedMotion?fminf(150.f,float(now-chargedMotion)):150.f;
             if(!xtMotion(edge ? now : qpcMs(),handWindow,hn9,hp9,hv9))hv9=-1.f; }
+        if(h[k].reviewedAt && (!std::isfinite(hv9) || hv9<0.f)) {
+            core.rejectStroke(h[k].target,h[k].stroke,now);
+            continue;
+        }
         if(targetingLesson){if(!std::isfinite(hv9)||hv9<0.f)continue;h[k].speed=fminf(h[k].speed,hv9);}
         const float atCm = edge ? h[k].railDistance+edge->rail :
             melee::len(melee::sub(h[k].at, melee::v3(guardW[0], guardW[1], guardW[2])));
-        if (hv9 >= 0.0f && hitHandMin > 0.0f && hv9 < hitHandMin) { if (fp::rigKind.load()!=634) core.rejectStroke(h[k].target,h[k].stroke,now); nHandDrops++; static u64 nHd = 0;
+        if (hv9 >= 0.0f && hitHandMin > 0.0f && hv9 < hitHandMin) { if (fp::rigKind.load()!=634) rejectSlow(); nHandDrops++; static u64 nHd = 0;
               if (nHd++ % 5 == 0) logf("STRIKE: the blade met enemy %p at %.1f m/s, but your hand didn't swing it (its tip moved %.1f m/s in the room; a cut needs %.1f) - walking / turning / an enemy moving into the blade is no cut", (void *)reg[j], h[k].speed, hv9, hitHandMin);
               continue; }
         /* 0.19.51 (owner, v60: "the game keeps doing damage when enemies stumble past me, especially to the right - they seem to get hit below the
@@ -17115,32 +18036,74 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
         /* 0.19.70 (owner: "we need that fix where lunging with my sword still doesn't treat it as a swing ... you keep getting rid of fixes"): 0.19.68
            skipped the check outright during a step, so a blade carried in by the lunge alone could cut. During a step the closing speed is still
            Jin's, so the share check stays off then, but a cut needs a REAL swing: your tip at sword_lunge_swing_min_speed (4 m/s) in the room */
-        const bool ownStep = vrin::nowMs() < vrin::lungeUntil.load() + 300 || GetTickCount64() < stepUntil + 300 ||
-            (stoppedSwingStepAt && combat_policy::recent(GetTickCount64(),stoppedSwingStepAt,300));
+        const bool ownStep = bladeStepActive();
         if (ownStep && hv9 >= 0.0f && hv9 < swingLungeMinSpeed) { if (fp::rigKind.load()!=634) core.rejectStroke(h[k].target,h[k].stroke,now); nShareDrops++;
               logf("STRIKE: the blade met enemy %p at %.1f m/s during Jin's step / lunge, but your hand moved only %.1f m/s (a cut while lunging needs a real swing, %.1f) - the lunge alone is no swing", (void *)reg[j], h[k].speed, hv9, swingLungeMinSpeed);
               continue; }
         /* 0.22.120 (owner: "i tried to damage an enemy after parrying them but nothing happened"; u0.22.119: your swing at 13.1 m/s met the parried enemy at
            39.5 m/s closing - Jin running at 3.9 m/s and the enemy lunging - and was refused as "the enemy moved into the blade"): a REAL swing (your tip at
            sword_lunge_swing_min_speed, 4 m/s, in the room) is never refused by the share rule - it only catches a slow / held blade */
-        if (!ownStep && cbt::shareRefuses(hv9, h[k].speed, hitHandShare, swingLungeMinSpeed)) { if (fp::rigKind.load()!=634) core.rejectStroke(h[k].target,h[k].stroke,now); nShareDrops++;
+        if (!ownStep && cbt::shareRefuses(hv9, h[k].speed, hitHandShare, swingLungeMinSpeed)) { if (fp::rigKind.load()!=634) rejectSlow(); nShareDrops++;
               logf("STRIKE: the blade met enemy %p at %.1f m/s (%.0f cm from the guard), but your hand moved only %.1f m/s (a cut needs %.0f %% of the closing speed) - the enemy moved into the blade", (void *)reg[j], h[k].speed, atCm, hv9, hitHandShare * 100.0f);
               continue; }
+        if(h[k].reviewedAt) logf("STRIKE: continued motion passed speed checks on %p after %llu ms, pass %llu, tracked %.2f m/s, closing %.2f m/s",
+            (void*)reg[j],(unsigned long long)(now-h[k].reviewedAt),(unsigned long long)h[k].stroke,hv9,h[k].speed);
         { const u64 tn = GetTickCount64(); const bool stum = ((reg[j] == defAtt && defAt && tn - defAt < (u64)stumbleMs) || (ctFor(reg[j]) && tn - ctFor(reg[j]) < (u64)stumbleMs)) && !ppCutOk(reg[j]);
           if (stum && hv9 >= 0.0f && hv9 < stumbleHandMin) { if (fp::rigKind.load()!=634) core.rejectStroke(h[k].target,h[k].stroke,now); nStumbleDrops++; logf("STRIKE: the blade met STUMBLING enemy %p (defended %llu ms ago) at %.1f m/s, %.0f cm from the guard - your hand moved %.1f m/s, under the %.1f a cut on a stumbling enemy needs", (void *)reg[j], (unsigned long long)(tn - (reg[j] == ctAtt ? ctAt : defAt)), h[k].speed, atCm, hv9, stumbleHandMin); continue; } }
         // Only ordinary adult light contacts against this incoming attacker.
-        // Shield contacts, scripted moves and counters retain their own rules.
-        if (checkBrush && hv9>=0.f && hv9<swingLungeMinSpeed) {
+        // A blue attack can already have accepted this pass as an ordinary
+        // parry before its phase arrives. This is outgoing damage only.
+        combat_contact::LateIntercept intercept{};
+        if (checkBrush || checkBluePass) {
             const u64 at=GetTickCount64();
             const CtRec *d=ctRec(reg[j]);
-            bool brush=false;
-            if (d && !ppCutOk(reg[j]) && !dodgeFlankOpen(reg[j],at)) {
+            const bool physical=d && !d->physicalClock && (pcMode==1 || pcMode==3);
+            const bool perfect=ppCutOk(reg[j]);
+            // A shield is a second shape for this actor, not evidence of
+            // a parry by itself. Keep its original behavior for blocks and counters.
+            const bool shield=h[k].target==shieldId(j);
+            if(shield && (!physical || d->outcome!=10 || perfect || !ordinaryDamageGateEnabled()))checkBrush=false;
+            const bool slow=checkBrush && hv9>=0.f && hv9<swingLungeMinSpeed && !perfect;
+            u64 key=0;
+            const bool blue=checkBluePass && physical && !perfect && d->outcome==10 &&
+                d->queryBegan>=regBornAt[j] && gtr::kindOf(reg[j],&key)==1 && key==d->atk &&
+                !khotunDefFree(reg[j]);
+            bool brush=false,paired=false;
+            if (d && (slow || blue || (checkBrush && physical && d->outcome>=10)) && !dodgeFlankOpen(reg[j],at)) {
                 AttackBookGuard lock;
                 for (const auto &a:observedAttacks.rows) if (a.actor==reg[j]) {
-                    brush=combat_contact::defensiveBrush(a,reg[j],d->atk,d->queryBegan,d->at,d->outcome,at,
-                        physicalPass,h[k].stroke,g_lastSwingAt.load(),hv9,swingLungeMinSpeed);
+                    if (slow) {
+                        const auto recognized=g_lastSwingAt.load();
+                        brush=combat_contact::defensiveBrush(a,reg[j],d->atk,d->queryBegan,d->at,d->outcome,at,
+                            physicalPass,h[k].stroke,recognized,hv9,swingLungeMinSpeed);
+                        if (!brush && physical)
+                            intercept=combat_contact::LateIntercept::candidate(a,reg[j],d->atk,d->queryBegan,d->at,
+                                d->outcome,at,physicalPass,h[k].stroke,recognized,hv9,h[k].speed,swingLungeMinSpeed);
+                    }
+                    if (!brush && physical) {
+                        const auto pending=combat_contact::LateIntercept::overlap(a,reg[j],d->atk,d->queryBegan,
+                            d->at,touchTick,h[k].stroke);
+                        if (blue && gtr::icpt::leadMs>0 && pending.sameDefensivePass(a,physicalPass,h[k].stroke,
+                                g_lastSwingAt.load(),touchTick,(u64)gtr::icpt::leadMs)) {
+                            paired=true;
+                        } else if (checkBrush && pending.actor) {
+                            const bool alsoSlow=intercept.actor!=nullptr;
+                            intercept=pending;
+                            intercept.alsoSlow=alsoSlow;
+                        }
+                    }
                     break;
                 }
+            }
+            if (paired) {
+                core.rejectStroke(h[k].target,h[k].stroke,now);
+                const BladeDelivery refused(h[k].stroke,touchTick);
+                settleBlade(j);
+                ++nDeflectDrops;
+                logf("STRIKE: same blue defense pass %llu on %p, attack %016llx, query %llu, offer %llu. No outgoing light damage | %s",
+                    (unsigned long long)h[k].stroke,(void*)reg[j],(unsigned long long)d->atk,
+                    (unsigned long long)d->queryBegan,(unsigned long long)d->at,enemyLabel(reg[j]));
+                continue;
             }
             if (brush) {
                 // Do not let next frame's recognition replay the same contact
@@ -17155,8 +18118,18 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
         const float u = fminf(1.0f, fmaxf(0.0f, (h[k].speed - mcfg.minSpeed) / fmaxf(0.1f, fullSpeed - mcfg.minSpeed)));
         // 0.18.72 (research: Bannerlord / B&S - the blade's sweet spot): a cut near the guard bites less than one with the outer blade
         const float bladeF = fminf(1.0f, fmaxf(0.0f, (edge ? h[k].railDistance : melee::len(melee::sub(h[k].at, gd))) / fmaxf(1.0f, melee::len(melee::sub(tip, gd)))));
-        { Req &R = q[qn++]; R.touchedAt=GetTickCount64(); R.i = j; R.gen = regGen[j]; R.stroke = h[k].stroke; R.mult = (dmgMin + (dmgMax - dmgMin) * u) * (twoHands ? twoHandMult : 1.0f) * (0.8f + 0.25f * bladeF); R.kill = 0; R.kind = (u8)strikeKind;
-          R.ctc[0] = h[k].at.x; R.ctc[1] = h[k].at.y; R.ctc[2] = h[k].at.z; R.ctc[3] = tipVel[0]; R.ctc[4] = tipVel[1]; R.ctc[5] = tipVel[2]; R.hasC = tipVelOk; } secHits++;
+        { Req &R = q[qn++]; R.intercept=intercept;
+            R.physicalBegan=(h[k].stroke && physicalPass.id==h[k].stroke &&
+                physicalPass.recognizedPass && !physicalPass.rearmed)
+                ? dodge_recovery::beganAt(h[k].stroke,now,touchTick) : 0;
+            R.touchedAt=touchTick; R.i = j; R.gen = regGen[j]; R.stroke = h[k].stroke; R.mult = (dmgMin + (dmgMax - dmgMin) * u) * (twoHands ? twoHandMult : 1.0f) * (0.8f + 0.25f * bladeF); R.kill = 0; R.kind = (u8)strikeKind;
+          R.ctc[0] = h[k].at.x; R.ctc[1] = h[k].at.y; R.ctc[2] = h[k].at.z; R.ctc[3] = tipVel[0]; R.ctc[4] = tipVel[1]; R.ctc[5] = tipVel[2]; R.hasC = tipVelOk;
+          if (!targetingLesson && strikeKind!=2) {
+              const melee::Target* shape=nullptr;
+              for(int t=0;t<nt;++t)if(idx[t]==j && tg[t].id==h[k].target){shape=&tg[t];break;}
+              fragments::capture(j,R.gen,h[k],core,R.touchedAt,shape,mcfg.contactCm);
+          }
+        } secHits++;
         if (res != 1) { rdF3(reg[j], hitPos); *hitSpeed = h[k].speed; } res = 1;
         g_touchHand = hv9; g_touchHandAt = GetTickCount64();   // 0.22.148
         const u64 recognizedAt=g_lastSwingAt.load(), reportAt=GetTickCount64();
@@ -17170,7 +18143,7 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
       if (ta) { if (ppCtrOn.load() == ta && ppCtrAt.load() >= raFrom.load()) raAtt = nullptr;   /* the blade met it - the counter already landed */
           else if (tn >= raDue.load()) { raAtt = nullptr; int j = -1; for (int i = 0; i < NR; i++) if (reg[i] == ta) j = i; float p[3], hp[3];
               if (j >= 0 && alive(ta) && rdF3(ta, p) && rdF3(fp::heroPtr(), hp) && qn < 8) { const float s9 = g_cfg.unitsPerM * 0.01f, dx = p[0] - hp[0], dy = p[1] - hp[1], dist = sqrtf(dx * dx + dy * dy) / s9;
-                  if (dist <= ripAssistCm) { Req &R = q[qn++]; R.touchedAt=GetTickCount64(); R.i = j; R.gen = regGen[j]; R.stroke = riposteStroke.load(); R.mult = dmgMax; R.kill = 0; R.kind = 0; R.hasC = false; nRipAssist++; res = 1;
+                  if (dist <= ripAssistCm) { Req &R = q[qn++]; R.intercept={}; R.physicalBegan=0; R.touchedAt=GetTickCount64(); R.i = j; R.gen = regGen[j]; R.stroke = riposteStroke.load(); R.mult = dmgMax; R.kill = 0; R.kind = 0; R.hasC = false; nRipAssist++; res = 1;
                       logf("STRIKE: riposte - your swing after the perfect parry lands on %p (the blade had not met it; %.0f cm away)", (void *)ta, dist); core.markStruck(j * 4096 + (int)(regGen[j] & 4095), qpcMs(), GetTickCount64()); }   /* 0.19.51 the same swing reaching it afterwards is not a second hit */
                   else { nRipAssistFar++; logf("STRIKE: riposte - the perfect-parried enemy %p is %.0f cm away after the step (more than parry_riposte_assist_cm %.0f) - missed", (void *)ta, dist, ripAssistCm); } } } } }
     return res;
@@ -17563,7 +18536,7 @@ static void poll() {   // hotkey thread, every 50 ms
 // 0.18.54 cbt_assist=1 (the OLD method, WITH Jin's attack animation, off by default, kept to compare): every blow presses the game's
 // attack button (light X / heavy Y) for cbt_assist_press_ms, then lands cbt_assist_delay_ms later while that attack plays; Jin's own
 // blows in the window are held back (the katana's blow replaces them).
-static int assistOn = 0, assistDelayMs = 200, assistPressMs = 90; struct Pend { int i = -1; float mult = 1; u8 kill = 0, kind = 0; bool countDelivery=false; u64 at = 0, stroke = 0; u32 generation = 0; const char *src = ""; }; static Pend pend;
+static int assistOn = 0, assistDelayMs = 200, assistPressMs = 90; struct Pend { int i = -1; float mult = 1; u8 kill = 0, kind = 0; bool countDelivery=false; u64 at = 0, stroke = 0, touched = 0; u32 generation = 0; const char *src = ""; combat_contact::DeferredTouch deferred{}; }; static Pend pend;
 // 0.22.119 GAME GUARD (guard.h; owner 2026-11-03: "I only want the game's 'block' system to play when an enemy isn't attacking and AFTER our modded dodge
 // after parrying"; "only launch the light attack animation when enemies are around, and only read it in the conditions I gave you"). enemy_guard_mode 1:
 // a recognised swing toward an enemy around you (enemy_guard_range_cm / _deg) that is not attacking and that the game may judge presses the game's
@@ -17912,6 +18885,11 @@ static bool guardPassSettled(int i, u64 stroke) {
     ReleaseSRWLockShared(&bladeReceiptLock);
     return settled;
 }
+static bool timedLight(int kind) {
+    return !kind && fp::rigKind.load()==655 && g_cfg.xr==4 && !g_playFlat &&
+        !g_flatRender.load() && !vrin::manualThird() && !g_mythStandoff.load() && !g_ghOn.load() &&
+        !prologue_targeting_game::exactLesson();
+}
 static void onSwing(const float *hb, float headYaw, bool rising, u64 now, int strikeKind, int guardOwner, u64 lessonEpoch, bool requireBladeOwner) {
     if(activityBody())return; // Never launch a guard telegraph into a scripted clash.
     if (cfg.mode < gdg::M_GAME || g_playFlat || !ready) return;
@@ -17954,6 +18932,24 @@ static void onSwing(const float *hb, float headYaw, bool rising, u64 now, int st
                 if(strikeKind==2)gdg::telegraph(tel,in,cfg);else tel=preparedTel;}
         }
         return; // child input never falls through to adult guard-only policy
+    }
+    // A guard earned by prior hits is already handled by request() on
+    // physical contact, including the reaction, posture and repeat policy.
+    // Asking the native player to attack at recognition time advances the
+    // actor even on a miss. Leave that block armed for the actual contact.
+    if(best>=0 && timedLight(strikeKind)){
+        const auto pass=physicalStroke.load();
+        // This function runs after the game tick in paired rendering.
+        // Measure at the input sample, independent of render latency.
+        const auto motion=strike_motion::measure(intent,intent.lastNow,pass);
+        const bool waiting=eg::guardedFollowUp(best,now);
+        if(waiting || guardOwner!=melee::bodyOwnerId(best,regGen[best]) || !motion.assist(acfg)){
+            static unsigned traced=0;
+            if((waiting || guardOwner>=0) && (++traced<=24 || traced%80==0))
+                logf("GUARD: contact only, slot %d.%u stroke %llu earned %d owner %d tip %.1f grip %.1f recent %.1f m/s",
+                    best,regGen[best],(unsigned long long)pass,(int)waiting,guardOwner,motion.tipCm,motion.gripCm,motion.speed);
+            return;
+        }
     }
     // 0.22.174 (owner: "Do not do the anti-stun-lock on enemies who will die"; u0.22.173: the armed block's telegraph at an enemy with 9.2 health - the game planned
     // "Kill" and played its finisher): no telegraph at an enemy your next blow would kill - armed or not; your blade's blow decides
@@ -18119,10 +19115,19 @@ static bool nativeGuardWillPlay(u8 *enemy) {
     return planAt.load()>=tel.at && maySupplyClash(enemy,deliveringStroke,GetTickCount64());
 }
 // at your blade's contact
-struct HeldBlow { int i = -1; u8 *enemy = nullptr; u32 generation = 0; float mult = 1.0f; bool kill = false; int kind = 0; const char *src = ""; float ctc[6]; bool hasCtc = false; u64 contactAt = 0, stroke = 0, feedbackAt = 0; };
+struct HeldBlow { int i = -1; u8 *enemy = nullptr; u32 generation = 0; float mult = 1.0f; bool kill = false; int kind = 0; const char *src = ""; float ctc[6]; bool hasCtc = false; u64 contactAt = 0, stroke = 0, feedbackAt = 0; combat_contact::DeferredTouch deferred{}; };
 static HeldBlow held; static bool t_resume = false;
 static int judge(int i, int kind, u64 contactAt, bool *rewritten) {
     if(cancelledGuard(tel.at)){if(rewritten)*rewritten=false;return gdg::V_TODAY;}
+    // A delayed native answer belongs to the exact pass that asked. Do
+    // not expire the input's damage suppression or the next block with it.
+    if(!kind && deliveringStroke && adultGuardPress.load() && tel.at==adultGuardPress.load() &&
+       fp::rigKind.load()==655 && !strike_motion::planMatches(helperStroke.load(),deliveringStroke,
+           helperSlot.load(),i,helperEnemy.load(),reg[i],helperGeneration.load(),regGen[i],
+           helperScene.load(),fp::rigEpoch.load())){
+        if(rewritten)*rewritten=false;
+        return gdg::V_TODAY;
+    }
     const u64 now = GetTickCount64(); gdg::At a; a.now = now; a.contactAt = contactAt; a.target = i; u8 *en = reg[i];
     a.attacking = attackingNow(en); a.gate = mayJudge(i, now); a.planCode = planCode.load(); a.planAt = planAt.load();
     if (a.planCode == 10 || a.planCode == 11) a.guardUp = gtr::enemyGuardNow(en);
@@ -18245,6 +19250,21 @@ static void parryHitLanded(int i, u8 *en, u32 generation, u64 eventAt, u64 swing
         fbEn = en; fbUntil = now + 2500; nFbArm++;
         logf("PARRY OPEN: allowance consumed; %p armed for native block on the next eligible swing", (void *)en);
     }
+}
+// Read only. A near miss must never roll the allowance, spend the next
+// block, or mutate a slot belonging to another actor. Flurry checks all
+// openings, attacks, dodge and break state again on actual contact.
+static bool guardedFollowUp(int i,u64 at) {
+    if(!on || !g_stunBlock || !countOn || minN<=0 || maxN<=0 ||
+       i<0 || i>=NR || !reg[i])return false;
+    const auto &p=parOf(reg[i]);
+    if(p.en==reg[i] && p.generation==regGen[i] && p.guardDue &&
+       combat_policy::recent(at,p.at,(u64)g_parOpenMs))return true;
+    if(gen[i]!=regGen[i])return false;
+    if(stunBlockHitAt(i,at))return true;
+    if(guardMs<=0 || !guardUntil[i])return false;
+    if(guardUntil[i]>at)return guardUntil[i]-at<=(u64)guardMs;
+    return windowMs>guardMs && at-guardUntil[i]<(u64)(windowMs-guardMs);
 }
 // 30 Nov: the anti-stun-lock's block is still owed at time `at` - the hits in a row are counted and their window (enemy_block_window_ms) has not run out
 static u64 stunBlockHitAt(int i,u64 at) {
@@ -18498,6 +19518,18 @@ struct Flurry {
             eligible=due=afterOpening=true;return;
         }
         eligible=true;
+        // Default VR run-up only. Keep zero out of need[] (zero means an
+        // uninitialized slot). The other two equally likely outcomes use
+        // the existing 1..2 roll. Hold the decision across deferred contact.
+        if(minN==1 && maxN==2 && stroke && !cnt[i] && !last[i] && !willDie(i)){
+            struct Opening { u8 *actor; u32 gen; u64 scene, swing; bool block; };
+            static Opening open[NR]{};
+            auto &o=open[i];
+            const u64 scene=fp::rigEpoch.load();
+            if(o.actor!=enemy || o.gen!=generation || o.scene!=scene || o.swing!=stroke)
+                o={enemy,generation,scene,stroke,((u64)rollU()*3u>>32)==0};
+            if(o.block){due=true;return;}
+        }
         due=stunBlockHitAt(i,now)!=0;
     }
     bool current() const {return enemy && reg[i]==enemy && regGen[i]==generation && gen[i]==generation;}
@@ -18642,6 +19674,7 @@ static bool windupOpenEnemy(u8 *en, u64 now, u64 *intoMs = nullptr, u32 *ofMs = 
 // reaction (Jin's mode 16) inside that attack's asks; before it only the last third of the wind-up holds a touch back, and only while the game still
 // asks. combat_policy::adultDroppedTouch (combat_policy_test). parry_from_real_blow (gotvr.ini, read only, 1; 0 = the rule as it was on 27 Nov).
 static int g_realBlowOnly = 1;
+static bool ordinaryDamageGateEnabled() { return g_realBlowOnly && g_parryImpact && g_windupThird; }
 static u64 recImpact(const CtRec *r, u64 now) { if(!r || !r->queryBegan)return 0; const u64 m16=attackProof(r->att,r->atk,r->queryBegan,g_mode16At.load()).impact;   /* 30 Nov 13:57 the reaction is another enemy's blow (combat_policy::impactOwner) */
     return (r && m16 && m16 + 30 >= r->queryBegan && m16 <= r->at + 150 && m16 <= now) ? m16 : 0; }
 // true = this enemy's blow is due by the clock: the last quarter of its wind-up, until 0.2 s after the blow should have landed (the owner's numbers)
@@ -18664,7 +19697,7 @@ static bool windupOpenFor(int i, u64 now) { u64 e = 0; u32 D = 0; if (i < 0 || i
         const CtRec *r = ctRec(reg[i]); if (!r || r->outcome == 11 || recImpact(r, now) || now < r->at || now - r->at > 3000) return false;
         const bool due = blowDueRec(r, reg[i], now, &e, &D); const u64 n = ++nWindupOpen;
         if (n <= 80 || n % 20 == 0) { if (!due) logf("STRIKE: the touch on %p is NOT dropped - no blow of his has reached your blade: %llu ms after the game first asked about his attack, a wind-up of about %u ms (held back only from its last 1/%d until %d ms after the blow was due; %llu so far; parry_from_real_blow 1)", (void *)reg[i], (unsigned long long)e, D, gtr::dueDiv, gtr::dueMs, (unsigned long long)n);
-            else logf("STRIKE: the touch on %p is NOT dropped - no blow of his reached your blade and the game stopped asking about his attack %llu ms ago (%llu ms after it first asked; %llu so far; parry_from_real_blow 1)", (void *)reg[i], (unsigned long long)(now - r->at), (unsigned long long)(now - r->queryBegan), (unsigned long long)n); }
+            else logf("STRIKE: the touch on %p is NOT dropped - no blow of his reached your blade and the last defense contact was %llu ms ago (%llu ms after it first asked; %llu so far; parry_from_real_blow 1)", (void *)reg[i], (unsigned long long)(now - r->at), (unsigned long long)(now - r->queryBegan), (unsigned long long)n); }
         return !due; }
     if (!windupOpenEnemy(reg[i], now, &e, &D)) return false; const u64 n = ++nWindupOpen;
     if (n <= 80 || n % 20 == 0) logf("STRIKE: the touch on %p is NOT dropped for \"having defended\" - its blow has not reached you yet: %llu ms into a wind-up of about %u ms (the after-defence rule counts only in its last third; parry_windup_last_third 1; %llu so far)", (void *)reg[i], (unsigned long long)e, D, (unsigned long long)n);
@@ -18672,10 +19705,17 @@ static bool windupOpenFor(int i, u64 now) { u64 e = 0; u32 D = 0; if (i < 0 || i
 static bool adultDefenseBlocks(u8 *en, u64 now) {
     if (khotunDefFree(en)) return false;
     const CtRec *d = ctRec(en); if (!d) return false;
-    if (g_realBlowOnly && g_parryImpact && g_windupThird)
+    if (g_realBlowOnly && g_parryImpact && g_windupThird) {
+        const u64 impact=recImpact(d,now);
+        // The optional guard plan or native assist may defer this same touch
+        // a second time. Only the original early query can retain its clock.
+        if (!impact && d->outcome==10 && releasedTouch.early && releasedTouch.attack==d->atk &&
+            releasedTouch.first==d->queryBegan && releasedTouch.matches(en,deliveringStroke,deliveringTouch,fp::rigEpoch.load()))
+            return false;
         return combat_policy::adultDroppedTouch(now,d->first,d->at,d->outcome,
             g_lastSwingBeganAt.load(),g_lastSwingAt.load(),(u64)pcPostDefMs,(u64)ppInvulnMs,
-            (u64)g_freshMs,blowDueRec(d,en,now),g_lastSwingBeganTick.load(),recImpact(d,now),now>=d->at && now-d->at<150);
+            (u64)g_freshMs,blowDueRec(d,en,now),g_lastSwingBeganTick.load(),impact,now>=d->at && now-d->at<150);
+    }
     return combat_policy::adultDefendedTouch(now,d->first,d->at,d->outcome,
         g_lastSwingBeganAt.load(),g_lastSwingAt.load(),(u64)pcPostDefMs,(u64)ppInvulnMs,
         (u64)g_freshMs,windupOpenEnemy(en,now),g_lastSwingBeganTick.load());
@@ -18698,19 +19738,15 @@ static bool dyingGuardOpen(int i) { if (!g_dyingGuardOpen || i < 0 || i >= NR ||
     const float hp = rdF(reg[i] + 0x1974), full = rdF(reg[i] + 0x1970); if (gdg::telNoFinisher(hp, full, g_gameLightDmg.load())) return false;
     static u64 n = 0; if (n++ < 60) logf("ENEMY GUARD: %p's guard is UP but it is within the death range (health %.1f of %.1f; your blow does about %.1f, the game's own attack %.1f - 0 = not seen yet) - no telegraph (a finisher could play) and no block: your blow lands with its ordinary damage (enemy_guard_dying_open 1; %llu so far)", (void *)reg[i], hp, full, dmgEst(i), g_gameLightDmg.load(), (unsigned long long)n);
     return true; }
-static u64 dgMark[NR] = {}; static u32 dgGen[NR] = {}; static int g_dodgeNoHitMs = 700, g_dodgeMarkMs = 400;
+static u64 dgMark[NR] = {}; static u32 dgGen[NR] = {}; static int g_dodgeMarkMs = 400;
 static bool dgMarked(u8 *en, u64 da) { if (!en || !da) return false; for (int i = 0; i < NR; i++) if (reg[i] == en) return dgMark[i] == da && dgGen[i] == regGen[i]; return false; }
 static void dodgeSnapTick() { const u64 da = g_dodgeAt.load(), now = GetTickCount64(); if (!g_dodgeFlank || !da || now < da || now - da > (u64)g_dodgeMarkMs) return;
     for (int i = 0; i < NR; i++) { u8 *e = reg[i]; if (!e || (dgMark[i] == da && dgGen[i] == regGen[i]) || clsOf(e) != 14 || !alive(e)) continue;
         const bool atk = gtr::attacking(e, 2500) || (gtr::phase(e) != 0 && gtr::attacking(e, 4000));   // its attack on Jin wound up in the last 2.5 s, or is still running
         if (!flank_rule::marks(da, now, (uint32_t)g_dodgeMarkMs, atk)) continue; dgMark[i] = da; dgGen[i] = regGen[i];
-        static u64 n = 0; if (n++ < 60) logf("DODGE: enemy %p was attacking you when you dodged - your blade does not touch it for %d ms (the dodge), then a blow from its side or behind gets through its attack until %d ms after the dodge (dodge_flank 1; %llu so far)", (void *)e, g_dodgeNoHitMs, g_dodgeFlankMs, (unsigned long long)n); } }
-// 23 Nov 02:06 (owner: "WHY WERE THE FOUR TOUCHES AFTER DODGING DROPPED I TOLD YOU TO FUCKING HAVE IT KILL"; his castle run: 4 touches on a shieldman 79,
-// 110, 203 and 563 ms after his dodge press were "not delivered - you are dodging its attack"). The "no accidental hit in the dodge" part (00:05) had
-// been built as a flat dodge_no_hit_ms in which NO touch on that enemy counted - his own swings too. An accident is the blade being carried through the
-// enemy by the dodge's movement with no swing of the hand. A REAL swing - a stroke recognised from his hand's own movement, no earlier than 300 ms before
-// the dodge press and within the last 600 ms - is never dropped by this rule, and for it the flank part (a blow not from the enemy's front goes through
-// its attack) holds from the dodge press on, not only after the dodge has played.
+        static u64 n = 0; if (n++ < 60) logf("DODGE: enemy %p marked at dodge input (native dodge cooldown %d ms, flank window %d ms) (dodge_flank 1; %llu so far)", (void *)e, g_dodgeNoHitMs, g_dodgeFlankMs, (unsigned long long)n); } }
+// Input-only marks can be spurious. Keep the real-swing exception there.
+// Confirmed native dodges have already passed the independent cooldown above.
 static bool dodgeRealSwing(u64 da, u64 now) { const u64 sw = g_lastSwingAt.load(); return da && sw && sw + 300 >= da && now >= sw && now - sw < 600; }
 static bool dodgeTouchDrop(u8 *en, u64 now) { const u64 da = g_dodgeAt.load(); const bool real = dodgeRealSwing(da, now);
     if (real && flank_rule::dropDuring(g_dodgeFlank != 0, dgMarked(en, da), da, now, (uint32_t)g_dodgeNoHitMs)) { static u64 nr = 0; if (nr++ < 60) logf("STRIKE: the touch on %p %llu ms into your dodge is a real swing of yours (a stroke recognised %llu ms ago), not the dodge carrying the blade through it - it counts (%llu so far)", (void *)en, (unsigned long long)(now - da), (unsigned long long)(now - g_lastSwingAt.load()), (unsigned long long)nr); }
@@ -18721,6 +19757,47 @@ static bool dodgeFlankOpen(u8 *en, u64 now) { static u64 n = 0; if (!g_dodgeFlan
     const float off = flank_rule::offFrontDeg((const float *)(en + 0x150), jp); const u64 da = g_dodgeAt.load(); if (!flank_rule::openFor(true, dgMarked(en, da), da, now, (uint32_t)g_dodgeNoHitMs, (uint32_t)g_dodgeFlankMs, off, g_dodgeFlankDeg, dodgeRealSwing(da, now))) return false;
     if (n++ < 60) logf("STRIKE: enemy %p is attacking, but you dodged its attack %llu ms ago and are %.0f deg off its front - its attack does not protect it from this touch (dodge_flank 1: %d ms, %.0f deg; %llu so far)", (void *)en, (unsigned long long)(now - da), off, g_dodgeFlankMs, g_dodgeFlankDeg, (unsigned long long)n);
     return true; }
+// Game thread. Keep this separate from the ordinary and perfect parry
+// ledgers. A dodge press, generic stance or speculative defense isn't a win.
+static bool takeDodgeCounter(int slot,u64 touch,u64 began) {
+    static u64 spentPress=0;
+    if(!g_dodgeFlank || slot<0 || slot>=NR || !reg[slot] || clsOf(reg[slot])!=14 ||
+       g_jinMode.load()!=1 || !touch || !began || touch>GetTickCount64())return false;
+    const auto d=playerDodgeCycle();
+    if(!d.press || spentPress==d.press || dgMark[slot]!=d.press || dgGen[slot]!=regGen[slot] ||
+       !d.opening(g_dodgeAt.load(),touch,began,g_jinHurtAt.load(),g_jinDownAt.load(),
+                  (u64)g_dodgeNoHitMs,(u64)g_dodgeFlankMs) ||
+       g_dodgeHealthLossAt.load()>=d.press)return false;
+
+    u8 *const en=reg[slot];
+    u64 incoming=0;
+    {
+        AttackBookGuard lock;
+        for(const auto &a:observedAttacks.rows){
+            if(a.actor!=en || !a.first || a.first<regBornAt[slot] || a.first>d.start ||
+               !a.attack || a.nextWindup || a.nativeBlock || a.nativePerfect ||
+               a.last>touch)continue;
+            // A matched reaction persists beyond the query's 150 ms lifetime.
+            // Also accept an actual miss queried through the dodge, provided
+            // its threat ended before recovery and no later attack replaced it.
+            const bool reacted=a.nativeParry>=d.press && a.nativeParry<=d.exit &&
+                               a.activeAt(a.nativeParry);
+            const bool missed=!a.nativeParry && a.last>=d.start && a.last<=d.exit &&
+                              touch-a.last>150;
+            if(reacted || missed)incoming=a.first;
+            break;
+        }
+    }
+    if(!incoming)return false;
+    spentPress=d.press;
+    if(eg::perfectOpen(en,touch) || gdg::parOpen(parOf(en),en,touch,g_parOpenMs,g_parOpenHits) ||
+       (eg::gen[slot]==regGen[slot] && touch<eg::evadeUntil[slot]))return false;
+    logf("DODGE COUNTER: enemy %p slot %d.%u, incoming %llu, press %llu, native start %llu, recovery %llu, new stroke %llu, touch %llu; one guard opening",
+        (void*)en,slot,regGen[slot],(unsigned long long)incoming,(unsigned long long)d.press,
+        (unsigned long long)d.start,(unsigned long long)d.exit,(unsigned long long)began,
+        (unsigned long long)touch);
+    return true;
+}
 static void unhitAskFor(int i,u64 stroke=0) {
     if (i<0 || i>=NR) return;
     auto queue=[&](int shape) {
@@ -18765,8 +19842,8 @@ static void deflectFeedback(u8 *en, const float *ctc, u64 tn) { static u64 fbAt 
         logf("STRIKE: dropped touch on %p, %s, %s, block rumble (%llu)",(void*)en,
              fx.made?"mod clash":fx.visible?"existing native clash":"no clash",pending?"checking for native audio":"no added sound",(unsigned long long)n);
 }
-static void request(int i, float mult, bool kill, int kind, const char *src, const float *ctc = nullptr, u64 stroke=0, u64 touchedAt=0) {
-    BladeDelivery delivery(stroke);
+static void request(int i, float mult, bool kill, int kind, const char *src, const float *ctc = nullptr, u64 stroke=0, u64 touchedAt=0, u64 physicalBegan=0) {
+    BladeDelivery delivery(stroke,touchedAt);
     if (bladeClaimed(i,stroke)) return;
     const auto trainingRoute=trainingNative::contactRoute(kill,src);
     if(trainingRoute==training_contact::Route::Refuse){refuse("child katana request no longer owns native training");return;}
@@ -18781,11 +19858,23 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
     eg::noGuardNow = false; eg::noEmuNow = false;
     if (src && !strcmp(src, "katana") && (i < 0 || i >= NR || !alive(reg[i]))) return;
 
+    if (!trainingPhysical && src && !strcmp(src,"katana") && dodgeProtected(feedbackAt)) {
+        if(stroke) { settleBlade(i); unhitAskFor(i,stroke); }
+        ++nDeflectDrops;
+        return;
+    }
     // 0.22.64 Ghost Stance (owner: "no finisher animations - an enemy dies on the first hit"): every katana blow is lethal and unblockable - no enemy
     // guard, sidestep, anti-stun-lock or dropped touch - through the game's hit path with Jin as the attacker; a kill goes to gst:: for the count check
     if (!trainingPhysical && g_ghOn.load() && src && !strcmp(src, "katana") && i >= 0 && i < NR && reg[i]) { u8 *en = reg[i]; const float h0 = rdF(en + 0x1974);
         u8 *gcp = g_ghComp.load(); int gc0 = gcp ? gtr::r6::ghRd(gcp, 0x90) : -1; if (gc0 < 0) gc0 = -1;   /* 0.22.65 the count before the blow */
         const bool ok = strike(i, mult, true, kind, "katana (Ghost Stance: lethal, unblockable)", ctc); if (ok && h0 > 0.0f && rdF(en + 0x1974) <= 0.0f) ghostKilled(en, gc0); return; }
+    if (!trainingPhysical && src && !strcmp(src,"katana") && ordinaryParryProtected(i,touchedAt,stroke,"request")) {
+        // A low-target assist, delayed contact or held guard plan can be
+        // delivered without revisiting judgeBlade. Do not spend a counter.
+        if (stroke) { settleBlade(i); unhitAskFor(i,stroke); }
+        ++nDeflectDrops;
+        return;
+    }
     if (!trainingPhysical && touchedAt && src && !strcmp(src,"katana") && perfectFollowThrough(reg[i],touchedAt)) {
         ++nDeflectDrops;
         logf("STRIKE: queued perfect parry follow-through on %p; no counter or ordinary hit",(void*)reg[i]);
@@ -18854,8 +19943,11 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
        and the perfect-parried enemy is never dropped by it; the stroke ends at a swing begun 150 ms after the contact (the parry rules' own number) */
     if (!ppCut && !strcmp(src, "katana") && !(reg[i] == ppAtt.load() && GetTickCount64() - ppAt.load() < (u64)ppOpenMs)) { const u64 tn = GetTickCount64(); u64 ld = ctAt; if (defAt > ld) ld = defAt;
         if (false && defStrokeDrop(tn, ld, g_lastSwingAt.load(), parryStrokeMs, 150)) {   /* 0.22.133 OFF (owner: "I TRIED TO ATTACK AN ENEMY AFTER THEY FINISHED STUMBLING BUT IT WAS THROWN AWAY") - back to 0.22.116e */ const u64 n = ++nDefStrokeDrops; if (n <= 30 || n % 10 == 0) logf("STRIKE: the touch on %p dropped - your blade was still in its block / parry stroke (the last defended contact %llu ms ago, no new swing since)", (void *)reg[i], (unsigned long long)(tn - ld)); return; } }
-    if (ppCut && !trainingPhysical && perfectGuardAllowed(reg[i],GetTickCount64())) {   /* 0.19.33 the riposte (ppCutOk) */ nPpCounters++; ppCtrOn = reg[i]; ppCtrAt = GetTickCount64(); vrin::pulse(1, 1.0f, 110); vrin::pulse(0, 0.7f, 90);
-        const float damageMult=perfectDamageMultiplier(reg[i],GetTickCount64());
+    // A held ordinary offer cannot acquire a *later* bonus counter.
+    // Unrelated perfect strikes use the same clocks they always did.
+    const bool replayed=ppCut && releasedTouch.matches(reg[i],stroke,feedbackAt,fp::rigEpoch.load());
+    if (ppCut && !trainingPhysical && perfectGuardAllowed(reg[i],replayed?feedbackAt:GetTickCount64())) {   /* 0.19.33 the riposte (ppCutOk) */ nPpCounters++; ppCtrOn = reg[i]; ppCtrAt = GetTickCount64(); vrin::pulse(1, 1.0f, 110); vrin::pulse(0, 0.7f, 90);
+        const float damageMult=perfectDamageMultiplier(reg[i],replayed?feedbackAt:GetTickCount64());
         logf("STRIKE: perfect-parry COUNTER on %p (x%.1f, the enemy guard skipped)", (void *)reg[i], damageMult); strike(i, mult * damageMult, kill, kind, "katana (perfect-parry counter)", ctc); return; }
     if (!strcmp(src, "katana") && g_mythNoHits.load()) { logf("STRIKE: the katana's touch on %p held off - a standoff is running (the game does its strike)", (void *)reg[i]); return; }   // 0.19.15
     // The tutorial owns its native guard/hit outcome. Adult record replay can
@@ -18871,10 +19963,17 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
     if(openGuard)eg::Flurry::endRun(i);
     else if(!kill && guardApplies(src,false) && reg[i] && clsOf(reg[i])==14)
         eg::Flurry::reconcile(i,GetTickCount64());
+    // A clean evasion opens one physical contact only. It never installs
+    // a parry, a guard break, extra damage, or a synthetic strike.
+    const bool dodgeCounter=!kill && !ppCut && stroke && physicalBegan && guardApplies(src,false) &&
+        takeDodgeCounter(i,feedbackAt,physicalBegan) && !openGuard;
     const eg::Flurry flurry(i,!openGuard && !kill && !kind && guardApplies(src,false),stroke);
     if (!openGuard && gdw::cfg.mode >= gdg::M_GAME && !g_playFlat && gdw::ready && guardApplies(src, false) && reg[i] && clsOf(reg[i]) == 14) {   // 0.22.119 the game's own decision (gdw)
         const bool resume = gdw::t_resume; gdw::t_resume = false; const u64 tn = GetTickCount64(), cAt = resume ? gdw::held.contactAt : tn; u8 *en = reg[i];
         bool rw = false; int v = gdw::judge(i, kind, cAt, &rw);
+        if(dodgeCounter && (v==gdg::V_BLOCK || v==gdg::V_HOLD)){
+            v=gdg::V_TODAY; rw=false;
+        }
         if(v==gdg::V_BLOCK && flurry.eligible && stroke && (flurry.continuing || (gdw::tel.at && gdw::tel.target==i))){
             static guard_response::BlockPlan blockedPlan;
             const bool fresh=gdw::tel.at && gdw::tel.target==i && blockedPlan.accepts(currentGuardKey(en,feedbackAt),gdw::tel.at);
@@ -18890,7 +19989,8 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
         // Keep decisions already made, including dodges and guard breaks.
         if(flurry.due && v==gdg::V_HOLD)v=gdg::V_TODAY;
         if (v == gdg::V_HOLD) {
-            if (!resume && gdw::held.i < 0) { gdw::HeldBlow &h = gdw::held; h.i = i; h.enemy = reg[i]; h.generation = regGen[i]; h.mult = mult; h.kill = kill; h.kind = kind; h.src = src; h.hasCtc = ctc != nullptr; if (ctc) memcpy(h.ctc, ctc, sizeof h.ctc); h.contactAt = cAt; h.stroke=stroke; h.feedbackAt=feedbackAt; gdw::nHold++; return; }
+            if (!resume && gdw::held.i < 0) { gdw::HeldBlow &h = gdw::held; h.i = i; h.enemy = reg[i]; h.generation = regGen[i]; h.mult = mult; h.kill = kill; h.kind = kind; h.src = src; h.hasCtc = ctc != nullptr; if (ctc) memcpy(h.ctc, ctc, sizeof h.ctc); h.contactAt = cAt; h.stroke=stroke; h.feedbackAt=feedbackAt;
+                h.deferred=releasedTouch.forPass(reg[i],stroke,feedbackAt,fp::rigEpoch.load()); gdw::nHold++; return; }
             if (gdw::held.i == i) return;   // already held: its plan decides it
             v = gdg::V_TODAY; }
         if (v == gdg::V_TODAY && gdw::tel.at && tn - gdw::tel.at < (u64)gdw::cfg.windowMs && gdw::tel.target == i && gdw::planAt.load() < gdw::tel.at) { const u64 n = ++gdw::nNoPlan; if (n <= 20 || n % 20 == 0) logf("GUARD: your blow on %p - the game made no plan for the telegraph within %d ms (enemy_guard_wait_ms): today's guard decides", (void *)en, gdw::cfg.waitMs); }
@@ -18931,7 +20031,7 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
         gdw::nToday++; eg::noGuardNow = !gdw::mayJudge(i, tn); eg::noEmuNow = true;   /* 0.22.136 (owner: "spearman often don't seem to be guarding when they are supposed to"): the game's own guard state (its guard UP) blocks again; only the emulated guard stays off */   /* 0.22.135 (owner: "when one enemy comes to attack me but Im attacking another one, I cant seem to do any damage" / "my real attacks kept getting thrown away"; u0.22.133: 10 blows BLOCKED by the old guard - "holds the game's guard up" - when no telegraph could be pressed, the enemy you faced attacking): in enemy_guard_mode 1 only the game's own decision blocks - no decision, the blow lands (the anti-stun-lock roll stays) */
     }
     if (!openGuard && !flurry.due && guardApplies(src, false) && sidestep::judge(i)) { flurry.reset(); settleBlade(i); return; }   // 0.19.85 the enemy sidesteps it (the game's own sidestep once it is known - see sidestep)
-    if (!openGuard && guardApplies(src, g_playFlat) && (flurry.due || !dyingGuardOpen(i))) {   // 0.18.93 the enemy may guard it (0.22.41: the katana only)   /* 23 Nov not within the death range (the owner's rule) */
+    if (!openGuard && !dodgeCounter && guardApplies(src, g_playFlat) && (flurry.due || !dyingGuardOpen(i))) {   // 0.18.93 the enemy may guard it (0.22.41: the katana only)   /* 23 Nov not within the death range (the owner's rule) */
         const bool repeat=flurry.continuing && stroke;
         const int g = flurry.due && !repeat ? 4 : eg::judge(i,kind,kill,flurry.eligible,repeat);
         if(flurry.due && g==4){
@@ -18971,11 +20071,19 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
     }
     if (pend.i >= 0) { refuse("cbt_assist: a blow is already waiting for Jin's attack"); return; }
     const u64 now = GetTickCount64(); vrin::forcePress(kind ? vrin::XB_Y : vrin::XB_X, (u32)assistPressMs);
+    pend.deferred=releasedTouch.forPass(reg[i],stroke,feedbackAt,fp::rigEpoch.load());
     pend.countDelivery=flurry.eligible || flurry.countOnly;
-    pend.i = i; pend.generation=regGen[i]; pend.stroke=stroke; pend.mult = mult; pend.kill = kill ? 1 : 0; pend.kind = (u8)kind; pend.at = now + (u64)assistDelayMs; pend.src = src;
+    pend.i = i; pend.generation=regGen[i]; pend.stroke=stroke; pend.touched=feedbackAt; pend.mult = mult; pend.kill = kill ? 1 : 0; pend.kind = (u8)kind; pend.at = now + (u64)assistDelayMs; pend.src = src;
     assistUntil = now + (u64)assistDelayMs + 600; swingUntil = now + (u64)assistDelayMs + 600;
     logf("ASSIST (cbt_assist=1, with the attack animation): the game's %s attack pressed - the katana's blow on %p follows in %d ms", kind ? "heavy" : "light", (void *)reg[i], assistDelayMs); }
-static void assistTick() { if (pend.i < 0 || GetTickCount64() < pend.at) return; const Pend p = pend; pend.i = -1; if(regGen[p.i]!=p.generation)return; BladeDelivery delivery(p.stroke);
+static void assistTick() {
+    if (pend.i < 0 || GetTickCount64() < pend.at) return;
+    const Pend p = pend; pend.i = -1;
+    if (p.i>=NR || regGen[p.i]!=p.generation) return;
+    // Only a replayed ordinary contact carries an original rig identity.
+    if (p.deferred.actor && !p.deferred.matches(reg[p.i],p.stroke,p.touched,fp::rigEpoch.load())) return;
+    BladeDelivery delivery(p.stroke,p.touched);
+    const combat_contact::DeferredScope replay(releasedTouch,p.deferred);
     eg::Flurry flurry(p.i,p.countDelivery);
     const float before=flurry.enemy ? rdF(reg[p.i]+0x1974) : 0.f;
     const bool landed=strike(p.i,p.mult,p.kill!=0,p.kind,p.src);
@@ -18984,8 +20092,144 @@ static void assistTick() { if (pend.i < 0 || GetTickCount64() < pend.at) return;
 }
 static void gdwHeldTick() {   // 0.22.119 a blow held for the game's plan (enemy_guard_wait_ms): decided as soon as the plan comes, or by today's guard after the wait
     gdw::sample(); if (gdw::held.i < 0) return; const gdw::HeldBlow h = gdw::held; if (h.i < 0 || h.i >= NR || reg[h.i] != h.enemy || regGen[h.i] != h.generation || !alive(h.enemy)) { gdw::held.i = -1; return; }
+    if (h.deferred.actor && !h.deferred.matches(h.enemy,h.stroke,h.feedbackAt,fp::rigEpoch.load())) {
+        gdw::held.i = -1;
+        return;
+    }
+    const BladeDelivery heldStroke(h.stroke);
     bool rw = false; if (gdw::judge(h.i, h.kind, h.contactAt, &rw) == gdg::V_HOLD) return;
+    const combat_contact::DeferredScope replay(releasedTouch,h.deferred);
     gdw::held.i = -1; gdw::t_resume = true; request(h.i, h.mult, h.kill, h.kind, h.src, h.hasCtc ? h.ctc : nullptr, h.stroke,h.feedbackAt); gdw::t_resume = false; }
+// The normal attack path never waits. For an ambiguous, overdue intercept,
+// keep only this measured touch until the game's defense can settle. Never
+// inject input, synthesize a parry, or extend the learned wind-up window.
+struct InterceptQueue {
+    struct Entry { Req hit; u64 epoch; };
+    Entry entries[8]{};
+    unsigned count=0;
+    using Decision=combat_contact::LateIntercept::Decision;
+    static Decision decision(const Req &hit,u64 now){
+        AttackBookGuard lock;
+        // The next attack may already own the live query when a slow
+        // game tick drains this entry. The receipt keeps the original ID.
+        if(hit.intercept.ordinaryOffer) {
+            for(const auto &r:nativeTurns) if(r.actor==hit.intercept.actor && r.scene==fp::rigEpoch.load() &&
+                r.attack==hit.intercept.attack && r.first==hit.intercept.first &&
+                r.at>=hit.touchedAt && r.at<=now &&
+                r.at-hit.touchedAt<=combat_contact::LateIntercept::waitMs)
+                return r.outcome==10 ? Decision::Defended : Decision::Deliver;
+        }
+        for(const auto &a:observedAttacks.rows)
+            if(a.actor==hit.intercept.actor)return hit.intercept.decide(&a,hit.touchedAt,now);
+        return Decision::Deliver;
+    }
+    static bool continuedOrdinary(const Req &hit,u64 now) {
+        const auto &p=hit.intercept;
+        if (!p.early || !p.ordinaryOffer || !g_realBlowOnly || !g_parryImpact || !g_windupThird) return false;
+        u64 offer=0;
+        {
+            AttackBookGuard lock;
+            for(const auto &a:observedAttacks.rows) if(a.actor==p.actor) {
+                offer=p.refreshed(a,hit.touchedAt,now);
+                break;
+            }
+        }
+        if(!offer)return false;
+        // Judge the actual fresh response at its own time. The 63 ms wait
+        // alone must never convert an early cut into a protected contact.
+        return combat_policy::blowDue(offer,p.first,windupMsFor(p.attack),
+            gtr::dueMs>0 ? (u64)gtr::dueMs : 0,(unsigned)(gtr::dueDiv<2 ? 2 : gtr::dueDiv));
+    }
+    static void reject(const Req &hit,bool renewed=false){
+        ++nDeflectDrops;
+        const BladeDelivery refused(hit.stroke,hit.touchedAt);
+        settleBlade(hit.i);
+        unhitAskFor(hit.i,hit.stroke);
+        logf("STRIKE: %s on %p, attack %016llx, query %llu, pass %llu; canceled overlapping light touch",
+             renewed?"ordinary parry still offered in the protected interval":"native defense confirmed",
+             hit.intercept.actor,(unsigned long long)hit.intercept.attack,(unsigned long long)hit.intercept.first,
+             (unsigned long long)hit.stroke);
+    }
+    bool hold(const Req &input,u64 now){
+        if(!input.stroke || (!count && !input.intercept.actor))return false;
+        Req hit=input;
+        if(hit.i<0 || hit.i>=NR || hit.gen!=regGen[hit.i])return false;
+        // Body and shield can both report this pass, as can a low-target
+        // assist. One pending decision per victim, generation and pass.
+        for(unsigned k=0;k<count;++k) {
+            const auto &other=entries[k];
+            if(other.hit.i==hit.i && other.hit.gen==hit.gen && other.hit.stroke==hit.stroke &&
+               other.epoch==fp::rigEpoch.load())return true;
+        }
+        if(!hit.intercept.actor || !g_realBlowOnly || !g_windupThird || !g_parryImpact ||
+           g_playFlat || g_flatRender.load() || fp::rigKind.load()!=655 || vrin::manualThird() ||
+           g_ghOn.load() || g_mythStandoff.load() || g_mythNoHits.load() || activityBody() ||
+           reg[hit.i]!=hit.intercept.actor || khotunDefFree(reg[hit.i]) ||
+           hit.touchedAt<regBornAt[hit.i] || hit.intercept.first<regBornAt[hit.i])return false;
+        const u32 windup=windupMsFor(hit.intercept.attack);
+        const u64 grace=gtr::dueMs>0 ? (u64)gtr::dueMs : 0;
+        if(hit.intercept.overdue(hit.touchedAt,windup,grace)) {
+            // Preserve all prior block/parry outcomes of the slow, late path.
+            if(hit.intercept.alsoSlow)hit.intercept.ordinaryOffer=false;
+        } else {
+            // Only wait when the existing end-of-windup rule is active
+            // or will start within this very wait. Never grant protection
+            // on a prediction. Only a new answer or receipt can change it.
+            const unsigned div=(unsigned)(gtr::dueDiv<2 ? 2 : gtr::dueDiv);
+            if(!hit.intercept.ordinaryOffer)return false;
+            hit.intercept.early=!combat_policy::blowDue(hit.touchedAt,hit.intercept.first,windup,grace,div);
+            if(hit.intercept.early && !combat_policy::blowDue(hit.touchedAt+combat_contact::LateIntercept::waitMs,
+                                    hit.intercept.first,windup,grace,div))return false;
+        }
+        const auto state=decision(hit,now);
+        if(state==Decision::Defended){reject(hit);return true;}
+        if(state==Decision::Deliver && continuedOrdinary(hit,now)){reject(hit,true);return true;}
+        if(state!=Decision::Pending || count>=8)return false;
+        entries[count++]={hit,fp::rigEpoch.load()};
+        logf("STRIKE: awaiting %s on %p, attack %016llx, query %llu, pass %llu, touch %llu (wind-up %u ms)",
+             hit.intercept.ordinaryOffer?"ordinary parry":"late defense",hit.intercept.actor,
+             (unsigned long long)hit.intercept.attack,(unsigned long long)hit.intercept.first,
+             (unsigned long long)hit.stroke,(unsigned long long)hit.touchedAt,windup);
+        return true;
+    }
+    // A low target can be queued before its real blade touch. Prefer
+    // that touch for the *same* pass only, preserving all other ordering.
+    static void preferContact(Req *batch,int n){
+        for(int k=1;k<n;++k) if(batch[k].intercept.actor && batch[k].stroke) {
+            const auto &h=batch[k];
+            for(int j=0;j<k;++j) if(batch[j].i==h.i && batch[j].gen==h.gen &&
+                batch[j].stroke==h.stroke && !batch[j].intercept.actor && !batch[j].kind && !batch[j].kill) {
+                std::swap(batch[j],batch[k]);
+                break;
+            }
+        }
+    }
+    void drain(u64 now){
+        if(!count)return;
+        if(g_playFlat || g_flatRender.load() || fp::rigKind.load()!=655 || vrin::manualThird() ||
+           g_ghOn.load() || g_mythStandoff.load() || g_mythNoHits.load() || activityBody()){count=0;return;}
+        for(unsigned k=0;k<count;){
+            const auto entry=entries[k];
+            const auto &h=entry.hit;
+            const int i=h.i;
+            const bool valid=entry.epoch==fp::rigEpoch.load() && i>=0 && i<NR &&
+                regGen[i]==h.gen && reg[i]==h.intercept.actor && alive(reg[i]) &&
+                now>=h.touchedAt && now-h.touchedAt<=150;
+            const auto state=valid ? decision(h,now) : Decision::Deliver;
+            if(state==Decision::Pending){++k;continue;}
+            entries[k]=entries[--count];
+            if(!valid)continue;
+            if(state==Decision::Defended){reject(h);continue;}
+            if(continuedOrdinary(h,now)){reject(h,true);continue;}
+            logf("STRIKE: no matching defense for %p, pass %llu; returning light touch to normal judgment after %llu ms",
+                 h.intercept.actor,(unsigned long long)h.stroke,(unsigned long long)(now-h.touchedAt));
+            const combat_contact::DeferredScope replay(releasedTouch,
+                {h.intercept.ordinaryOffer ? h.intercept.actor : nullptr,h.intercept.attack,
+                 h.intercept.first,h.stroke,h.touchedAt,entry.epoch,h.intercept.early});
+            request(i,h.mult,false,0,"katana",h.hasC ? h.ctc : nullptr,h.stroke,h.touchedAt,h.physicalBegan);
+        }
+    }
+};
 static std::atomic<int> swingArmed{0}; static std::atomic<u64> swingFireAt{0}; static int swingDelayMs = 180;
 static void swingTick() {
     const u64 at = swingFireAt.load(); if (!at || GetTickCount64() < at) return; swingFireAt = 0;
@@ -19310,10 +20554,12 @@ static void tick() {   // game thread, after the game's tick
     deliverSceneryContacts();
     ksnd::liveSwingTick();
     static Req pq[8]; static u64 pqDue[8],pqAt[8]; static int pqn=0;
+    static InterceptQueue intercepts;
     static bool nativePad=false;
     if(vrin::manualThird()){
         if(!nativePad){
-            trainingNative::cancel();qn=pqn=0;wounded_contact::clear();mythSpend=0;swd::pauseContext();
+            trainingNative::cancel();qn=pqn=0;intercepts.count=0;wounded_contact::clear();mythSpend=0;swd::pauseContext();
+            fragments::clear();
             AttackBookGuard guard;
             for(auto &turn:nativeTurns)turn={};
             nativeTurnPending=false;
@@ -19326,6 +20572,7 @@ static void tick() {   // game thread, after the game's tick
     gtr::r6::tick();   // 0.19.90
     if(!g_playFlat)gtr::r6::releaseFinishedBlocks(GetTickCount64());
     if(gtr::r6::responsePending)gtr::r6::blockResponseTick(GetTickCount64());
+    if(gtr::r6::brace::watching.load(std::memory_order_relaxed))gtr::r6::brace::service(GetTickCount64());
     frec::tick();   // 0.22.163 FLAME R3 flat record test (debug_flame_record, off by default)
     if (!g_playFlat) vfire::tick();   // 0.22.169 Way of the Flame on VR blows (flame_vr_fire)
     hup::tick();   // 0.22.40 hero-upgrade research
@@ -19354,6 +20601,7 @@ static void tick() {   // game thread, after the game's tick
         { const u64 tk = fgpace::ticks.exchange(0); if (tk) { const u64 bw = fgpace::blWaits.exchange(0), bu = fgpace::blUs.exchange(0), bt = fgpace::blTimeouts.exchange(0), tw = fgpace::tkWaits.exchange(0), tu = fgpace::tkUs.exchange(0), tt = fgpace::tkTimeouts.exchange(0), tf = fgpace::tkFree.exchange(0), both = fgpace::bothWaited.exchange(0);
             logf("   FGPACE/5s: frame-generation pairs %llu | host-backlog wait: %llu pairs waited, %.1f ms each, %llu gave up at %d ms | OFXR signal wait: %llu waited (%.1f ms each, %llu gave up), %llu started at once | waited for both in one pair %llu",
                  (unsigned long long)tk, (unsigned long long)bw, bw ? bu / 1000.0 / (double)bw : 0.0, (unsigned long long)bt, nativeFgWaitMs(), (unsigned long long)tw, tw ? tu / 1000.0 / (double)tw : 0.0, (unsigned long long)tt, (unsigned long long)tf, (unsigned long long)both); } }
+        part_view::logCosts();
         rld::report();
         if (g_cfg.xr == 4) { const u64 t = occ::nOccTests.exchange(0), h = occ::nOccHidden.exchange(0), e = occ::nOccKeptEdge.exchange(0), k = occ::nOccKeptNear.exchange(0), gk0 = occ::nOccKeptGrow.exchange(0), sk = occ::nOccKeptSelf.exchange(0), hk2 = occ::nOccKeptHold.exchange(0), gk = gk0 + sk + hk2; const float z0 = occ::occZmin.exchange(0.0f), z1 = occ::occZmax.exchange(0.0f);
             logf("   OCCSAFE/5s: CPU occlusion box tests %llu (cull_cpu_occlusion %d) - called hidden %llu, of them kept for the border band %llu (%.0f %%) and for being near %llu (%.0f m), behind something nearer than %.1f m (Jin himself) %llu, seen when grown %llu (%.1f m + %.1f deg), seen in the last %d ms (either eye) %llu; left hidden %llu | occlusion image %dx%d | hidden boxes' nearest depth %.0f..%.0f m",
@@ -19408,8 +20656,11 @@ static void tick() {   // game thread, after the game's tick
     // katana's blows wait parry_strike_hold_ms (200) - a blow on an enemy whose attack the blade blocks / parries meanwhile (or did in the
     // last 600 ms) is dropped: that touch was the deflect, not a cut
     { const u64 tq = GetTickCount64();
+      intercepts.drain(tq);
+      if(qn>1)InterceptQueue::preferContact(q,qn);
       for (int k = 0; k < qn; k++) { if (hk && !q[k].touchedAt) { request(q[k].i, q[k].mult, q[k].kill != 0, q[k].kind, "hotkey", q[k].hasC ? q[k].ctc : nullptr); continue; }
           if(regGen[q[k].i]!=q[k].gen) continue;
+          if(intercepts.hold(q[k],tq)) continue;
           u8 *en = reg[q[k].i];
           // 0.18.99 (owner: "when I parry the enemy takes damage too ... when I move my sword to intercept their strike they shouldn't take damage -
           // there needs to be some small post parry no damage"; session 39: a parry at 735210234, its attack's contacts went on to 735211187, and
@@ -19426,7 +20677,7 @@ static void tick() {   // game thread, after the game's tick
           // 0.19.29 (owner: "sometimes after a perfect parry I swing my sword, but the attack and rumble feels delayed"): the perfect-parried enemy
           // is open - its cut is not held back waiting for its (parried) attack to end
           const bool ppOpen = en && en == ppAtt.load() && tq - ppAt.load() < (u64)ppOpenMs;
-          if (pcMode == 0 && pqn < 8 && strikeHoldMs > 0 && en && !ppOpen && gtr::attacking(en, 1500)) {   /* 0.22.145 hybrid / physical: no waiting to see whether the touch was a deflect */ pq[pqn] = q[k]; pqDue[pqn] = tq + (u64)strikeHoldMs; pqAt[pqn] = tq; pqn++; } else request(q[k].i, q[k].mult, q[k].kill != 0, q[k].kind, "katana", q[k].hasC ? q[k].ctc : nullptr, q[k].stroke,q[k].touchedAt); }
+          if (pcMode == 0 && pqn < 8 && strikeHoldMs > 0 && en && !ppOpen && gtr::attacking(en, 1500)) {   /* 0.22.145 hybrid / physical: no waiting to see whether the touch was a deflect */ pq[pqn] = q[k]; pqDue[pqn] = tq + (u64)strikeHoldMs; pqAt[pqn] = tq; pqn++; } else request(q[k].i, q[k].mult, q[k].kill != 0, q[k].kind, "katana", q[k].hasC ? q[k].ctc : nullptr, q[k].stroke,q[k].touchedAt,q[k].physicalBegan); }
       for (int k = 0; k < pqn;) { if (tq < pqDue[k]) { k++; continue; } const Req R = pq[k]; u8 *en = reg[R.i];
           // 0.19.16 (owner: "sometimes enemies would still get hit when I was trying to parry"): a touch while that enemy attacks you waits until
           // its attack is over (at most parry_hold_max_ms, 600) - defended or not, a touch made while you were meeting its attack is not a cut
@@ -19435,10 +20686,11 @@ static void tick() {   // game thread, after the game's tick
           else if (regGen[R.i] != R.gen) { /* 0.18.72 (review): the slot was reused while the blow waited */ }
           else if (en && deflectDrop(pqAt[k], en, ctTab, 8, g_lastSwingAt.load()) == 2) { nDeflectDrops++; nStrokeOther++; logf("STRIKE: the blade's touch on %p dropped - your blade was blocking / parrying another enemy's attack at that moment (the same stroke)", (void *)en); }
           else if (en && ((en == defAtt && defAt + 300 >= pqAt[k]) || deflectDrop(pqAt[k], en, ctTab, 8, g_lastSwingAt.load()) == 1)) {   /* 0.19.18 (owner: "I would still do damage when I went to parry, more with spearmen / blue attacks"): defended any time from 300 ms before the touch until now (a spear thrust is long) */ nDeflectDrops++; logf("STRIKE: the blade's touch on %p dropped - its attack was blocked / parried right after (a deflect, not a cut)", (void *)en); }
-          else request(R.i, R.mult, R.kill != 0, R.kind, "katana", R.hasC ? R.ctc : nullptr, R.stroke,R.touchedAt);
+          else request(R.i, R.mult, R.kill != 0, R.kind, "katana", R.hasC ? R.ctc : nullptr, R.stroke,R.touchedAt,R.physicalBegan);
           pq[k] = pq[--pqn]; pqDue[k] = pqDue[pqn]; pqAt[k] = pqAt[pqn]; } }
     qn = 0; loudRefuse = false;
     wounded_contact::drain();
+    fragments::drain(core,physicalStroke.load());
     // Native weapon-mask traversal has returned before cbt::tick. Never open
     // from a reentrant interaction callback inside that traversal.
     trainingNative::refreshPaidMove();
@@ -19600,6 +20852,7 @@ static void installStrike(bool hooksOk) {
           def(L"parry_enh_cross_deg", L"25"); def(L"parry_enh_hold_cm", L"20"); pcEnhCrossDeg = fmaxf(0.0f, fminf(80.0f, f(L"parry_enh_cross_deg", 25.0f))); { const float ease = fmaxf(0.0f, fminf(45.0f, f(L"parry_enh_cross_ease_deg", 5.0f))); const float was = pcEnhCrossDeg; pcEnhCrossDeg = fmaxf(0.0f, pcEnhCrossDeg - ease);   /* 30 Nov 16:00 (owner: "make the angle for parrying a bit easier (NOT A LOT, A RELATIVELY SMALL AMOUNT)"): every ini has parry_enh_cross_deg written (25), so the ease is its own key, read only, 5: the blades must cross by 20 deg. 0 = as before */ static bool told = false; if (!told) { told = true; logf("PARRY: the blades must cross by %.0f deg to count (parry_enh_cross_deg %.0f, eased by parry_enh_cross_ease_deg %.0f)", pcEnhCrossDeg, was, ease); } } pcEnhHoldCm = fmaxf(5.0f, fminf(60.0f, f(L"parry_enh_hold_cm", 20.0f)));   /* 0.22.146 */
           // Read only the new selector. The original INI values stay the source of truth
         // on every load, including custom legacy parry configurations.
+        fragments::configure(GetPrivateProfileIntW(L"gotvr",L"vr_dismemberment",1,ini)!=0);
         wchar_t presetName[32] = {};
         GetPrivateProfileStringW(L"gotvr", L"vr_combat_difficulty", L"default", presetName, 32, ini);
         CharLowerBuffW(presetName, static_cast<DWORD>(wcslen(presetName)));
@@ -21242,6 +22495,9 @@ static float sheathePivotMaxDeg = 25.0f;   // 0.18.90 the pivot only for a blade
 static int g_sheathOwnHip = 1, g_sheathSwingMore = 1, g_sheathSwingMs = 700, g_sheathSwingWhy = 0, g_sheathSwingAgo = -1, g_twoHandGapMs = 300; static float g_sheathHipBackCm = 8.0f, g_ownHipCm = 0.0f, g_ownHipDeg = 0.0f; static bool g_ownHipOk = false;   /* 30 Nov the sheath rules (sword.h) and the two-handed hold's gap */
 static fing::Aff sheX; static bool sheXok = false; static float sheathePivotCm = 20.0f; static u64 nShePivot = 0;   // 0.18.83 the blade pivoting in the mouth
 static support_grip::Sample supportInput;
+static support_grip::PairMotion supportMotion;
+static support_grip::PullIntent adultPull;
+static float roomHiltCm=1.e9f;
 static support_grip::Grace adultSupportGap,trainingSupportGap;
 static draw_visual::Steering adultSteering;
 static float grip[2][3]; static int gripOk[2] = {0, 0}; static float squeeze[2] = {0, 0}, trigger[2] = {0, 0}, stick[2][2] = {{0, 0}, {0, 0}}; static u32 btns[2] = {0, 0};
@@ -21639,8 +22895,36 @@ static float combatGrabMult = 1.5f, combatGrabM = 15.0f;   // 0.22.52 sword_comb
 static float combatGrabMul(bool fight, float mult) { return fight && mult > 1.0f ? mult : 1.0f; }
 static bool fightNear() { float hp[3]; if (!mth::heroPos(hp)) return false; const float s9 = g_cfg.unitsPerM; static u64 at = 0; static bool last = false; const u64 now = GetTickCount64(); if (now - at < 250) return last; at = now; last = false;
     for (int i = 0; i < cbt::NR && !last; i++) { if (!mth::foeOk(i)) continue; float p[3]; if (cbt::rdF3(cbt::reg[i], p) == 0.0f) continue; const float dx = p[0] - hp[0], dy = p[1] - hp[1]; if (sqrtf(dx * dx + dy * dy) / s9 <= combatGrabM) last = true; } return last; }
+// Only consult the marked opponents for a fully stowed stance. Faction
+// alone includes enemies unaware of Jin. Never scan the registry from IK.
+struct StanceEncounter {
+    u64 epoch=0,checked=0,began=0;
+    bool known=false,attacking=false;
+    void update(u64 rig,u64 now,bool nearby,bool nativeDrawn,bool duel) {
+        if(!began || rig!=epoch || now<began) { *this={}; epoch=rig; began=now; }
+        if(!nearby || nativeDrawn || duel) { checked=0; known=attacking=false; }
+        else if(!checked || now<checked || now-checked>=125) {
+            checked=now; known=attacking=false;
+            float hero[3];
+            if(mth::heroPos(hero)) {
+                const float range=combatGrabM*g_cfg.unitsPerM;
+                for(int i=0;i<cbt::NR && !known;++i) {
+                    float pos[3];
+                    if(!cbt::regHostile[i] || !cbt::alive(cbt::reg[i]) || !cbt::rdF3(cbt::reg[i],pos)) continue;
+                    const float x=pos[0]-hero[0],y=pos[1]-hero[1];
+                    known=x*x+y*y<=range*range && fabsf(pos[2]-hero[2])<=3.f*g_cfg.unitsPerM;
+                }
+                if(known && !fp::recentFight(fp::stanceFight.load(),rig,now))
+                    attacking=cbt::gtr::otherTurnThreat(nullptr,hero)!=nullptr;
+            }
+        }
+        fp::publishFight(rig,now,nativeDrawn,nearby,duel,
+                         cbt::lastBlowAt>=began?cbt::lastBlowAt:0,cbt::ctAt>=began?cbt::ctAt:0,known,attacking);
+    }
+};
+static StanceEncounter stanceEncounter;
 } static bool cbt::gtr::r6::stowFightNear() { return swd::fightNear(); } namespace swd {
-static float intoGripCm = 0.0f, thumbGapCm = 0.3f, sheathRCm = 1.6f; static int wristFwd = 1; static float wwt = 0.0f; static int fromJoints = 1, underHoldOn = 1; static float bladePitch = 0.0f; static bool twoHand = false, twoHover = false; static float twoGap = 10.0f, twoT = 0.0f; static u64 nTwoFrames = 0; /* 0.18.32 */ static float tw2 = 0.0f, fwdT = 0.0f, dsw = 0.0f, bladeSign = 0.0f; static int bladeSignCfg = 0; static fing::Aff cap[2]; static bool capOk[2] = {false, false}; static float drawRot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}; static bool drawRotOk = false; static int edgeFlip = 0; static int gameBladeJ = -1, useGameBlade = 0; static u64 gbReqAt = 0; static int gbReqKind = 0, gbResends = 0; static u64 nGbDraw = 0, nGbSheathe = 0; static std::atomic<int> capReq[2]; static u64 capAt[2] = {0, 0}; /* 0.18.33 */ static float sheathMoveMult = 2.0f; static int blockAttacks = 1, maskWhileHeld = 1, keepDrawnMs = 4000; static u64 nKeepTaps = 0; static float secTipMs = 0.0f, lastTip[3] = {0, 0, 0}; static bool lastTipOk = false; static u64 nBlockedFrames = 0;
+static float intoGripCm = 0.0f, thumbGapCm = 0.3f, sheathRCm = 1.6f; static int wristFwd = 1; static float wwt = 0.0f; static int fromJoints = 1, underHoldOn = 1; static float bladePitch = 0.0f; static bool twoHand = false, twoHover = false; static float twoGap = 10.0f; static u64 nTwoFrames = 0; /* 0.18.32 */ static float tw2 = 0.0f, fwdT = 0.0f, dsw = 0.0f, bladeSign = 0.0f; static int bladeSignCfg = 0; static fing::Aff cap[2]; static bool capOk[2] = {false, false}; static float drawRot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}; static bool drawRotOk = false; static int edgeFlip = 0; static int gameBladeJ = -1, useGameBlade = 0; static u64 gbReqAt = 0; static int gbReqKind = 0, gbResends = 0; static u64 nGbDraw = 0, nGbSheathe = 0; static std::atomic<int> capReq[2]; static u64 capAt[2] = {0, 0}; /* 0.18.33 */ static float sheathMoveMult = 2.0f; static int blockAttacks = 1, maskWhileHeld = 1, keepDrawnMs = 4000; static u64 nKeepTaps = 0; static float secTipMs = 0.0f, lastTip[3] = {0, 0, 0}; static bool lastTipOk = false; static u64 nBlockedFrames = 0;
 // per-second log accumulators
 static u32 secBtn[2] = {0, 0}; static float secTrig[2] = {0, 0}, secGrip[2] = {0, 0}, secStick[2][2]; static u64 secHeldS = 0, secHeldH = 0, secFrames = 0; static float secMaxS = 0;
 // Settings for one physical weapon/rig. Adult values are seeded exactly from
@@ -21716,6 +23000,9 @@ static void loadChildCalibration(const wchar_t *ini) {
 static void load(const wchar_t *ini) {
     auto f = [&](const wchar_t *k, float d) { wchar_t b[32]; GetPrivateProfileStringW(L"gotvr", k, L"", b, 32, ini); return b[0] ? (float)_wtof(b) : d; };
     on = GetPrivateProfileIntW(L"gotvr", L"sword_draw", 1, ini) ? 1 : 0; joint = GetPrivateProfileIntW(L"gotvr", L"sword_joint", 646, ini);
+    cfg.hiltZone=grab_zone::load(L"katana",[&](const wchar_t* key,wchar_t* text,int capacity) {
+        return GetPrivateProfileStringW(L"controls",key,L"",text,capacity,ini);
+    });
     cfg.bladeCm = f(L"sword_blade_cm", 72.0f); cfg.hiltCm = f(L"sword_hilt_cm", 25.0f); cfg.grabCm = f(L"sword_grab_cm", 12.0f); cfg.hiltGrabCm = f(L"sword_hilt_grab_cm", 10.0f); hiltBase = cfg.hiltGrabCm; { wchar_t t[16]; if (!GetPrivateProfileStringW(L"gotvr", L"sword_hilt_grab_run_mult", L"", t, 16, ini)) WritePrivateProfileStringW(L"gotvr", L"sword_hilt_grab_run_mult", L"3.0", ini); } hiltRunMult = fmaxf(1.0f, fminf(4.0f, f(L"sword_hilt_grab_run_mult", 3.0f))); drawWaitRun = GetPrivateProfileIntW(L"gotvr", L"sword_draw_wait_running", 0, ini) != 0; cfg.needSheathHand = GetPrivateProfileIntW(L"gotvr", L"sword_need_sheath_hand", 0, ini) ? 1 : 0; gameDraw = 0; blade = GetPrivateProfileIntW(L"gotvr", L"sword_blade_joint", -1, ini); keepJ = GetPrivateProfileIntW(L"gotvr", L"sword_keep_joint", -1, ini);
     { wchar_t t[8]; if (!GetPrivateProfileStringW(L"gotvr", L"sword_keep_drawn_ms", L"", t, 8, ini)) WritePrivateProfileStringW(L"gotvr", L"sword_keep_drawn_ms", L"4000", ini); keepDrawnMs = GetPrivateProfileIntW(L"gotvr", L"sword_keep_drawn_ms", 3000, ini); if (GetPrivateProfileIntW(L"gotvr", L"sword_keep_v", 0, ini) < 2) { WritePrivateProfileStringW(L"gotvr", L"sword_keep_drawn_ms", L"3000", ini); WritePrivateProfileStringW(L"gotvr", L"sword_keep_v", L"2", ini); keepDrawnMs = 3000; } }
     { wchar_t t[8]; if (!GetPrivateProfileStringW(L"gotvr", L"sword_stow_block", L"", t, 8, ini)) WritePrivateProfileStringW(L"gotvr", L"sword_stow_block", L"1", ini); g_stowBlock = GetPrivateProfileIntW(L"gotvr", L"sword_stow_block", 1, ini) ? 1 : 0; }   /* 0.22.29 1 = the game's own put-away is not started while your katana is drawn (no guard tap needed); 0 = the guard tap (sword_keep_drawn_ms) as before */
@@ -21734,11 +23021,11 @@ static void load(const wchar_t *ini) {
     cfg.sheathInWinCm = f(L"sword_sheathe_in_window_cm", 40.0f); cfg.sheathInSpeedCmS = f(L"sword_sheathe_in_speed_cms", 12.0f);   /* 0.18.98 (owner: "extend the sheathe mouth down"; "you need to go down to sheathe"): the catch reaches 40 cm into the sheath (was 25), and the tip must be going in */
     { wchar_t t[16]; if (!GetPrivateProfileStringW(L"gotvr", L"sword_sheathe_left_mult", L"", t, 16, ini)) WritePrivateProfileStringW(L"gotvr", L"sword_sheathe_left_mult", L"2.0", ini); cfg.sheathOutMult = fmaxf(1.0f, fminf(4.0f, f(L"sword_sheathe_left_mult", 2.0f))); }   // 0.22.68
     {   // 30 Nov, read only (never written to gotvr.ini)
-        cfg.sheathFastCmS = fmaxf(0.0f, fminf(5000.0f, f(L"sword_sheathe_fast_cm_s", 250.0f))); cfg.sheathDirectDeg = fmaxf(5.0f, fminf(90.0f, f(L"sword_sheathe_direct_deg", 45.0f))); cfg.sheathDirectDirDeg = fmaxf(5.0f, fminf(90.0f, f(L"sword_sheathe_direct_dir_deg", 50.0f)));
+        cfg.sheathFastCmS = fmaxf(0.0f, fminf(5000.0f, f(L"sword_sheathe_fast_cm_s", 250.0f))); cfg.sheathDirectDeg = fmaxf(5.0f, fminf(90.0f, f(L"sword_sheathe_direct_deg", 49.0f))); cfg.sheathDirectDirDeg = fmaxf(5.0f, fminf(90.0f, f(L"sword_sheathe_direct_dir_deg", 50.0f)));
         g_sheathOwnHip = GetPrivateProfileIntW(L"gotvr", L"sword_sheathe_own_hip", 1, ini) ? 1 : 0; g_sheathHipBackCm = fmaxf(-20.0f, fminf(40.0f, f(L"sword_sheathe_hip_back_cm", 8.0f)));
         g_sheathSwingMore = GetPrivateProfileIntW(L"gotvr", L"sword_sheathe_swing_contacts", 1, ini) ? 1 : 0; { const int v = (int)GetPrivateProfileIntW(L"gotvr", L"sword_sheathe_swing_ms", 700, ini); g_sheathSwingMs = v < 0 ? 0 : v > 5000 ? 5000 : v; }
         { const int v = (int)GetPrivateProfileIntW(L"gotvr", L"sword_two_hand_gap_ms", 300, ini); g_twoHandGapMs = v < 0 ? 0 : v > 2000 ? 2000 : v; }
-        logf("katana: sheath - a tip at %.1f m/s or more is taken only straight in (the blade within %.0f deg of the sheath, moving within %.0f deg of the way in; sword_sheathe_fast_cm_s / _direct_deg / _direct_dir_deg); in a fight no catch for %d ms after a swing, a defence%s unless straight in or your left hand holds the sheath (sword_sheathe_swing_ms / _swing_contacts); the blade is also taken at your own hip: %s (sword_sheathe_own_hip, %.0f cm behind your head) | the two-handed hold is kept through %d ms of tracking loss or separation over 90 cm (sword_two_hand_gap_ms)", cfg.sheathFastCmS * 0.01f, cfg.sheathDirectDeg, cfg.sheathDirectDirDeg, g_sheathSwingMs, g_sheathSwingMore ? ", your blade's touch on an enemy or his weapon, or the game's clang" : "", g_sheathOwnHip ? "ON" : "off", g_sheathHipBackCm, g_twoHandGapMs); }
+        logf("katana: sheath - a tip at %.1f m/s or more requires direct insertion or a close moving return with hand travel (the blade within %.0f deg of the sheath, moving within %.0f deg of the way in; sword_sheathe_fast_cm_s / _direct_deg / _direct_dir_deg); in a fight no catch for %d ms after a swing, a defence%s unless straight in or your left hand holds the sheath (sword_sheathe_swing_ms / _swing_contacts); the blade is also taken at your own hip: %s (sword_sheathe_own_hip, %.0f cm behind your head) | the two-handed hold is kept through %d ms of tracking loss; adult support releases on a fresh left-hand pull above 45 cm for 110 ms, canceled by a swing, defense or tracking break (sword_two_hand_gap_ms sets the tracking gap)", cfg.sheathFastCmS * 0.01f, cfg.sheathDirectDeg, cfg.sheathDirectDirDeg, g_sheathSwingMs, g_sheathSwingMore ? ", your blade's touch on an enemy or his weapon, or the game's clang" : "", g_sheathOwnHip ? "ON" : "off", g_sheathHipBackCm, g_twoHandGapMs); }
     cfg.sheathTipCm = f(L"sword_sheathe_tip_cm", 12.0f); cfg.sheathDeg = f(L"sword_sheathe_deg", 55.0f); cfg.sheathOutCm = 12.0f;   /* 0.18.42 (owner: "increase the radius"; 0.18.41 log: tries at the mouth were 37-46 deg off the rail, caught only under 35) */
     {   // 0.19.15 the mythic moves
         auto d3 = [&](const wchar_t *k, const wchar_t *v) { wchar_t t[16]; if (!GetPrivateProfileStringW(L"gotvr", k, L"", t, 16, ini)) WritePrivateProfileStringW(L"gotvr", k, v, ini); };
@@ -21874,6 +23161,7 @@ static void pauseContext() {
     intentValid=false;chargeHaptics={};thrustIntent.reset();
     cbt::core.reset();
     cbt::wounded_contact::clear();
+    cbt::fragments::clear();
     cbt::qn=0;
 }
 static u64 sceneSerial = 0;
@@ -21884,7 +23172,7 @@ static void sceneBoundary(bool stow) {
     if((stow&&!was)||(cinematic&&!wasCinematic))cbt::trainingNative::cancel();
     wasCinematic=cinematic;
     if(stow && (!was || sys.state != sword::S_SHEATHED || sys.onHilt)) {   // 0.22.257 also while it lasts: a grab during the scene is put away again
-        const bool first = !was; ++sceneSerial;carry::reset();
+        const bool first = !was; ++sceneSerial;carry::reset();fp::stanceFight=0;stanceEncounter={};
         cbt::witnessRecovery({});
         pauseContext();sys.resetForScene();lockOn[0]=lockOn[1]=false;drawLockOk=false;
         resetReq=0;twoHand=false;adultSteering={};
@@ -22183,7 +23471,9 @@ static void combatFrame(bool bOk,const float *tipW,const float *guardW,const fin
 static void afterSwingContact(const SwingAction& action,const float *hb){
     const auto& [gate,ev,guardOwner,lessonEpoch,beganSwing,lessonApproach,rising,
                  runIn,letGo,lsWindup,lsAttacked,ripBlocked,lsV]=action;
-            const bool mayStep=gate.assist && (!beganSwing || !cbt::bladeContact.overlaps(
+            const bool freshMotion=!beganSwing || !cbt::gdw::timedLight(cbt::intent.strikeKind()) ||
+                strike_motion::measure(cbt::intent,cbt::intent.lastNow,cbt::physicalStroke.load()).assist(cbt::acfg);
+            const bool mayStep=gate.assist && freshMotion && (!beganSwing || !cbt::bladeContact.overlaps(
                 cbt::physicalStroke.load(),cbt::intent.swingBeganAt,cbt::qpcMs(),(u64)cbt::mcfg.rearmMs));
             auto reachingToward=[&](float yaw) {
                 const auto wrist=cbt::intent.swingGrip;
@@ -22328,6 +23618,8 @@ static void finishBladeContact(){
     if(previous.valid() && (!previous.sameSpace(stamp) || stamp.tick!=previous.tick+1 ||
        stamp.sample<previous.sample))cbt::core.breakPath();
     previous=stamp;
+    edge.poseNs=stamp.sample;
+    edge.limited=steel.wall;
     // The target registry may recycle a slot during the native update.
     // Keep only shapes owned by the same still-live hostile generation.
     int count=0;
@@ -22340,6 +23632,9 @@ static void finishBladeContact(){
     auto& core=cbt::core;
     const u32 slow0=core.tooSlow+core.tooShort;
     melee::Hit h[4];float hp[3]{},hs=0;
+    // Same tick and corrected edge as a live target, after rejecting stale
+    // publishes, recentering and scene changes. Read history before step().
+    cbt::wounded_contact::scan(w.time,w.body,w.datum,w.tip,w.two,w.rules,&edge);
     const int nh=core.step(w.time,w.datum,w.tip,w.targets,count,w.rules,h,4,w.speed,&w.body,w.charged,&edge);
     const int hr=cbt::judgeBlade(h,nh,slow0,w.targets,w.index,count,w.time,w.datum,w.tip,w.guard,w.velocity,
         w.velocityOk,w.kind,w.two,0,false,w.charged,hp,&hs,&edge);
@@ -22431,7 +23726,7 @@ static void trainingFrame(fp::ArmPub &ap,bool gameplay,bool scripted) {
         const float *rightPalm=guide.palmValid[0] && guide.palmValid[1] ? grip[1] : nullptr;
         nearSupport=training_sword::withinSupportGrip(leftTarget,socket,rightPalm,u);
     }
-    if(!twoHand && nearSupport && squeeze[0]>.65f){
+    if(!twoHand && nearSupport && sys.supportPressed){
         twoHand=true;trainingSupportGap={};vrin::pulseGrab(0,.5f,25);
     } else if(twoHand){
         const auto why=support_grip::reason(supportInput,held,false,vrin::thrHeld[0].load()!=0,
@@ -22484,9 +23779,11 @@ static void trainingFrame(fp::ArmPub &ap,bool gameplay,bool scripted) {
 #include "blade_clean_game.inc"
 static void frame(fp::ArmPub &ap) {
     if(!enterPhysicalRig()){ap.w[0]=ap.w[1]=0;pauseContext();return;}
+    // Sample before either the child or adult support socket is tested.
+    sys.sampleSupport(gripOk[0] && shade::gameplayNow() && !activityBody(),squeeze[0]);
     if(physicalBank.kind==634){trainingFrame(ap,shade::gameplayNow() && !g_flatRender.load(),activityBody());return;}
     float supportContactCm=0;
-    if(activityBody()){carry::reset();ap.w[0]=ap.w[1]=0;lastTipOk=false;sys.trackingPaused=true;sys.prevTipOk=false;cbt::weightLag.have=false;cbt::intent={};cbt::physicalPass={};cbt::physicalStroke=0;cbt::bladeContact={};vrin::guardButtonUntil=0;thrustIntent.reset();cbt::core.reset();cbt::qn=0;return;}   // game thread, pair phase 0, first person active, after the controller poses (before ap is published)
+    if(activityBody()){sys.interruptGrabs();flg::sys.cancel();carry::reset();ap.w[0]=ap.w[1]=0;lastTipOk=false;sys.trackingPaused=true;sys.prevTipOk=false;cbt::weightLag.have=false;cbt::intent={};cbt::physicalPass={};cbt::physicalStroke=0;cbt::bladeContact={};vrin::guardButtonUntil=0;thrustIntent.reset();cbt::core.reset();cbt::qn=0;return;}   // game thread, pair phase 0, first person active, after the controller poses (before ap is published)
     const int pr = probeIdx.load();
     float W[16]; const bool kOk = fp::kGameRead(W, fp::node, fp::nJ, joint);
     // (0.18.27's left-trigger calibration removed in 0.18.28 - owner: "unbind the trigger from the temporary Ctrl+F10 binding"; Ctrl+F10 stays)
@@ -22573,7 +23870,10 @@ static void frame(fp::ArmPub &ap) {
     fing::Aff Kd; for (int i2 = 0; i2 < 9; i2++) Kd.R[i2] = (i2 % 4 == 0) ? 1.0f : 0.0f; Kd.t[0] = Kd.t[1] = Kd.t[2] = 0;
     { const bool want = wristFwd && sys.state == sword::S_DRAWN; fwdT = fminf(1.0f, fmaxf(0.0f, fwdT + (want ? dt : -dt) / 0.25f)); }
     if(tw2<=0 || sys.state!=sword::S_DRAWN || !drawLockOk)adultSteering={};
-    const bool usableSupport=support_grip::usable(supportInput) && gripOk[0] && gripOk[1] && !sys.onSheath && !vrin::thrHeld[0].load();
+    const bool supportReady=support_grip::usable(supportInput) && gripOk[0] && gripOk[1] && !sys.onSheath && !vrin::thrHeld[0].load();
+    // A free hand can reach for a fresh grip, but it must not steer the
+    // blade while the old attachment blends out.
+    const bool usableSupport=twoHand && supportReady && supportInput.squeeze>=.35f;
     if (railOk && sys.state == sword::S_DRAWN && drawLockOk && gripOk[1]) {
         fing::Aff Li; if (fing::inv(drawLock, Li)) {
             const fing::Aff Kt = fing::mul(fing::fromPose(gripM[1]), Li); float at[3]; for (int c = 0; c < 3; c++) at[c] = Kt.R[c * 3] * bladeAxF[0] + Kt.R[c * 3 + 1] * bladeAxF[1] + Kt.R[c * 3 + 2] * bladeAxF[2];
@@ -22608,10 +23908,14 @@ static void frame(fp::ArmPub &ap) {
                     adultSteering.physical.step(gripM[1],usableSupport,dt,tg);
                     adultSteering.display.step(gripM[1],usableSupport,dt,shown);
                     float H1[3];for(int c=0;c<3;++c)H1[c]=K1.t[c]+a1[c]*sys.hiltT*u;
-                    Kd=turnAbout(K1,fbik::scaled(fbik::arc(a1,tg),twoSteerK),H1);
+                    // Stop reading the free hand immediately. Drop the last
+                    // steering correction smoothly along with the support fit.
+                    const float freePart=1.f-tw2;
+                    const float releaseSteer=twoHand ? twoSteerK : twoSteerK*(1.f-freePart*freePart*freePart);
+                    Kd=turnAbout(K1,fbik::scaled(fbik::arc(a1,tg),releaseSteer),H1);
                     visualSupportDiffers=memcmp(shown,tg,sizeof shown)!=0;
                     visualFit=visualSupportDiffers ?
-                        turnAbout(K1,fbik::scaled(fbik::arc(a1,shown),twoSteerK),H1) : Kd;
+                        turnAbout(K1,fbik::scaled(fbik::arc(a1,shown),releaseSteer),H1) : Kd;
                     fp::nTwoSteer++;
                 }
                 // The physical sound trigger follows the fitted sword before collision or
@@ -22710,10 +24014,18 @@ static void frame(fp::ArmPub &ap) {
     if (railOk) { if (railGoneAt && rgNow - railGoneAt > 30) { nRailBlips++; if (nRailBlips < 20 || nRailBlips % 100 == 0) logf("katana: the rail was missing %llu ms - the katana kept as it was (%llu times)", (unsigned long long)(rgNow - railGoneAt), nRailBlips); } railGoneAt = 0; }
     else if (!railGoneAt) railGoneAt = rgNow;
     flm::Out fo{};
-    if (!railOk || pr >= 0 || carry::slide.loose) flg::sys.cancel();
+    if (!railOk || pr >= 0 || carry::slide.loose) { flg::sys.cancel(); sys.interruptGrabs(); }
     if (railOk && pr < 0) {
         sword::In in{}; for (int h = 0; h < 2; h++) { memcpy(in.hand[h], grip[h], 12); in.grip[h] = squeeze[h]; in.valid[h] = gripOk[h] != 0; }
         memcpy(in.mouth, railMouth, 12); memcpy(in.axis, railAxis, 12); in.dt = dt; in.unitsPerCm = u;
+        if(intentValid && g_cfg.level && ap.ref.ok && !carry::held && ap.sourceTime>0 && (ap.sourceGripMask&2)){
+            memcpy(in.guide.anchor,ap.ref.anc,sizeof in.guide.anchor);
+            in.guide.yaw=atan2f(intentBasis[1],intentBasis[0]);
+            in.guide.scene=g_renderEpoch.load();in.guide.origin=g_consumedLocalOrigin.load();
+            in.guide.center=unsigned(ap.sourceRecenter);in.guide.ok=true;
+        }
+        in.returnSample=ap.sourceTime;
+        in.roomHiltCm=roomHiltCm;
         { float hp[3]; if (mth::heroPos(hp)) { float o[3] = {railMouth[0] - hp[0], railMouth[1] - hp[1], 0.0f}; const float l = sqrtf(o[0] * o[0] + o[1] * o[1]); if (l > 1e-3f) { for (int c = 0; c < 3; c++) in.outDir[c] = o[c] / l; in.outOk = true; } } }   // 0.22.68 outward through the sheath mouth (Jin's left, level)
         {   // 30 Nov ownHip (owner: "I tried to sheathe my sword to do a heavenly move but kept missing - was it because my body wasn't properly turned to face my headset
             // rotation"; his log: with the katana out Jin's hips sat 24 - 37 cm behind and 11 - 19 cm left of the view, the shoulder line turned 27 - 51 deg - the sword
@@ -22722,10 +24034,31 @@ static void frame(fp::ArmPub &ap) {
             // along the drawn heading, the hips' line square to that heading. The blade is still shown going into Jin's scabbard (sword.h guides it home along the line
             // it was taken on). On foot, in play, not riding. sword_sheathe_own_hip (read only, 1; 0 = Jin's scabbard only).
             float hm[3], hl[3], Hh[16]; g_ownHipOk = false;
-            if (!carry::held && g_sheathOwnHip && railOk && fp::node && !fp::ridingNow.load() && !activityBody() && fp::kHipRead(fp::node, fp::nJ, hm, hl) && aud::read(Hh) && GetTickCount64() - aud::headMs.load() < 250) {
+            // Root-to-mouth includes the running pose and lean. Only the new
+            // precise assist uses the anatomical left of each actual rail.
+            const bool hips = !carry::held && railOk && fp::node && !fp::ridingNow.load() &&
+                !activityBody() && fp::kHipRead(fp::node, fp::nJ, hm, hl);
+            if (hips) {
+                const float len = sqrtf(hl[0]*hl[0] + hl[1]*hl[1]);
+                if (len > 1e-4f) { in.returnLeft[0][0] = hl[0]/len; in.returnLeft[0][1] = hl[1]/len; }
+            }
+            // In the early body pass the audio camera can still be one
+            // simulation sample behind the hand. Use the head composed with
+            // this grip, even when the host will deliver two separate eyes.
+            const auto& view=ap.bodyView;
+            const bool currentHead=hips && g_sheathOwnHip && view.tick==g_simTicks.load() &&
+                view.scene==g_renderEpoch.load() && view.recenter==ap.sourceRecenter &&
+                view.owner.matches(fp::rigOwner(fp::node,fp::nJ)) &&
+                body_eye_anchor::finitePosition(view.center.eye);
+            if (currentHead) memcpy(Hh+12,view.center.eye,3*sizeof(float));
+            if (hips && g_sheathOwnHip && (currentHead ||
+                    (aud::read(Hh) && GetTickCount64() - aud::headMs.load() < 250))) {
+                in.hipFallback=!currentHead;
                 const float *Nn = (const float *)(fp::node + 0x150); const float by = fp::bodyYawCur, cb = cosf(by), sb = sinf(by); const float Fd[3] = {Nn[0] * cb - Nn[1] * sb, Nn[0] * sb + Nn[1] * cb, 0.0f};   // the drawn heading (world, level; z is up)
                 const sheath_own_hip::Out oh = sheath_own_hip::place(Hh + 12, Fd, hm, hl, g_sheathHipBackCm * u, railMouth, railAxis, u);
                 if (oh.ok) { memcpy(in.mouth2, oh.mouth, 12); memcpy(in.axis2, oh.axis, 12); in.alt = true; g_ownHipOk = true; g_ownHipCm = oh.movedCm; g_ownHipDeg = oh.turnDeg;
+                    const float len = sqrtf(Fd[0]*Fd[0] + Fd[1]*Fd[1]);
+                    if (len > 1e-4f) { in.returnLeft[1][0] = -Fd[1]/len; in.returnLeft[1][1] = Fd[0]/len; }
                     if (in.outOk) { const float t = oh.turnDeg / 57.2957795f, c2 = cosf(t), s2 = sinf(t); in.outDir2[0] = in.outDir[0] * c2 - in.outDir[1] * s2; in.outDir2[1] = in.outDir[0] * s2 + in.outDir[1] * c2; in.outDir2[2] = in.outDir[2]; in.outOk2 = true; } } } }
         in.bladeOk = bOk; memcpy(in.tip, tipW, 12); memcpy(in.dir, dirW, 12); in.armExt = fp::armExt[1].load(); in.keepInHand = (mth::soState == 1 && mth::soReleased) || g_ghOn.load() != 0;   /* 0.22.64 Ghost Stance: the katana stays in your hand */
         {   // 0.19.59 the bow: it may be taken while first person runs, in gameplay, the katana in its sheath and not in your hand, no standoff;
@@ -22735,7 +24068,13 @@ static void frame(fp::ArmPub &ap) {
             if (g_katanaOnHip.load() == 0) { in.noGrab = true; in.noSword = true; }   // 0.22.277 no sword on Jin's hip (KATANA ON HIP): no grab, no hover ticks
             // 0.22.57 throwables: allowed in first-person gameplay, not riding or in a standoff; a hand takes one only when it is free (0.22.58 either
             // hand). A hand that holds a throwable leaves the katana alone (the right does not take the hilt, the left not the sheath or the hilt)
-            vrin::thrAllowed = fp::activeNow && shade::gameplayNow() && !g_mythStandoff.load() && !g_playFlat && !fp::ridingNow.load() && !g_ghOn.load() && !duel_pouch::active(g_base) ? 1 : 0;
+            const bool freePlay = fp::activeNow && shade::gameplayNow() && !g_mythStandoff.load() &&
+                !g_playFlat && !fp::ridingNow.load() && !g_ghOn.load();
+            const bool inDuel = freePlay && duel_pouch::active(g_base);
+            vrin::thrAllowed = freePlay && !inDuel ? 1 : 0;
+            if (freePlay) {
+                stanceEncounter.update(fp::rigEpoch.load(),GetTickCount64(),fightNear(),fp::gameDrawn.load()!=0,inDuel);
+            } else { fp::stanceFight=0; stanceEncounter={}; }
             vrin::thrKatanaFree = sys.state == sword::S_SHEATHED && !sys.onHilt ? 1 : 0; vrin::thrRightOnHilt = sys.onHilt ? 1 : 0;
             vrin::thrLeftFree = !sys.onSheath && !twoHand ? 1 : 0;   // 0.22.58 (owner: "both hands can grab kunai / any throwable"): the left hand takes one when it holds neither the sheath nor the hilt
             if (vrin::thrHeld[1].load()) in.noGrab = true; if (vrin::thrHeld[0].load()) in.leftBusy = true; }
@@ -22796,24 +24135,49 @@ static void frame(fp::ArmPub &ap) {
                 !in.noSword && !in.preserveHilt && !in.noSheath && (!cfg.releaseHome || in.grip[1] >= cfg.gripOff);
             flg::step(hc, squeeze[0], freeLeft, gc, tip, drawn, twoHand, sys.state == sword::S_SHEATHING, rgNow, fo);
             if (fo.reserve) { in.leftBusy = true; in.noSheath = true; vrin::thrLeftFree = 0; }
+            const bool returning = drawn && freeLeft && !twoHand && tw2 <= 0.f &&
+                !fo.reserve && squeeze[0] < cfg.gripOff && squeeze[1] >= cfg.gripOff &&
+                !in.noGrab && !in.noDraw && !fp::ridingNow.load() && !activityBody();
+            in.combatLeftReturn=in.combatBaseDeg>0.f && returning;
+            in.movingReturn=returning && sheathMoveMult>1.f && fp::speedMs.load()>.3f &&
+                in.guide.valid() && !g_flatRender.load() && !g_playFlat;
             carry::stepSword(in,o);
+            // The pad mapper may run again before the next body update.
+            if (sys.onHilt) { vrin::thrKatanaFree=0; vrin::thrRightOnHilt=1; vrin::bowAllowed=0; }
         }
         if(shade::gameplayNow()){carry::physics(in,carry::held?carry::nativeSource:nativeSf,dt);if(!carry::caughtThisFrame)carry::limitExposure(st0,beforeSlideCm,o);carry::finishSlideHaptics(dt);} else carry::slideHap.clear();
         {   // 30 Nov what the mouth did, in words (owner: "why?"). One line when the blade is taken (where, how it came in); one line for a pass at the mouth that was
             // NOT taken - a refusal by a rule, or the closest it got to either place. A pass = the tip close to a mouth and moving in; told when it ends. 300 lines a run.
-            static u64 nTake = 0, nMiss = 0; static bool inPass = false; static u64 passAt = 0, passLast = 0; static int passRef = 0; static float bestA[3] = {1e9f, 0, 0}, bestB[3] = {1e9f, 0, 0}, passSpd = 0, passDir = 0; static int refWhy = 0, refAgo = 0;
+            static u64 nTake = 0, nMiss = 0; static bool inPass = false; static u64 passAt = 0, passLast = 0; static int passRef = 0; static sword::Sys::TipAt bestA{}, bestB{}, firstRefusal{}; static bool refusedHip=false; static float passSpd = 0, passDir = 0; static int refWhy = 0, refAgo = 0;
             const u64 tp = GetTickCount64(); const char *swWhy[6] = {"", "a swing began", "you defended", "your blade touched an enemy", "your blade met an enemy's weapon", "the game's block / parry clang"};
             if (o.event && o.what && !strncmp(o.what, "the tip is in the sheath mouth", 30)) { const sword::Sys::TipAt &t = sys.caughtBy == 2 ? sys.tipB : sys.tipA; const u64 k = ++nTake;
-                if (k <= 300) logf("katana: the blade was taken at %s - tip %.0f cm off that line (limit %.0f), blade %.0f deg to it (limit %.0f), moving %.1f m/s, %.0f deg off the way in%s%s | your own hip's place is %.0f cm from Jin's scabbard, his hips turned %.0f deg (%s) | %llu so far", sys.caughtBy == 2 ? "YOUR OWN HIP (shown going into Jin's scabbard)" : "Jin's scabbard", t.perp, t.radius, t.deg, cfg.sheathDeg, t.spd * 0.01f, t.dirDeg, t.fast ? " - fast, straight in" : "", in.noSwingSheath ? " - inside the time after a swing, straight in" : "", g_ownHipOk ? g_ownHipCm : -1.0f, g_ownHipOk ? g_ownHipDeg : 0.0f, g_ownHipOk ? "sword_sheathe_own_hip 1" : "own hip not in use now", (unsigned long long)k);
+                if (k <= 300) logf("katana: the blade was taken at %s - tip %.0f cm off that line (limit %.0f), blade %.0f deg to it (limit %.0f), moving %.1f m/s, %.0f deg off the way in%s%s%s | inward hand %.0f cm/s, hip source %s | your own hip's place is %.0f cm from Jin's scabbard, his hips turned %.0f deg (%s) | %llu so far", sys.caughtBy == 2 ? "YOUR OWN HIP (shown going into Jin's scabbard)" : "Jin's scabbard", t.perp, t.radius, t.deg, cfg.sheathDeg, t.spd * 0.01f, t.dirDeg, t.endReturn ? " - continued direct return" : t.movingAssist ? " - tracked moving return" : t.fast ? " - fast, straight in" : "", in.noSwingSheath ? " - inside the time after a swing, straight in" : "", t.leftReturn ? " - left return assist" : "", t.wristIn, !in.alt ? "off" : in.hipFallback ? "audio" : "current", g_ownHipOk ? g_ownHipCm : -1.0f, g_ownHipOk ? g_ownHipDeg : 0.0f, g_ownHipOk ? "sword_sheathe_own_hip 1" : "own hip not in use now", (unsigned long long)k);
                 inPass = false; }
-            else if (sys.state == sword::S_DRAWN && shade::gameplayNow()) { const bool nearMouth = (sys.tipA.close && sys.tipA.inVel < -cfg.sheathInSpeedCmS) || (in.alt && sys.tipB.close && sys.tipB.inVel < -cfg.sheathInSpeedCmS) || sys.refused != 0;
-                if (nearMouth) { if (!inPass) { inPass = true; passAt = tp; passRef = 0; bestA[0] = bestB[0] = 1e9f; passSpd = 0; }
-                    passLast = tp; if (sys.refused && !passRef) { passRef = sys.refused; refWhy = g_sheathSwingWhy; refAgo = g_sheathSwingAgo; }
-                    if (sys.tipA.perp < bestA[0]) { bestA[0] = sys.tipA.perp; bestA[1] = sys.tipA.deg; bestA[2] = sys.tipA.ax; } if (in.alt && sys.tipB.perp < bestB[0]) { bestB[0] = sys.tipB.perp; bestB[1] = sys.tipB.deg; bestB[2] = sys.tipB.ax; }
+            else if (sys.state == sword::S_DRAWN && sys.prevTipOk && in.bladeOk && !carry::slide.loose && shade::gameplayNow()) { const bool nearMouth = (sys.tipA.close && sys.tipA.inVel < -cfg.sheathInSpeedCmS) || (in.alt && sys.tipB.close && sys.tipB.inVel < -cfg.sheathInSpeedCmS) || sys.refused != 0;
+                if (nearMouth) { if (!inPass) { inPass = true; passAt = tp; passRef = 0; bestA.perp = bestB.perp = 1e9f; passSpd = 0; }
+                    passLast = tp; if (sys.refused && !passRef) { passRef = sys.refused; refWhy = g_sheathSwingWhy; refAgo = g_sheathSwingAgo;
+                        refusedHip = !sys.tipA.in && in.alt && sys.tipB.in;
+                        firstRefusal = refusedHip ? sys.tipB : sys.tipA;
+                    }
+                    if (sys.tipA.perp < bestA.perp) bestA = sys.tipA;
+                    if (in.alt && sys.tipB.perp < bestB.perp) bestB = sys.tipB;
                     const sword::Sys::TipAt &tf = in.alt && sys.tipB.perp < sys.tipA.perp ? sys.tipB : sys.tipA; if (tf.spd > passSpd) { passSpd = tf.spd; passDir = tf.dirDeg; } }
                 else if (inPass && tp - passLast > 150) { inPass = false; const u64 k = ++nMiss;
                     if (k <= 300) { char why[200]; if (passRef == 1) snprintf(why, sizeof why, "refused: Jin knocked down / Ghost Stance"); else if (passRef == 2) snprintf(why, sizeof why, "refused: %d ms after %s (the %d ms rule) and not straight in", refAgo, swWhy[refWhy >= 1 && refWhy <= 5 ? refWhy : 0], g_sheathSwingMs); else if (passRef == 3) snprintf(why, sizeof why, "refused: fast and not straight in"); else snprintf(why, sizeof why, "never inside a mouth's window");
-                        logf("katana: the blade passed the sheath mouth and was NOT taken - %s | fastest %.1f m/s, then %.0f deg off the way in (straight in = the blade within %.0f deg of the sheath and moving within %.0f deg of the way in; fast = %.1f m/s) | closest to Jin's scabbard: %.0f cm off its line (limit %.0f), blade %.0f deg (limit %.0f), %.0f cm along | to your own hip's: %s | %llu ms | %llu so far", why, passSpd * 0.01f, passDir, cfg.sheathDirectDeg, cfg.sheathDirectDirDeg, cfg.sheathFastCmS * 0.01f, bestA[0], cfg.sheathTipCm, bestA[1], cfg.sheathDeg, bestA[2], bestB[0] < 1e8f ? (snprintf(why, sizeof why, "%.0f cm off its line, blade %.0f deg, %.0f cm along", bestB[0], bestB[1], bestB[2]), why) : "not in use", (unsigned long long)(passLast - passAt), (unsigned long long)k); } } }
+                        // Keep the reason separate from the two geometries. Limits are per
+                        // sample, not the wider radius that happens to be active at print time.
+                        auto describe=[](char *buf,size_t len,const sword::Sys::TipAt& t) {
+                            if (t.perp >= 1e8f) snprintf(buf,len,"not in use");
+                            else snprintf(buf,len,"%.1f cm off its line (limit %.1f), %.1f cm outward, blade %.0f deg, %.1f cm along, %.1f m/s at %.0f deg%s, hand %.0f cm/s in, end crossing %.1f ms",
+                                t.perp,t.radius,t.outward,t.deg,t.ax,t.spd*.01f,t.dirDeg,t.precise?" precise":"",t.wristIn,t.endAgeMs);
+                        };
+                        char rail[200],hip[200],atRefusal[200]{};
+                        describe(rail,sizeof rail,bestA); describe(hip,sizeof hip,bestB);
+                        if(passRef)describe(atRefusal,sizeof atRefusal,firstRefusal);
+                        logf("katana: the blade passed the sheath mouth and was NOT taken - %s%s%s | fastest %.1f m/s, then %.0f deg off the way in (straight in = the blade within %.0f deg of the sheath and moving within %.0f deg of the way in; fast = %.1f m/s) | closest to Jin's scabbard: %s | to your own hip's: %s | %llu ms | %llu so far",
+                             why, passRef ? (refusedHip ? " at own hip: " : " at scabbard: ") : "", atRefusal,
+                             passSpd*.01f,passDir,cfg.sheathDirectDeg,cfg.sheathDirectDirDeg,cfg.sheathFastCmS*.01f,rail,hip,
+                             (unsigned long long)(passLast-passAt),(unsigned long long)k); } } }
             else inPass = false; }
         {   // 29 Nov fast_draw.h (owner: "when drawing fast, the sword has the weird snap rotate for a moment where it seems like 90 degrees rather than the
             // proper orientation in my hand"; "PUT IT IN ONLY FOR FAST DRAWS"). Needs sword_blade_forward and the calibrated drawn grip (both defaults):
@@ -23013,22 +24377,46 @@ static void frame(fp::ArmPub &ap) {
             // two-hand hold took and dropped every 50 ms - its gate used the katana AS DRAWN, which the second hand itself steers). Playbook
             // HAND-017 / FEAR VR: one hand OWNS (the right; letting go of it ends the hold), the support hand only steers; gated on geometry
             // against the UNSTEERED katana (K1, from the right controller alone): the left grip within 12 cm of the hilt's line, 4..30 cm
-            // behind the right hand toward the pommel; squeeze 0.65 / 0.45; leaves at 20 cm off the line or outside -3..40 cm.
+            // behind the right hand toward the pommel; press at 0.65 and release below 0.35.
             const bool canTwo = !fo.reserve && railOk && sys.state == sword::S_DRAWN && bOk && gripOk[0] && !sys.onSheath && !vrin::thrHeld[0].load();   // 0.22.58 not with a throwable in the left hand
             float t = 0, perp = 1e9f;
             if (canTwo) { float H[3]; for (int c = 0; c < 3; c++) H[c] = g1[c] + a1[c] * sys.hiltT * u; const float d[3] = {grip[0][0] - H[0], grip[0][1] - H[1], grip[0][2] - H[2]}; t = (d[0] * a1[0] + d[1] * a1[1] + d[2] * a1[2]) / u;
                 float q[3]; for (int c = 0; c < 3; c++) q[c] = d[c] - a1[c] * t * u; perp = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]) / u; }
-            const bool inZone = canTwo && usableSupport && perp < 12.0f && t > 4.0f && t < 30.0f;
-            if(inZone||(canTwo&&twoHand&&usableSupport))supportContactCm=std::clamp(t,8.f,14.f);
-            else if(twoHand) supportContactCm=twoGap;
+            const bool inZone = canTwo && supportReady && perp < 12.0f && t > 4.0f && t < 30.0f;
+            if(twoHand)supportContactCm=twoGap;
+            else if(inZone)supportContactCm=std::clamp(t,8.f,14.f);
             if (inZone && !twoHover && !twoHand) vrin::pulse(0, 0.12f, 10); twoHover = inZone;
-            if (!twoHand && inZone && squeeze[0] > 0.65f) {
-                twoHand=true; adultSupportGap={}; twoT=t; vrin::pulse(0,0.5f,25);
+            if (!twoHand && inZone && sys.supportPressed) {
+                vrin::thrLeftFree=0;
+                // HAND-017. Pick the nearest legal seat only on the squeeze.
+                // Once latched, hand separation can steer but cannot slide the grip.
+                twoHand=true; adultSupportGap={}; adultPull={};
+                adultPull.classify(support_grip::Reason::None,supportMotion,supportInput.separationCm,GetTickCount64(),
+                    ap.sourceTime,0,0,0);
+                twoGap=supportContactCm; vrin::pulse(0,0.5f,25);
                 o.event=true; o.what="left hand took the hilt too (two hands)";
             } else if (twoHand) {
-                const auto why=support_grip::reason(supportInput,sys.state==sword::S_DRAWN,sys.onSheath,
+                const auto why=support_grip::adultReason(supportInput,sys.state==sword::S_DRAWN,sys.onSheath,
                     vrin::thrHeld[0].load()!=0,gripOk[0]!=0,gripOk[1]!=0,bOk,railOk);
-                const auto decision=adultSupportGap.update(why,GetTickCount64(),g_twoHandGapMs);
+                const u64 swing=g_lastSwingAt.load(),defense=std::max<u64>(cbt::gdw::defendedAt(),cbt::nativeTurnMeleeAt.load());
+                const u64 touch=std::max<u64>(cbt::g_touchHandAt.load(),cbt::clashAt), now=GetTickCount64();
+                // A native-only block or perfect can reach its impact after
+                // the last proposal. Do not let that action pull off a held
+                // hand. A physical opening still takes unconditional priority.
+                const bool impact=why==support_grip::Reason::Pull &&
+                    !support_grip::PullIntent::recent(now,defense) &&
+                    g_defenseConfirmations.recentImpact(fp::rigEpoch.load(),now,250);
+                const auto cause=adultPull.classify(why,supportMotion,supportInput.separationCm,now,
+                    ap.sourceTime,swing,impact?now:defense,touch);
+                const auto decision=adultSupportGap.held(cause,now,g_twoHandGapMs,swing,ap.sourceTime);
+                if(adultPull.newDecision) {
+                    static u64 nPull=0;
+                    const u64 k=++nPull;
+                    if(k<=100 || k%50==0)logf("KATANA SUPPORT: %s, base %.1f prev %.1f raw %.1f cm, head-relative travel L %.1f R %.1f, left outward %.1f cm, LOCAL left %.1f cm, sample %lld, now %llu swing %llu defense %llu contact %llu, event %llu",
+                        support_grip::pullPath(adultPull.path),adultPull.baseCm,adultPull.prevCm,supportInput.separationCm,
+                        adultPull.leftCm,adultPull.rightCm,adultPull.outCm,adultPull.localCm,(long long)ap.sourceTime,(unsigned long long)now,
+                        (unsigned long long)swing,(unsigned long long)defense,(unsigned long long)touch,(unsigned long long)k);
+                }
                 static u64 nBridged=0,nEnds=0;
                 if(decision.recovered!=support_grip::Reason::None) {
                     const u64 k=++nBridged;
@@ -23038,13 +24426,16 @@ static void frame(fp::ArmPub &ap) {
                 if(decision.end!=support_grip::Reason::None) {
                     twoHand=false; o.event=true; o.what="left hand let go of the hilt (one hand)";
                     const u64 k=++nEnds;
-                    if(k<=200) logf("katana: the two-handed hold ended - %s (left grip %.2f, hands %.0f cm apart, left tracked %d, right tracked %d, blade %d, rail %d; gap %llu ms, %llu so far)",
+                    if(k<=200) logf("katana: the two-handed hold ended - %s (left grip %.2f, hands %.0f cm apart, left tracked %d, right tracked %d, blade %d, rail %d; gap %llu ms%s, %llu so far)",
                         support_grip::description(decision.end),supportInput.squeeze,supportInput.separationCm,
-                        supportInput.leftTracked,supportInput.rightTracked,bOk?1:0,railOk?1:0,(unsigned long long)decision.durationMs,(unsigned long long)k);
+                        supportInput.leftTracked,supportInput.rightTracked,bOk?1:0,railOk?1:0,(unsigned long long)decision.durationMs,
+                        decision.end==support_grip::Reason::Pull ? (adultSupportGap.swingAtPull ? " with swing allowance" : " tracked pull") : "",
+                        (unsigned long long)k);
                 }
             }
-            if (twoHand) { if (canTwo && usableSupport) twoGap = fminf(14.0f, fmaxf(8.0f, t));   /* 30 Nov: in a bridged gap the hand keeps its place on the hilt */ nTwoFrames++; }
-            tw2 = fminf(1.0f, fmaxf(0.0f, tw2 + (twoHand ? dt : -dt) / 0.15f));
+            if(twoHand)nTwoFrames++;
+            const float supportFade = !twoHand && adultSupportGap.pullReleased ? .080f : .150f;
+            tw2 = fminf(1.0f, fmaxf(0.0f, tw2 + (twoHand ? dt : -dt) / supportFade));
         }
         {   // 0.22.65 Way of the Flame: the left hand on the drawn blade, dragged along it (flame.h); while it rides, the hand is put on the blade's line
             // 0.22.67 the REAL guard: guardW is the rail's origin as carried, cfg.guardCm (17.5 auto) up the blade from the guard (the hand is hiltT from it, the guard
@@ -23058,7 +24449,7 @@ static void frame(fp::ArmPub &ap) {
             // 0.22.67 the bow gesture's gate (vrinput.h): the katana sheathed and no hand on it, nothing thrown in hand, no fight near, not riding
             vrin::bowGestOk = (sys.state == sword::S_SHEATHED && !sys.onHilt && !sys.onSheath && !vrin::thrHeld[0].load() && !vrin::thrHeld[1].load() && !fp::ridingNow.load() && !fightNear()) ? 1 : 0; vrin::bowGestOkAt = GetTickCount64();
         // the finger hold poses (fingers wrapped round the hilt / the sheath), eased in and out over 0.12 s
-        for (int h = 0; h < 2; h++) { const bool hf = railOk && (gripOk[h] || (h==0 && carry::held && carry::placementReady())) && (h ? (sys.onHilt || sys.state == sword::S_DRAWN || sys.state == sword::S_SHEATHING) : (sys.onSheath || twoHand));
+        for (int h = 0; h < 2; h++) { const bool hf = railOk && (gripOk[h] || (h==0 && twoHand && bOk) || (h==0 && carry::held && carry::placementReady())) && (h ? (sys.onHilt || sys.state == sword::S_DRAWN || sys.state == sword::S_SHEATHING) : (sys.onSheath || twoHand));
             fw[h] = fminf(1.0f, fmaxf(0.0f, fw[h] + (hf ? dt : -dt) / 0.12f)); }
     }
     // 0.18.29 (owner: "I want free flowing combat... I do not want unsheathing the sword to begin any attack animations; when the player
@@ -23538,14 +24929,15 @@ static void tick() {   // the game thread, simulated ticks
     const u64 now = GetTickCount64(); static const u64 at[3] = {500, 1000, 2000};
     for (auto &s : f) { if (!s.p) continue; const bool live = readable(s.p, 0x200) && *(const u64 *)s.p == s.vt; float p[3]; const bool pOk = live && p3(s.p, p); float hp[3]; const bool hOk = p3(fp::heroPtr(), hp);
         if (!pOk || (s.step < 3 && now - s.at >= at[s.step])) { static int t = 0;
-            if (t++ < 120) { if (pOk) logf("GWFLY: the %s %llu ms after its aim: %.1f m from your release point, %.1f m from Jin, %.1f m from its target", vrin::gwInfo[s.kind > 0 && s.kind < vrin::GW_N ? s.kind : 0].name, (unsigned long long)(now - s.at), s.relOk ? dm(p, s.rel) : -1.0f, hOk ? dm(p, hp) : -1.0f, s.tOk ? dm(p, s.tgt) : -1.0f);
+            if (t++ < 120) { if (pOk) logf("GWFLY: the %s %llu ms after its aim: %.1f m from your release point, %.1f m from Jin, %.1f m from its target | horizontal %.2f m, vertical %+.2f m", vrin::gwInfo[s.kind > 0 && s.kind < vrin::GW_N ? s.kind : 0].name, (unsigned long long)(now - s.at), s.relOk ? dm(p, s.rel) : -1.0f, hOk ? dm(p, hp) : -1.0f, s.tOk ? dm(p, s.tgt) : -1.0f,
+                  hypotf(p[0]-s.rel[0],p[1]-s.rel[1])/g_cfg.unitsPerM,(p[2]-s.rel[2])/g_cfg.unitsPerM);
                              else logf("GWFLY: the %s gone %llu ms after its aim (went off / taken by the game)", vrin::gwInfo[s.kind > 0 && s.kind < vrin::GW_N ? s.kind : 0].name, (unsigned long long)(now - s.at)); }
             if (!pOk) { s = F{}; continue; } s.step++; if (s.step >= 3) s = F{}; } } }
 } // namespace gwfly
 
 // AIM_AT_TARGET can replace the gadget transform after spawning. Intercept only
-// its final native solve, after SetOwner and before wake. Keep native target,
-// speed, gravity, inventory and animation, including the assisted game arc.
+// its final native solve, after SetOwner and before wake. The assisted
+// game arc retains its own aim. Only physical pouch releases set duration.
 using ThrowSolve = u8 (*)(float,float,const float*,u8*,u8*);
 using ThrowSetPos = void (*)(u8*,const float*);
 using ThrowGetPos = float *(*)(u8*,float*);
@@ -23556,6 +24948,8 @@ struct ThrowScope {
     u8 *projectile, *owner, *target;
     alignas(16) float hand[4];
     bool placed;
+    bool physical{}, solved{};
+    float ground{}, releaseSpeed{}, direction[3]{}, seconds{}, launch[3]{};
 };
 static thread_local ThrowScope *launchScope = nullptr;
 static bool launchOrigin(ThrowScope &v, u8 *target, float *actual) {
@@ -23568,12 +24962,45 @@ static bool launchOrigin(ThrowScope &v, u8 *target, float *actual) {
     v.placed=true;
     return true;
 }
+// Only the synthetic world point for an unassisted pouch release belongs
+// to us. The native solver divides the 3D distance by its speed argument,
+// then compensates for gravity over that interval. Supply the chord speed
+// for this flight, not the default speed or even the hand speed. Neither
+// of those encodes the duration of a lob. Leave target flags, native
+// gravity, callbacks and the projectile's own template untouched.
+static bool planPouch(ThrowScope &v,const vrin::GwRelease &r,const float *dir,float groundZ) {
+    if (!dir || r.assisted || r.preview || r.kind<vrin::GW_POWDER || r.kind>=vrin::GW_N ||
+        !vrin::gwInfo[r.kind].aimed || !(r.speed>0.f) || !std::isfinite(r.speed)) return false;
+    v.ground=groundZ;
+    v.releaseSpeed=r.speed*g_cfg.unitsPerM;
+    memcpy(v.direction,dir,12);
+    return true;
+}
+static float pouchSolveSpeed(ThrowScope &v,float speed,float gravity,const float *from,u8 *target) {
+    if (!v.placed || !v.physical || !target || target!=v.target ||
+        *(int*)(target+0x30)!=2 || *(int*)(target+0x154)!=-1 ||
+        !(speed>0.f) || !std::isfinite(speed)) return speed;
+    thr::PouchFlight f;
+    if (!thr::pouchFlight(from,v.ground,v.direction,v.releaseSpeed,gravity,f)) return speed;
+    const float chord=thr::dist3(f.point,from)/f.seconds;
+    if (!(chord>0.f) || !std::isfinite(chord)) return speed;
+    memcpy(target+0x50,f.point,12);
+    v.seconds=f.seconds;
+    return chord;
+}
 static u8 solveFromHand(float speed, float gravity, const float *from,u8 *target,u8 *out) {
     alignas(16) float actual[4]{};
     auto *scope=launchScope;
-    if (scope && __builtin_return_address(0)==g_base+GV_RVA(0x873070)+0x2C5 &&
-        launchOrigin(*scope,target,actual)) from=actual;
-    return originalSolve(speed,gravity,from,target,out); // native quick-fire tests AL before launch
+    if (!scope || __builtin_return_address(0)!=g_base+GV_RVA(0x873070)+0x2C5 ||
+        !launchOrigin(*scope,target,actual))
+        return originalSolve(speed,gravity,from,target,out);
+    const float used=pouchSolveSpeed(*scope,speed,gravity,actual,target);
+    const u8 ok=originalSolve(used,gravity,actual,target,out);
+    if (ok && out && scope->seconds>0.f) {
+        scope->solved=true;
+        memcpy(scope->launch,out,12);
+    }
+    return ok;
 }
 static bool installThrowOrigin() {
     const auto aim=GV_RVA(0x873070);
@@ -23591,6 +25018,29 @@ static bool installThrowOrigin() {
     readWorld=(ThrowGetPos)(g_base+get);
     return MH_CreateHook(g_base+GV_RVA(0x8726F0),(void *)solveFromHand,(void **)&originalSolve)==MH_OK;
 }
+// A release can precede the first held-item sample or cross a change
+// of posture. Check the manual floor against the root at the verified
+// hand origin. Leave both the native arc and the mod's preview untouched.
+static bool manualLanding(const vrin::GwRelease &r,const float *hand,const float *root,
+                          const float *worldDir,float *point) {
+    if (r.assisted) return false;
+    const bool mapped=wmap::toWorld(r.land,point) && std::isfinite(point[0]+point[1]+point[2]);
+    if (r.preview) return mapped;
+    const float unit=g_cfg.unitsPerM;
+    if (!(unit>0.f)) return false;
+    if (mapped && point[2]<hand[2] && fabsf(point[2]-root[2])<.10f*unit) return true;
+    if (!worldDir || !(r.speed>0.f)) return false;
+    // Use relative coordinates to avoid precision loss far from world zero.
+    // Game up = Z, LOCAL up = Y. No forced forward distance for a short toss.
+    const float p[3]={0.f,fmaxf(0.f,(hand[2]-root[2])/unit),0.f};
+    const float v[3]={worldDir[0]*r.speed,worldDir[2]*r.speed,worldDir[1]*r.speed};
+    float end[3];
+    thr::landingG(thr::Cfg{},vrin::gwGravity,p,v,end);
+    point[0]=hand[0]+end[0]*unit;
+    point[1]=hand[1]+end[2]*unit;
+    point[2]=root[2];
+    return std::isfinite(point[0]+point[1]+point[2]) && hand[2]>root[2];
+}
 static bool aimedRelease(u8 *self,u8 *proj,u8 *target) {
     if (g_cfg.xr!=4 || g_playFlat || !proj || !self || GetCurrentThreadId()!=t_tick.load() ||
         !vrin::gwAt.load() || !readable(proj,0x680) || *(u64*)proj!=(u64)(g_base+GV_RVA(0x12630B0))) return false;
@@ -23606,9 +25056,14 @@ static bool aimedRelease(u8 *self,u8 *proj,u8 *target) {
         nGwAimMiss++; return false;
     }
     auto *cam=(u8 *)camA();
-    const bool manual=!r.assisted && wmap::toWorld(r.land,lw) && std::isfinite(lw[0]+lw[1]+lw[2]);
-    const bool aimCam=manual && cam && isCam((u64)cam) && readable(cam+0x140,64) && wmap::dirToWorld(r.dir,dw);
-    if (manual) { target=makeTarget(lw); ++nGwAimed; }
+    const bool haveDir=!r.assisted && wmap::dirToWorld(r.dir,dw);
+    const bool manual=manualLanding(r,scope.hand,hp,haveDir?dw:nullptr,lw);
+    const bool aimCam=manual && haveDir && cam && isCam((u64)cam) && readable(cam+0x140,64);
+    if (manual) {
+        target=makeTarget(lw);
+        scope.physical=planPouch(scope,r,haveDir?dw:nullptr,hp[2]);
+        ++nGwAimed;
+    }
     else ++nGwGameArc;
     scope.target=target ? target : (readable(self+0x5F8,8) ? *(u8**)(self+0x5F8) : nullptr);
     float save[16];
@@ -23624,6 +25079,18 @@ static bool aimedRelease(u8 *self,u8 *proj,u8 *target) {
     if (aimCam) memcpy(cam+0x140,save,64);
     vrin::finishThrow(0,r.seq);
     gwfly::start(proj,scope.target,r.assisted,r.kind,r.hand,scope.hand);
+    // Distinguish requested release, solver output and the velocity that
+    // actually survived the native activation, before the first physics tick.
+    if (scope.physical && scope.placed && g_cfg.unitsPerM>0.f) {
+        static int traces=0;
+        if (traces++<48) {
+            const float scale=1.f/g_cfg.unitsPerM;
+            const float *v=(const float*)(proj+0x1E0);
+            logf("THROW flight: seq=%llu time %.3f s, expected up %+.2f m/s, solved=%d up %+.2f, active up %+.2f horizontal %.2f",
+                 (unsigned long long)r.seq,scope.seconds,scope.direction[2]*r.speed,
+                 scope.solved,scope.launch[2]*scale,v[2]*scale,hypotf(v[0],v[1])*scale);
+        }
+    }
     static int logged=0;
     if (logged++<40) logf("THROW: %s seq=%llu arc=%s verified hand origin=%d age=%llu ms",
         vrin::gwInfo[r.kind].name,(unsigned long long)r.seq,r.assisted?"native":"VR",scope.placed,(unsigned long long)(GetTickCount64()-r.at));
@@ -24985,11 +26452,23 @@ static void onLet(u8 *e, u8 *parent, u64 a3) {
 // the enemies for the throw's aim (vrin: room space, chest height), every game tick
 static void enemies() {
     const float s = g_cfg.unitsPerM * 0.01f; vrin::ThrEnemy tmp[16]; int n = 0; u8 *hero = fp::heroPtr(); float hp[3]; if (!hero || !cbt::rdF3(hero, hp)) return;
+    // The root used for the target list also locates ground in the
+    // controller's space. Publish it even when the registry is empty.
+    float feet[3];
+    if (!wmap::toLocal(hp,feet) || !std::isfinite(feet[1])) return;
+    const u32 room=g_consumedLocalOrigin.load();
     for (int i = 0; i < cbt::NR && n < 16; i++) { u8 *e = cbt::reg[i]; if (!e || !cbt::alive(e) || !cbt::hostile(i)) continue; float p[3]; if (!cbt::rdF3(e, p)) continue;
         const float d2 = (p[0] - hp[0]) * (p[0] - hp[0]) + (p[1] - hp[1]) * (p[1] - hp[1]); if (d2 > (vrin::thrCfg.rangeM * 100.0f * s) * (vrin::thrCfg.rangeM * 100.0f * s)) continue;
         const float w[3] = {p[0], p[1], p[2] + 130.0f * s}; float l[3]; if (!wmap::toLocal(w, l)) return;   // the chest: 1.3 m above the feet
         tmp[n].p[0] = l[0]; tmp[n].p[1] = l[1]; tmp[n].p[2] = l[2]; tmp[n].attacking = cbt::gtr::phase(e) != 0; tmp[n].id = i; tmp[n].gen = cbt::regGen[i]; n++; }
-    AcquireSRWLockExclusive(&vrin::thrEnLock); memcpy(vrin::thrEn, tmp, sizeof(vrin::ThrEnemy) * (size_t)n); vrin::thrEnN = n; ReleaseSRWLockExclusive(&vrin::thrEnLock); vrin::thrEnAt = GetTickCount64(); }
+    const u64 sampled=GetTickCount64();
+    AcquireSRWLockExclusive(&vrin::thrEnLock);
+    memcpy(vrin::thrEn,tmp,sizeof(vrin::ThrEnemy)*(size_t)n);
+    vrin::thrEnN=n;
+    vrin::thrFloor={feet[1],room,sampled};
+    ReleaseSRWLockExclusive(&vrin::thrEnLock);
+    vrin::thrEnAt=sampled;
+}
 static bool targetPoint(float *w) {   // where your throw's kunai go (world): the enemy you meant (while it lives), else your line 30 m out
     const float s = g_cfg.unitsPerM * 0.01f; const int ti = vrin::thrKTarget.load();
     if (ti >= 0 && ti < cbt::NR && cbt::reg[ti] && cbt::regGen[ti] == vrin::thrKTargetGen.load() && cbt::alive(cbt::reg[ti])) { float p[3]; if (cbt::rdF3(cbt::reg[ti], p)) { w[0] = p[0]; w[1] = p[1]; w[2] = p[2] + 130.0f * s; return true; } }
@@ -25910,6 +27389,7 @@ static void quickWindup(u8 *hero,u64 now) {
 }
 
 static u8 *heldE = nullptr; static int heldKind = 0, heldHand = -1; static std::atomic<u64> nModelShown{0}, nModelNone{0}, nModelTicks{0}, nModelWait{0};
+#include "ranged_slot_game.inc"
 static void heldTick(u8 *hero) {
     int hd = -1; for (int h = 0; h < 2; h++) if (vrin::thrHeld[h].load() == (int)thr::GADGET) { hd = h; break; }
     const int kind = hd >= 0 ? vrin::gwHeldKind.load() : 0; const int slot = kind > 0 && kind < vrin::GW_N ? vrin::gwModelSlot[kind] : -1;
@@ -25928,20 +27408,29 @@ static void heldTick(u8 *hero) {
     static u8 *wuE = nullptr; static u64 wuAt = 0, wuUntil = 0; static std::atomic<u64> nWindupHidden{0};
     // The game's THROW object is also the native emission socket. Do not
     // park it below the map while a VR throw is waiting for its animation.
-    const bool emitting = hd < 0 && vrin::gwAt.load() && vrin::pendingThrow(0).fresh(GetTickCount64());
-    if (emitting) wuE = nullptr;
-    if (!emitting && heldE && hd < 0 && vrin::gwHideWindupMs.load() > 0 && readable(heldE, 0x600) && *(u64 *)heldE == (u64)(g_base + VT_GADGET)) { const u64 tn = GetTickCount64(), ga = vrin::gwAt.load();
+    const u64 now=vrin::nowMs();
+    const bool emitting = vrin::aimedReleaseBusy(now);
+    if (emitting || hd>=0 || (wuE && !ownsGadget(wuE,hero,12))) wuE = nullptr;
+    if (!emitting && heldE && hd < 0 && vrin::gwHideWindupMs.load() > 0 && ownsGadget(heldE,hero,12)) { const u64 tn = GetTickCount64(), ga = vrin::gwAt.load();
         if (ga && tn >= ga && tn - ga < 400) { wuE = heldE; wuAt = tn; wuUntil = tn + (u64)vrin::gwHideWindupMs.load(); nWindupHidden++; static int tw = 0; if (tw++ < 20) logf("THROW: the game's THROW gadget %p parked out of sight through its wind-up (until the projectile is aimed, at most %d ms)", (void *)heldE, vrin::gwHideWindupMs.load()); } }
     if (wuE) { const u64 tn = GetTickCount64(); const bool gone = !readable(wuE, 0x600) || *(u64 *)wuE != (u64)(g_base + VT_GADGET); const bool aimed = bowaim::projAimAt.load() >= wuAt;
         if (gone) wuE = nullptr; else if (aimed || tn >= wuUntil || (hd >= 0 && heldE == wuE)) { static int ts = 0; if (ts++ < 20) logf("THROW: the THROW gadget left to the game again %llu ms after your release (%s)", (unsigned long long)(tn - wuAt), aimed ? "the projectile is aimed" : tn >= wuUntil ? "time" : "taken again"); wuE = nullptr; }
         else park(wuE); }
-    {   static u8 *bhE = nullptr; static u64 bhLook = 0; static std::atomic<u64> nBowHid{0}; const bool bowOnly = !emitting && hd < 0 && vrin::bowHeld.load() != 0 && hero;
-        if (bhE && (!readable(bhE, 0x600) || *(u64 *)bhE != (u64)(g_base + VT_GADGET))) bhE = nullptr;   // the game took it away (the bow back in the slot)
-        if (bowOnly && !bhE) { const u64 tn = GetTickCount64(); if (tn - bhLook >= 15) { bhLook = tn; u8 *L[64]; int S[64]; const int n = gadgets(hero, L, S, 64);
-                for (int i = 0; i < n && !bhE; i++) if (S[i] == 12 && L[i] != wuE) { bhE = L[i]; nBowHid++; static int tb = 0; if (tb++ < 20) logf("THROW: the bow in your hand with THROW still in its slot - the game's THROW gadget %p parked out of sight until the bow is back (0.22.114)", (void *)bhE); } } }
-        if (bowOnly && bhE) park(bhE); else if (!bowOnly) bhE = nullptr; }
-    if (heldE && (hd < 0 || kind != heldKind || hd != heldHand || !readable(heldE, 0x600) || *(u64 *)heldE != (u64)(g_base + VT_GADGET))) { heldE = nullptr; heldKind = 0; heldHand = -1; }
-    static u64 waitFrom = 0; static int waitKind = 0; static bool waitGaveUp = false;   // 0.22.83 (review 1.5): the search capped at 500 ms per take / kind
+    shoulderTick(hero,now,!emitting && hd<0,wuE,park);
+    static ranged_slot::ModelWait wait;
+    static int waitKind=0,waitHand=-1;
+    static u8 *waitHero=nullptr;
+    static u64 waitTake=0;
+    const u64 take=vrin::nGwTakes.load();
+    int heldSlot=-1,joint=-1;
+    if(hero!=waitHero || hd!=waitHand || kind!=waitKind || !hero || hd<0 || slot<0 ||
+       take!=waitTake || (heldE && (!rangedGadget(heldE,hero,heldSlot,joint) || heldSlot!=slot))){
+        if(heldE && heldHand>=0)fp::hlock::forget(heldHand);
+        aimAnchor.clear();waitTake=take;
+        heldE=nullptr;heldKind=0;heldHand=-1;
+        wait={};waitKind=kind;waitHand=hd;waitHero=hero;
+    }
+    if(emitting && slot==12){aimAnchor.clear();return;} // do not steal a projectile's transform on re-grab
     if (g_thrRes && bmod::bhUntil.load()) {   // 0.22.94 research "bmhand": the bomb model in a hand without taking one (grip tuning in the simulator)
         const u64 tn = GetTickCount64(); const int k = bmod::bhKind.load(), h2 = bmod::bhHand.load() ? 1 : 0;
         if (tn >= bmod::bhUntil.load() || !hero) { bmod::bhUntil = 0; bmod::hideAll(0); logf("THRR BMHAND: over"); }
@@ -25956,19 +27445,53 @@ static void heldTick(u8 *hero) {
         // 0.22.96 (review 0.22.95, 3): the holding hand lost tracking - hidden, not left at its last place
         if (!be) bmod::hideAll(0); else { bmod::place(be, kind, hd, thrk::xfOk, hd >= 0 && swd::gripOk[hd], swd::gripM[hd < 0 ? 0 : hd], g_cfg.unitsPerM * 0.01f); waitKind = 0; return; } }
     if (hd < 0 || slot < 0 || !hero) { if (hd >= 0 && slot < 0) nModelNone++; waitKind = 0; return; }
-    if (!heldE && (kind != waitKind)) { waitKind = kind; waitFrom = GetTickCount64(); waitGaveUp = false; }
-    if (!heldE && waitGaveUp) return;
-    if (!heldE) { u8 *L[64]; int S[64]; const int n = gadgets(hero, L, S, 64); for (int i = 0; i < n; i++) if (S[i] == slot) heldE = L[i];
-        if (!heldE) { nModelWait++; if (GetTickCount64() - waitFrom > 500) { waitGaveUp = true; static int tg = 0; if (tg++ < 10) logf("THROW: the game's THROW gadget (slot %d) did not come in 500 ms for the %s - no model this take", slot, vrin::gwInfo[kind].name); } return; }   // the game makes it a few ticks after THROW is selected
-        heldKind = kind; heldHand = hd; nModelShown++;
-        static int t2 = 0; if (t2++ < 20) logf("THROW: the %s's model (the game's THROW gadget %p, joint %d) in your %s hand", vrin::gwInfo[kind].name, (void *)heldE, *(int *)(heldE + 0xF0), hd ? "right" : "left"); }
-    if (!thrk::xfOk || !swd::gripOk[hd]) return;
-    float m[16]; thr::gripPlace(swd::gripM[hd], vrin::gripRead(vrin::gwGrip[kind]), hd == 0, g_cfg.unitsPerM * 0.01f, m); for (float v : m) if (!std::isfinite(v)) return;
-    float mf[16]; const bool fx = fp::hlock::drawnFix(hd, m, mf); fp::hlock::detach(heldE); ((thrk::FnXf)(void *)(g_base + GV_RVA(0x93B510)))(heldE, fx ? mf : m); nModelTicks++; fp::hlock::note(heldE, hd, swd::gripM[hd], m, nullptr, fx ? mf : m); }   /* 0.22.113 */
+    // A stowed copy can precede the live hand copy by several ticks.
+    // Keep checking until the hand attachment wins, then keep the O(1)
+    // owner/slot validation above for the rest of this grip.
+    if((!heldE || (slot==12 && joint!=639)) && wait.due(now)){
+        const RangedScan scan=inspectRanged(hero,slot);
+        if(!scan.item){
+            if(heldE)fp::hlock::forget(hd);
+            heldE=nullptr;heldHand=-1;heldKind=0;
+            static unsigned late=0;
+            if(wait.late(now) && ++late<=12)
+                logf("THROW: slot %d delayed for %s (%u children), checking again while held",
+                     slot,vrin::gwInfo[kind].name,scan.children);
+        }else if(heldE!=scan.item){
+            if(heldE)fp::hlock::forget(hd);
+            heldE=scan.item;heldKind=kind;heldHand=hd;nModelShown++;
+            static int t2=0;
+            if(t2++<20)logf("THROW: the %s's model (the game's THROW gadget %p, joint %d) in your %s hand (%u children)",
+                vrin::gwInfo[kind].name,(void *)heldE,scan.joint,hd?"right":"left",scan.children);
+        }
+    }
+    if(!heldE){nModelWait++;aimAnchor.clear();return;}
+    if(!thrk::xfOk || !swd::gripOk[hd]){aimAnchor.clear();return;}
+    float m[16],mf[16];
+    thr::gripPlace(swd::gripM[hd],vrin::gripRead(vrin::gwGrip[kind]),hd==0,g_cfg.unitsPerM*.01f,m);
+    for(float v:m)if(!std::isfinite(v)){aimAnchor.clear();return;}
+    const float *put=fp::hlock::drawnFix(hd,m,mf)?mf:m;
+    fp::hlock::detach(heldE);
+    ((thrk::FnXf)(void *)(g_base+GV_RVA(0x93B510)))(heldE,put);
+    nModelTicks++;
+    fp::hlock::note(heldE,hd,swd::gripM[hd],m,nullptr,put);
+    if(slot==12){
+        float p[3];
+        const float err=safeCopy(p,heldE+0x180,sizeof p)?bowaim::gwfly::dm(p,put+12):-1.f;
+        if(err>=0 && err<.15f)aimAnchor.placed(heldE,AimAnchor::key(take,hd,kind),g_simTicks.load());
+        else aimAnchor.clear();
+        static u64 logged=0;
+        if(vrin::gwArcUp.load() && (!logged || now-logged>=1000)){
+            logged=now;
+            logf("THROW PREVIEW: %s hand %d slot %d placed error %.1f cm anchor %d",
+                 vrin::gwInfo[kind].name,hd,slot,err*100.f,gameArcUp()?1:0);
+        }
+    }
+}
 #include "training_attachment_game.inc"
 static void tick(u64 now) {
     u8 *hero = fp::heroPtr(); trainingAttachmentTick(hero); bmod::prefetch(hero, now, false); quickWindup(hero,now); heldTick(hero);   // 0.22.95 the bombs' models made ahead of time
-    { static u64 lm = 0, was = 0; if (now - lm >= 10000) { lm = now; const u64 n = nModelTicks.load(); if (n != was) { was = n; logf("THROW MODELS/10s: the aimed ghost weapons' model in your hand %llu times (%llu ticks; %llu ticks waiting for the game's THROW gadget) | the quick class held without one %llu ticks",
+    { static u64 lm = 0, was = 0; if (now - lm >= 10000) { lm = now; const u64 n = nModelTicks.load(), activity=n+nModelWait.load(); if (activity != was) { was = activity; logf("THROW MODELS/10s: the aimed ghost weapons' model in your hand %llu times (%llu ticks; %llu ticks waiting for the game's THROW gadget) | the quick class held without one %llu ticks",
         (unsigned long long)nModelShown.load(), (unsigned long long)n, (unsigned long long)nModelWait.load(), (unsigned long long)nModelNone.load()); } } }
     { static u64 lb = 0, wb = 0; if (now - lb >= 10000) { lb = now; const u64 n = bmod::nTicks.load(); if (n != wb) { wb = n; logf("BOMB MODEL/10s: made %llu (failed %llu), shown %llu times, %llu ticks in your hand, hidden %llu times, %llu ticks hidden for a lost hand", (unsigned long long)bmod::nMade.load(), (unsigned long long)bmod::nFail.load(), (unsigned long long)bmod::nShown.load(), (unsigned long long)n, (unsigned long long)bmod::nHidden.load(), (unsigned long long)bmod::nLost.load()); } } }   // 0.22.94
     if (g_gwWatch.load() > 0) {   // 0.22.82 research (gwatch): the THROW gadget (slot 12) as the game attaches it, in the holding hand's grip frame (rows forward / left / up, cm)
@@ -26084,6 +27607,8 @@ template<class Compose> static void publishTrackedBody(const FramePkt &pk,const 
                     const bool got=pk.tracking.inputsValid;
                     swd::supportInput=support_grip::read(got && act,hd[0].poseValid,hd[0].squeeze,hd[0].grip.p,
                                                          hd[1].poseValid,hd[1].grip.p);
+                    swd::supportMotion.capture(pk.tracking.head.p,hd[0].grip.p,hd[1].grip.p,pk.tracking.localOrigin,
+                        got && act && pk.tracking.valid && inputTime==pk.tracking.time);
                     // INPUT-010: no Jin root, rendered camera, IK, weight lag or stick-turn
                     // transform enters the gesture's displacement history. Head translation
                     // cancels physical walking; head orientation is deliberately not applied.
@@ -26170,13 +27695,19 @@ template<class Compose> static void publishTrackedBody(const FramePkt &pk,const 
                                 swd::carry::noteTracking(rawValid,usable,visual.recovering);
                             }
                         }
-                        const bool blendIn=carrying?visible:rawValid;
+                        // During a bridged support-pose dropout keep the existing
+                        // left wrist orientation available to IK. Still reject the
+                        // missing sample for input, steering, and fresh motion.
+                        const bool supportPose=h==0 && !carrying && swd::twoHand && fp::nJ==655 &&
+                            swd::supportInput.rightTracked && swd::supportInput.squeezeActive &&
+                            swd::supportInput.squeeze>=.35f && ap.ok[0] && ap.w[0]>.999f;
+                        const bool blendIn=carrying?visible:(rawValid||supportPose);
                         tw[h]=std::clamp(tw[h]+(blendIn?dt:-dt)/.25f,0.f,1.f);
                         if(h==0)carried.weight(carrying,visible,nowMs,dt,tw[h]);
                         ap.w[h]=.5f-.5f*cosf(tw[h]*3.14159265f);fp::armW[h]=ap.w[h];
                         // Outside carry the ordinary arm fades on missing input
                         // and immediately rejects a malformed reported pose.
-                        ap.ok[h]=visible||((carrying||!rawValid)&&ap.w[h]>0.f);
+                        ap.ok[h]=visible||supportPose||((carrying||!rawValid)&&ap.w[h]>0.f);
                         if(!visible){swd::gripOk[h]=0;continue;}
                         if(sourceMeasured){ap.sourceGrip[h]=posedHand.grip;ap.sourceGripMask|=1u<<h;}
                         relativeHand(posedHand,h);
@@ -26259,6 +27790,29 @@ template<class Compose> static void publishTrackedBody(const FramePkt &pk,const 
                         else if ((!pk.valid || pk.tracking.localOrigin!=g_consumedLocalOrigin || !(got && act)) && S->armOk) { gvWriteBegin(&S->armSeq); S->armOk = 0; gvWriteEnd(&S->armSeq); }
                     }
                     // the controller hand order is left = 0, right = 1, the same as fbik's sides (Jin's left arm = +y)
+                    // A first sample after a disconnect must not present an
+                    // already-closed fist as a newly pressed grip.
+                    static int64_t lastGripTime=0;
+                    static u32 gripOrigin=0;
+                    if (!lastGripTime || inputTime<lastGripTime || inputTime-lastGripTime>=250000000 ||
+                        gripOrigin!=pk.tracking.localOrigin || !got || !act || !pk.tracking.valid) {
+                        swd::sys.interruptGrabs(); swd::flg::sys.cancel();
+                        swd::carry::rightGap=true;
+                    }
+                    lastGripTime=got && act && pk.tracking.valid ? inputTime : 0;
+                    gripOrigin=pk.tracking.localOrigin;
+                    // Measure the configured pickup in LOCAL, before the
+                    // visible rail pins a hand. World scale and IK do not
+                    // change the physical radius selected in the launcher.
+                    swd::roomHiltCm=1.e9f;
+                    const auto& hiltZone=swd::cfg.hiltZone;
+                    if (hiltZone.enabled() && swd::gripOk[1] && pk.tracking.valid &&
+                        inputTime>0 && inputTime==pk.tracking.time) {
+                        auto hand=pk.tracking.hand[1]; relativeHand(hand,1);
+                        float forward[3];
+                        grab_zone::bodyForward(pk.tracking.head.q,vrin::itemBodyOffset(nowMs),forward);
+                        swd::roomHiltCm=hiltZone.distanceCm(pk.tracking.head.p,forward,hand.grip.p);
+                    }
                     swd::frame(ap);   // 0.18.26 the katana draw (0.18.28: before the arm targets are published - it pins the hands to the sword)
 #ifdef GOTVR_ISOLATED_VR_TEST
                     if (swd::railOk && swd::gripOk[1] && frameCtr() % 8 == 0
@@ -26285,6 +27839,13 @@ template<class Compose> static void publishTrackedBody(const FramePkt &pk,const 
                     }
 #endif
                     AcquireSRWLockExclusive(&fp::apubLock);
+                    // Only measured poses can contribute a quiet interval.
+                    // The job later removes both flags on an incomplete solve.
+                    if(g_afw.load()) {
+                        const bool live=got && act && !pk.flat && pk.tracking.valid && inputTime==pk.tracking.time;
+                        ap.sourceQuiet=afwgrip::history.update(inputTime,ap.sourceGrip,live?ap.sourceGripMask:0u,
+                                                             pk.epoch,pk.tracking.localOrigin,ap.sourceRecenter);
+                    } else afwgrip::history.reset();
                     fp::apub[k]=ap; fp::apubIdx.store(k, std::memory_order_release);
                     ReleaseSRWLockExclusive(&fp::apubLock);
                     fp::frozen_render_pose::trackingPublished(pk.epoch,ap.sourceTime);
@@ -26310,9 +27871,15 @@ static void earlyLog(bool nativePair) { static u64 last = 0; const u64 now = Get
     const u64 lr = earlyUse[0][1].exchange(0), lf = earlyUse[0][0].exchange(0), rr = earlyUse[1][1].exchange(0), rf = earlyUse[1][0].exchange(0), sl = earlySwitch[0].exchange(0), sr = earlySwitch[1].exchange(0);
     if (m + n0 + n1 + n2 + n3 + n4 + lr + lf + rr + rf) logf("   EARLYPOSE/s: early body publications made %llu | not made: mode / first person off %llu, no anchor or another scene %llu, anchor too old %llu, no matched tracking %llu, Jin moved over 1 m %llu | camera updates on the retained anchor: left %llu, right %llu; on the fresh anchor: left %llu, right %llu | switches between the two: left %llu, right %llu (each one steps the view's anchor)",
         (unsigned long long)m, (unsigned long long)n0, (unsigned long long)n1, (unsigned long long)n2, (unsigned long long)n3, (unsigned long long)n4, (unsigned long long)lr, (unsigned long long)rr, (unsigned long long)lf, (unsigned long long)rf, (unsigned long long)sl, (unsigned long long)sr); }
+static bool prepareHaikuShot(u32 nextFrame,bool nativePair);
+static bool g_earlyHaiku=false;
 static void prepareEarlyPose(bool nativePair) {
-    g_earlyPacketValid=false;g_earlyNative=false;
+    g_earlyPacketValid=false;g_earlyNative=false;g_earlyHaiku=false;
     earlyLog(nativePair);
+    // A scripted camera can move outside the body. Decide this before the
+    // hero job collapses its head and share the decision across the pair.
+    if(g_activityMode.load(std::memory_order_relaxed)==scripted_activity::Haiku &&
+       prepareHaikuShot(frameCtr()+(nativePair && g_zVirt?2u:1u),nativePair))return;
     const bool alternatePair=!nativePair && !g_afw.load() && g_zPhase.load()<0 && g_pairPhase==0 &&
         g_cfg.xr==4 && !g_flatRender.load() && !activityBody();
     const bool mode = alternatePair || (nativePair ? (g_zSF && g_zVirt && g_zPhase.load()==0 && !g_afw && !activityBody()) : (g_afwTickTracking && g_afw && S && S->afwOn));
@@ -26531,6 +28098,51 @@ static void install() {
     logf("LIGHT: shared fallback environment uses tracked head centre -> %s",MH_StatusToString(status));
 }
 }
+#include "activity_native.inc"
+// Pose ownership is per simulation, not per display eye. Reuse the exact
+// tracking packet when the game calls us back to draw this camera. This is
+// a camera sample only, not an early first-person body publication.
+static bool prepareHaikuShot(u32 nextFrame,bool nativePair){
+    using namespace activity_native;
+    const u64 simulated=g_simTicks.load(std::memory_order_relaxed);
+    prepared.store(simulated,0);
+    if(!hasStage.load() || !vrin::haikuGazeInput()){
+        cameraTick();
+        fp::haikuSetView(0,nullptr,nullptr);
+        return false;
+    }
+    FramePkt packet{};
+    buildPacket(nextFrame,packet);
+    if(!packet.valid){
+        fp::haikuSetView(0,nullptr,nullptr);
+        return false;
+    }
+    float base[16]{},hold=0;
+    activity_ui::View view{};
+    const u32 key=begin(packet,base,hold,view);
+    prepared.store(simulated,key);
+    if(key){
+        float center[16]{};
+        shotHead(packet,base,center);
+        // Scripts may sample before hSlot43. Give them this tick's
+        // binocular head, never a head from the opposite side of a cut.
+        observe(key,packet,center);
+        const float* head=nullptr;
+        if(fp::activeNow && fp::valid && fp::node && fp::joints && fp::headIdx>=0 &&
+           fp::headIdx<fp::nJ && fp::nJ<=fp::JOINT_CAP &&
+           readable(fp::node+0x278,sizeof(float*)) && *(float**)(fp::node+0x278)==fp::joints &&
+           readable(fp::J(fp::headIdx),64)){
+            const float *joint=fp::J(fp::headIdx);
+            if(body_eye_anchor::usableHead(joint))head=joint+12;
+            else if(fp::relInit && body_eye_anchor::finitePosition(fp::anchor))head=fp::anchor;
+        }
+        fp::haikuSetView(key,center+12,head);
+    }else fp::haikuSetView(0,nullptr,nullptr);
+    g_earlyPacket=packet;g_earlyNative=nativePair || !packet.afwRender;
+    g_earlyPacketValid=g_earlyHaiku=true;
+    return true;
+}
+static scene_transition::CinematicYaw cinematicYaw; // game thread, including activity ticks without a VR render
 static void hSlot43(void *cam) {
     // BUG-64c: during a size change the swapchain thread runs RTPool_OnResize -> Cam_SetAspect -> this slot on CAM-A; no eye
     // pose belongs to that call (the main thread is blocked in the apply) -> the engine's own update only
@@ -26546,11 +28158,17 @@ static void hSlot43(void *cam) {
         u8 *cb = (u8 *)cam;
         float *w = (float *)(cb + 0x140); // rows: fwd(0..3) left(4..7) up(8..11) pos(12..15), Z-up world
         bool vr = pk.valid;
+        // Invalidate even when this update is ineligible or a writer cannot
+        // acquire the lock. An earlier view from the same tick must not leak.
+        const u64 weatherView=g_afw.load(std::memory_order_relaxed) &&
+            psysbasis::emitterLayout && psysbasis::observerLayout ? ++psysbasis::weatherRevision : 0;
+        activity_ui::View activityView{};
         { static u8 *lastCam = nullptr; static float base = 0, wrote = 0; static bool owned = false;
           float *scalar = (float *)(cb + 0x670);
           if (readable(scalar, 4)) {
             if (lastCam != cb || !owned || *scalar != wrote) base = *scalar;
             lastCam = cb;
+            if(vr && g_cfg.xr==4 && base>.15f && base<=3.f)activityView.vertical=base;
             if (vr && g_cfg.xr == 4 && std::isfinite(base) && base >= 0.2f && base <= 3.0f) {
                 const float *a = g_pairSample.ok ? g_pairSample.f[0] : pk.fov;
                 const float *b = g_pairSample.ok ? g_pairSample.f[1] : pk.fov;
@@ -26585,6 +28203,9 @@ static void hSlot43(void *cam) {
         if (poseOn) {
             const bool ctRecap = !c_world.valid || memcmp(w, c_world.last, 64) != 0; const float ctLive[3] = {w[12], w[13], w[14]};   /* 0.22.273 CUT TRACE */
             float gm[16]; memcpy(gm, cacheIn(c_world, (u64)cam, w), 64);
+            // A scripted camera may turn with the right stick while the VR
+            // body keeps its own heading. Save that camera before soV levels it.
+            memcpy(activityView.forward,gm,12); memcpy(activityView.up,gm+8,12);
             if (g_ctOn && GetTickCount64() < g_cutPicUntil.load(std::memory_order_relaxed)) cuttrace::note(g_zPhase.load() == 1, g_lockGame, ctRecap, ctLive, gm);
 #ifdef GOTVR_ISOLATED_VR_TEST
             float nativeBodyCamera[16]; memcpy(nativeBodyCamera, gm, sizeof nativeBodyCamera);
@@ -26611,7 +28232,7 @@ static void hSlot43(void *cam) {
             // tick; never feed this selected render anchor back into its filter.
             float observedAnchor[16];memcpy(observedAnchor,gm,64);
             bool retainedRenderAnchor=false;
-            if(vr && !activityBody() && fp::activeNow && g_earlyPacketValid && render_tracking::earlyOwns(earlyRenderAnchor.frame,pk.frame,g_earlyNative) &&
+            if(vr && !activityBody() && fp::activeNow && !g_earlyHaiku && g_earlyPacketValid && render_tracking::earlyOwns(earlyRenderAnchor.frame,pk.frame,g_earlyNative) &&
                pk.epoch==earlyRenderAnchor.epoch && fp::node==earlyRenderAnchor.owner &&
                readable(fp::node+0x150,64)) {
                 const float *root=(const float*)(fp::node+0x150);
@@ -26629,7 +28250,6 @@ static void hSlot43(void *cam) {
             if(retainedRenderAnchor && (g_earlyNative || g_afwAnchorHold.load()) && !activityBody())
                 hdSnap=render_tracking::anchorHold(earlyRenderAnchor.hold,earlyRenderAnchor.turn,turnSnap);
             {
-                static scene_transition::CinematicYaw cinematicYaw;
                 float headLocal[3][3], translation[3];
                 poseLocal(pk.tracking.head,headLocal,translation);
                 const float relativeYaw=atan2f(headLocal[1][0],headLocal[0][0])*57.2957795f;
@@ -26671,6 +28291,8 @@ static void hSlot43(void *cam) {
             }
             // 0.22.18: one viewHold for every composition of this update, read together with your turn total (the body and the hand targets are
             // turned by that total - a snap landing between two compositions here would have put it into one and not the other)
+            const u32 haikuStage=vr && g_earlyHaiku ?
+                activity_native::prepared.apply(g_simTicks.load(std::memory_order_relaxed),pk,gm,hdSnap,activityView) : 0;
             auto compose = [&](const GvPose *pose, float *o) {
                 memcpy(o, gm, 64);
                 if (pose) {
@@ -26686,23 +28308,49 @@ static void hSlot43(void *cam) {
                 }
                 if (m_yaw.load()) { const float a = 5.0f * 3.14159265f / 180.0f, c = cosf(a), s = sinf(a); rotateZ(o + 0, c, s); rotateZ(o + 4, c, s); rotateZ(o + 8, c, s); }
             };
-            if(vr && fp::trainingLetterboxFacing.owner.load(std::memory_order_relaxed) &&
-               fp::activeNow && fp::rigKind.load()==634 && !g_flatRender.load() &&
-               !g_cineCur.load() && !g_gameCamView.load() && !g_mythStandoff.load() &&
-               !activityBody() && (g_jinMode.load()==1 || g_jinMode.load()==9)) {
-                const u64 now=GetTickCount64(), nodeAt=fp::nodeYawAt.load();
-                const bool primary=!right && tickSimulated(pk.phase,g_afw.load()!=0,g_zPhase.load());
+            if(vr && fp::firstPersonShot.pending() && !right && tickSimulated(pk.phase,g_afw.load()!=0,g_zPhase.load())) {
+                auto &shot=fp::firstPersonShot;
+                const u64 now=GetTickCount64(), rig=fp::rigEpoch.load();
+                const int mode=g_jinMode.load();
                 const float top=reinterpret_cast<const float*>(cb+0x6A4)[3];
-                if(primary && top>0.3f && top<0.99f && nodeAt && now>=nodeAt && now-nodeAt<=150 && pk.tracking.valid) {
-                    float centre[16],delta=0; compose(&pk.tracking.head,centre);
-                    if(fp::trainingLetterboxFacing.take(fp::rigEpoch.load(),centre[0],centre[1],
-                                                       fp::nodeYawDeg.load(),g_sceneFaceLbDeg,delta)){
-                        // Publish the same turn to the drawn arms, retained eye anchor, and both eyes.
-                        vrin::userTurn(delta); hdSnap=vrin::wrap180(hdSnap+delta); turnSnap=vrin::wrap180(turnSnap+delta);
-                        vrin::headingReset=true; vrin::moveCapture(150);
-                        logf("VIEW: training first-person shot faced Jin's native heading with one %.1f degree turn",delta);
+                const bool waiting=shot.incomingHero && shot.incomingHero!=(uintptr_t)fp::hero;
+                if(!(top>0.3f && top<0.99f) || g_flatRender.load() || g_cineCur.load() ||
+                   g_gameCamView.load() || g_mythStandoff.load() || activityBody() ||
+                   (!waiting && !scene_transition::FirstPersonShot::eligible(fp::rigKind.load(),mode)))
+                    shot.owner=shot.incomingHero=0;
+                const bool ready=fp::activeNow && (mode==1 || mode==9) && pk.tracking.valid &&
+                   pk.epoch==g_renderEpoch.load() && pk.tracking.localOrigin==g_consumedLocalOrigin.load();
+                if(shot.incomingHero){
+                    // Take only an outstanding load alignment on a matching
+                    // first pose. A prior alignment already consumed it.
+                    if(now<shot.started || now-shot.started>150 || shot.incomingHero!=(uintptr_t)fp::heroPtr() ||
+                       (shot.incomingRig && shot.incomingRig!=rig))shot.incomingHero=0;
+                    else if(!waiting){
+                        shot.incomingRig=rig;
+                        if(ready && vrin::gameplayFacingReady()){
+                            shot.incomingHero=0;
+                            if(vrin::sceneFacingPending.exchange(false))shot.owner=rig;
+                        }
                     }
                 }
+                if(g_manualCenterRequested.load())shot.owner=shot.incomingHero=0;
+                if(shot.current(rig,now,g_manualBodyCenter.load(),vrin::turnAt.load()) && ready) {
+                    float centre[16],delta=0; compose(&pk.tracking.head,centre);
+                    const float actor=fp::nodeYawDeg.load();
+                    // An automatic turn must never break the look-down hold,
+                    // including the moving case with a captured movement yaw.
+                    if(g_fp.bodyStillDown && centre[2]<=-0.42261826f)shot.owner=0; // release above -25 deg
+                    if(shot.settled(now,fp::nodeYawAt.load(),actor,fp::speedMs.load()) &&
+                       !vrin::sceneFacingPending.load() && !m_recenterYaw.load() && vrin::gameplayFacingReady()){
+                        if(shot.take(rig,centre[0],centre[1],actor,g_sceneFaceLbDeg,delta)){
+                            // One turn shared by the drawn arms, retained anchor and both eyes.
+                            vrin::userTurn(delta); hdSnap=vrin::wrap180(hdSnap+delta); turnSnap=vrin::wrap180(turnSnap+delta);
+                            vrin::headingReset=true; vrin::moveCapture(150);
+                        }
+                        if(!shot.owner)logf("VIEW: first-person shot, Jin %.1f, head %.1f, game camera %.1f, turn %+.1f deg, %llu ms after entry",
+                            actor,atan2f(centre[1],centre[0])*57.2957795f,vrin::gameYaw.load(),delta,(unsigned long long)(now-shot.started));
+                    }
+                } else shot.interrupt();
             }
             if (vr) {   // 0.18.5: your forward direction for the body follow (game camera yaw + the VR turn, not the head's yaw)
                 float rf[2] = {gm[0], gm[1]}; const float n = sqrtf(rf[0] * rf[0] + rf[1] * rf[1]);
@@ -26714,16 +28362,56 @@ static void hSlot43(void *cam) {
             const bool regionView=vr && g_cfg.xr==4 && !pk.flat && pk.tracking.valid && pk.epoch==g_renderEpoch.load();
             // Capture alongside the eye, before room-scale consumption can
             // shift the reference below. Both must describe the rendered pose.
-            if(hatView||regionView)compose(&pk.tracking.head,hatCentre);
+            const bool torsoView=vr && pk.tracking.valid && !pk.flat && g_fp.bodyStillDown &&
+                                 pk.epoch==g_renderEpoch.load();
+            if(hatView||regionView||torsoView||haikuStage)compose(&pk.tracking.head,hatCentre);
+            if(weatherView && vr && pk.afwRender && !pk.nativePair && !right && fp::activeNow &&
+               m_cullHead.load() && particle_basis::afwWeatherView(g_cfg.xr,g_afw.load(),pk.flat,g_afwFixedEye,g_zPhase.load()) &&
+               pk.tracking.valid && (pk.eye==0 || pk.eye==1) && pk.ticket && pk.tracking.ticket==pk.ticket &&
+               g_pairSample.ok && g_pairSample.epoch==pk.epoch && g_pairSample.tracking.ticket==pk.ticket &&
+               pk.frame==frameCtr() && pk.epoch==g_renderEpoch.load() &&
+               pk.tracking.localOrigin==g_consumedLocalOrigin.load() &&
+               g_pairSample.tracking.localOrigin==pk.tracking.localOrigin &&
+               !memcmp(&pk.pose,&g_pairSample.e[pk.eye],sizeof(GvPose))){
+                float mate[16];compose(&g_pairSample.e[1-pk.eye],mate);
+                particle_basis::AfwEmitter update{};
+                update.origin=pk.tracking.localOrigin;update.revision=weatherView;
+                update.pair.record((uintptr_t)cb,pk.epoch,pk.frame,o+12,mate+12,g_cfg.unitsPerM,g_simTicks.load());
+                if(TryAcquireSRWLockExclusive(&psysbasis::emitterLock)){
+                    psysbasis::liveEmitter=update;
+                    ReleaseSRWLockExclusive(&psysbasis::emitterLock);
+                }
+            }
+            if(haikuStage && !right)activity_native::observe(haikuStage,pk,hatCentre);
+            fp::torsoAim.store(torsoView ? movement_policy::TorsoAim::from(hatCentre) :
+                               movement_policy::TorsoAim{INFINITY,NAN},std::memory_order_relaxed);
             if(vr && !right && pk.tracking.valid && fp::bodyTraceWanted(GetTickCount64())) {
-                float headCentre[16];compose(&pk.tracking.head,headCentre);
+                float headCentre[16];
+                if(hatView||regionView||torsoView)memcpy(headCentre,hatCentre,sizeof(headCentre));
+                else compose(&pk.tracking.head,headCentre);
                 fp::noteRenderedBody(pk.frame,pk.epoch,pk.tracking.time,headCentre
 #ifdef GOTVR_ISOLATED_VR_TEST
                                      ,nativeBodyCamera
 #endif
                                      );
             }
-            if (vr && !right && g_cfg.headPos) { GvPose z{}; z.q[3] = 1.0f; float t0[16], tx[16], ty[16], tz[16]; compose(&z, t0); z.p[0] = 1.0f; compose(&z, tx); z.p[0] = 0.0f; z.p[1] = 1.0f; compose(&z, ty); z.p[1] = 0.0f; z.p[2] = 1.0f; compose(&z, tz); wmap::set(t0 + 12, tx + 12, ty + 12, tz + 12); afwanc::note(pk.frame, t0 + 12, tx + 12, ty + 12, tz + 12); }   /* 0.19.49 the world -> room map for the world-space UI */
+            if(haikuStage && !right && !g_cfg.headPos){
+                const float zero[3]{};
+                afwanc::note(pk.frame,zero,zero,zero,zero,&activityView);
+            }
+            if (vr && !right && g_cfg.headPos) {
+                GvPose z{}; z.q[3]=1.f;
+                float t0[16],tx[16],ty[16],tz[16];
+                compose(&z,t0);
+                z.p[0]=1.f;compose(&z,tx);
+                z.p[0]=0.f;z.p[1]=1.f;compose(&z,ty);
+                z.p[1]=0.f;z.p[2]=1.f;compose(&z,tz);
+                // Keep the live gameplay map and all non-AFW paths exactly as before.
+                wmap::set(t0 + 12, tx + 12, ty + 12, tz + 12);
+                if(pk.afwRender && !pk.nativePair && !pk.flat && !m_yaw.load())
+                    afwanc::note(pk.frame,t0+12,tx+12,ty+12,tz+12,&activityView,t0,g_cfg.unitsPerM);
+                else afwanc::note(pk.frame, t0 + 12, tx + 12, ty + 12, tz + 12, &activityView);
+            }
             if(vr) {
                 // Movement and the body's follow target share the same ground heading.
                 // Roll must not steer either one; retain heading only near straight up/down.
@@ -26773,7 +28461,7 @@ static void hSlot43(void *cam) {
                     }
                 }
 
-                if(!(g_earlyPacketValid && render_tracking::earlyOwns(g_earlyPacket.frame,pk.frame,g_earlyNative) &&
+                if(g_earlyHaiku || !(g_earlyPacketValid && render_tracking::earlyOwns(g_earlyPacket.frame,pk.frame,g_earlyNative) &&
                      g_earlyPacket.epoch==pk.epoch))
                     publishTrackedBody(pk,gm,hdSnap,turnSnap,o,compose);
                 rememberEarlyAnchor(observedAnchor,pk,observedHold,turnSnap);
@@ -26790,6 +28478,7 @@ static void hSlot43(void *cam) {
                 rfix = true;
             }
             cacheOut(c_world, o);
+            part_view::camera((uintptr_t)cam,pk.eye);
             environmentRegion::publish(regionView ? environment_region::Observer::capture((uintptr_t)cam,
                 frameCtrNow(),pk.epoch,o+12,hatCentre+12,g_cfg.unitsPerM) : environment_region::Observer{});
             if(hatView){
@@ -26803,7 +28492,8 @@ static void hSlot43(void *cam) {
                 // o now carries the actual gather origin, including same-frame
                 // right-eye origin retention. The hat uses the centre head,
                 // never an IPD-offset eye or a newer asynchronous tracking read.
-                headwear::publishView(vr&&fp::activeNow&&pk.tracking.valid&&!pk.flat?(uintptr_t)fp::heroPtr():0,
+                const bool outside=haikuStage && fp::haikuExternal(fp::node,fp::nJ,pk.epoch,haikuStage);
+                headwear::publishView(vr&&!outside&&fp::activeNow&&pk.tracking.valid&&!pk.flat?(uintptr_t)fp::heroPtr():0,
                     fp::rigEpoch.load(),frameCtr(),g_renderEpoch.load(),g_zPhase.load(),hatCentre,o+12,eyeOffset,pk.eye);
             }
             // BUG-35 (0.10.2, playbook ch01 "cull-camera ownership" / CAM-002): Cam_UpdateWorld 0x8081F0 keeps a copy of
@@ -26864,6 +28554,9 @@ static void hSlot43(void *cam) {
                 if (vr && g_cfg.xr == 4 && dlss::active()) { if (render_policy::clearProjectionJitter(unjit,g_jitUnjit!=0,g_afw.load()!=0,g_dlssJitPairs,dlss::jit::state.load())) { jx = 0.0f; jy = 0.0f; dlss::jit::nUnjit++; } else dlss::jit::project(g_pairPhase, g[8], g[9], jx, jy); }   /* 0.19.50 one jitter phase per eye pair */
                 if (vr && t_camTDepth > 0 && !unjit && (!t_privateTemporal || g_afw.load() || g_zPhase.load()>=0) && g_pairPhase >= 0 && g_pairPhase <= 1) { dlss::jit::lastJx[g_pairPhase] = jx; dlss::jit::lastJy[g_pairPhase] = jy; dlss::jit::lastJc[g_pairPhase] = dlss::jit::counter(); dlss::jit::lastJFrame[g_pairPhase] = frameCtr(); dlss::jit::lastJCut[g_pairPhase] = c_engineCuts.load();   // stamp the actual raster camera; private AER reprojections also call slot 43
                     if (dlss::jit::rectLog.load() > 0) { dlss::jit::rectLog--; const float *rc = (const float *)(cb + 0x694); logf("dlss: jitter research - eye %d counter %d: sub-rect %+.6f %+.6f %+.6f %+.6f, the game's P20/P21 %+.7f %+.7f, rendered %+.7f %+.7f", g_pairPhase, dlss::jit::counter(), rc[0], rc[1], rc[2], rc[3], g[8], g[9], jx, jy); } }
+                if (vr && pk.afwRender && !pk.flat && t_camTDepth>0 && !t_privateTemporal && !unjit &&
+                    pk.phase==g_pairPhase && (u64)cam==camA() && GetCurrentThreadId()==t_tick.load(std::memory_order_relaxed))
+                    g_afwCuts.raster(pk.frame,pk.epoch,pk.phase,jx,jy,sw);
                 g[0] = 2 / (r - l); g[8] = -sw * (r + l) / (r - l) + jx;
                 g[5] = 2 / (u - d); g[9] = -sw * (u + d) / (u - d) + jy;
                 nearp::apply(g, sw, cb, vr && fp::activeNow);
@@ -28172,6 +29865,7 @@ static void onPassEnd(u8 *ctx) {
     if (rateImageEverSet.load(std::memory_order_relaxed)) clearOn(taa::listOf(ctx));
 }
 } // namespace fov
+namespace wui { static void captureCanvas(u32 frame); }
 namespace ui {
 typedef void (*FnRT)(u8 *, u8 *, int *, int); static FnRT oRT;
 typedef void (*FnSC)(u8 *, u32, u32, u32, u32); static FnSC oSC;
@@ -28192,8 +29886,27 @@ static std::atomic<u32> post{0}, lastMovie{0x80000000u}; static std::atomic<bool
 static std::atomic<u64> binds{0}, mapped{0}, scissors{0}, movieDraws{0}, flatPosts{0}, skipFlat{0}, skipNoView{0}, posts{0};
 struct Flag { u32 frame, flags; }; static Flag ring[32], uiRing[32];
 static std::atomic<u8 *> live[32];   // command contexts that currently have the UI target bound (and mapped)
-static int liveFind(u8 *c) { for (int i = 0; i < 32; i++) if (live[i].load(std::memory_order_relaxed) == c) return i; return -1; }
-static void liveAdd(u8 *c) { if (liveFind(c) >= 0) return; for (int i = 0; i < 32; i++) { u8 *z = nullptr; if (live[i].compare_exchange_strong(z, c)) return; } }
+// Context slots are still the source of truth. Publish a monotone search
+// bound on successful additions so draws without any UI target cost one load.
+static std::atomic<int> liveLimit{0};
+static int liveFind(u8 *c) {
+    if (!c) return -1;
+    const int limit=liveLimit.load(std::memory_order_acquire);
+    for (int i=0;i<limit;++i) if (live[i].load(std::memory_order_relaxed)==c) return i;
+    return -1;
+}
+static void liveAdd(u8 *c) {
+    if (!c || liveFind(c)>=0) return;
+    for (int i=0;i<32;++i) {
+        u8 *p=live[i].load(std::memory_order_relaxed);
+        if (!p && live[i].compare_exchange_strong(p,c)) {
+            int n=liveLimit.load(std::memory_order_relaxed);
+            while (n<=i && !liveLimit.compare_exchange_weak(n,i+1,std::memory_order_release,std::memory_order_relaxed)) {}
+            return;
+        }
+        if (p==c) return;
+    }
+}
 static void liveDel(u8 *c) { int i = liveFind(c); if (i >= 0) live[i].store(nullptr); }
 static bool movieNow() { return post.load() - lastMovie.load() < 8; }   // a video was drawn in the last 8 frames (hysteresis)
 // Pause (0.13.0, RE session 15): the game clock 0x141489DF0 keeps 28 time-scale "reasons" at +0x84 (Clock_SetScale
@@ -28205,6 +29918,7 @@ static float scaleOf(int ch) { return *(volatile float *)(g_base + RVA_CLOCK + 0
 static bool pausedNow() { for (int ch = 0; ch < 28; ch++) if ((pauseMask >> ch) & 1) { if (scaleOf(ch) == 0.0f) return true; } return false; }
 static std::atomic<bool> flatNow{false}, pausedTick{false}; static std::atomic<u8> worldMode{0};
 static std::atomic<bool> loadingTick{false}, titleTick{false}, practiceTitle{false}; static std::atomic<int> cropOn{0};
+static std::atomic<bool> afwTitleHud{false};
 static bool menuRaster() {
     return aer_jitter::menuRaster(titleTick.load(),pausedTick.load(),movieNow(),loadingTick.load(),worldOff.load());
 }
@@ -28261,8 +29975,9 @@ static bool letterboxNow() {   // what the UI layout itself asks (0x6E9544): dis
 // runtime -> sharp. Kill switch: hud_layer=0 / F1 -> the 0.14 panel mapping.
 static std::atomic<int> hostUiOk{0}, layerWant{1};
 static std::atomic<u8 *> probeRec{nullptr};                 // the UI texture's engine resource record
-static std::atomic<ID3D12Resource *> sh[GV_UITEX];          // shared UI images (created by pub)
-static std::atomic<SIZE_T> shRtv[GV_UITEX];                 // our RTVs on them
+// Slot GV_UITEX has only a D3D12 null RTV. It has no image to clear, read or publish.
+static std::atomic<ID3D12Resource *> sh[GV_UITEX+1];
+static std::atomic<SIZE_T> shRtv[GV_UITEX+1];
 static std::atomic<int> shReady{0}; static std::atomic<u32> shNext{0};
 // 0.18.97 (owner: "I think the ghosting might be related to the screen-space locked UI"): with the UI redirected to our layer, the engine's
 // own UI texture is never drawn or cleared any more - but the engine still blends it over the 3D picture at its UI composite. Render
@@ -28271,10 +29986,12 @@ static std::atomic<int> shReady{0}; static std::atomic<u32> shNext{0};
 // eyes see them from different places), and glossy surfaces. hud_layer_clear_game_ui = 1: the engine's UI texture is cleared to
 // transparent once per frame, the moment the first UI pass binds it (in its render-target state), before our image is bound in its place
 static std::atomic<SIZE_T> engRtv{0}; static std::atomic<int> clearEng{1}; static std::atomic<u32> engClearFrame{0}; static std::atomic<u64> engClears{0};
-struct Pend { u32 frame; int k; }; static Pend pend[32];     // frame -> image to publish (set at pass 65)
-struct KOf { u32 frame; int k; }; static KOf kOf[32];       // frame -> image the UI of that frame is drawn into (set at RV_Post)
+struct Pend { u32 frame; int k; u32 afwGen=0; }; static Pend pend[32];     // frame -> image to publish (set at pass 65)
+struct KOf { u32 frame; int k; u32 afwGen=0; bool discard=false,spill=false; u32 textureGen=0; }; static KOf kOf[32];       // frame -> image the UI of that frame is drawn into (set at RV_Post)
+static std::atomic<u64> afwClear[GV_UITEX]{};
+static u64 clearTag(u32 f,u32 gen){return (u64(gen)<<32)|f;}
 static std::atomic<u64> lBinds{0}, lCopies{0}, lSkip{0}, fadeFix{0}, rdBinds{0}, rdClears{0}, rdNoK{0}, rdOther{0}, rdHidden{0}, thrHudFrames{0};   /* 0.22.99 frames with the HUD off for a throwable */
-static std::atomic<u64> rightSkip{0};
+static std::atomic<u64> rightSkip{0}, afwHudBusy{0}, afwHudRejected{0}, afwNullBinds{0};
 static std::atomic<u32> armedFrame{0}, rdFrame{0}; static int rdFailRun = 0; static std::atomic<int> rdRefused{0};   // per-frame proof that the redirect works
 typedef void (*FnTrans)(u8 *, u8 *, int); typedef void (*FnFlush)(u8 *);
 static FnTrans fnTrans = nullptr; static FnFlush fnFlush = nullptr;   // engine functions (kept for the census; self-test stubs them)
@@ -28327,7 +30044,22 @@ static bool cineHudPanelFor(int m, bool hudBars, bool sceneEv, int on) { return 
 static bool cineHudPanel();   // below (cine, sceneBars)
 static bool cinePanel() { return cinePanelFor(mode.load(), camCut.load() != 0, g_cinePanel) || cineHudPanel(); }
 static bool layerOn() { const int m = mode.load(); return g_cfg.xr == 4 && hud.load() && (m == M_HUD || m == M_TITLE || m == M_CINEMA) && layerReady(); }
-static int kNow() { const u32 f = frameCtr(); const KOf &x = kOf[f & 31]; return x.frame == f ? x.k : -1; }
+// Render graph workers may finish in a different order. The index alone
+// stops being a writable target as soon as its frame or ownership changes.
+static int targetAt(u32 frame) {
+    const KOf x=kOf[frame&31];
+    if(x.frame!=frame || x.k<0 || x.k>afw_hud::scratch)return -1;
+    if(!x.afwGen){
+        const u32 gen=S ? (u32)S->uiGen : 0;
+        return x.k<GV_UITEX && (!x.textureGen || x.textureGen==gen) &&
+               (!S || afw_hud::ordinary(S->ui[x.k].uiAccess,gen)) ? x.k : -1;
+    }
+    if(!S || (u32)S->uiGen!=x.afwGen)return -1;
+    if(x.k==afw_hud::scratch)return x.discard ? x.k : -1;
+    const auto& s=S->ui[x.k];
+    return s.uiAccess==afw_hud::token(x.afwGen,afw_hud::Recording) &&
+           s.frame==frame && s.gen==x.afwGen && s.tex==(u32)x.k && !s.fence ? x.k : -1;
+}
 // contexts of UI passes with the UI target bound while the layer is on
 static std::atomic<u8 *> arm[32]; static std::atomic<int> armN{0};
 static int armFind(u8 *c) { if (!armN.load(std::memory_order_relaxed)) return -1; for (int i = 0; i < 32; i++) if (arm[i].load(std::memory_order_relaxed) == c) return i; return -1; }
@@ -28342,7 +30074,7 @@ static void hFlushRT(u8 *ctx) {
     { const int pass = *(int *)(ctx + 0x2A50); if (pass < 60 || pass > 65) { rdOther++; return; } }   // UI passes only, whatever happened to the arm
     u8 *att = *(u8 **)(ctx + 0x2C8);
     if (!att || *(u8 **)(att + 0x18) != probeRec.load()) { rdOther++; return; }   // colour 0 must be the UI texture (stale extra slots are dropped: we bind 1)
-    const int k = kNow(); const SIZE_T h = k >= 0 ? shRtv[k].load() : 0; GL *gl = fastList(ctx);
+    const u32 fr=frameCtr();const int k=targetAt(fr); const SIZE_T h = k >= 0 ? shRtv[k].load() : 0; GL *gl = fastList(ctx);
     if (!h || !gl) { rdNoK++; return; }
 #ifdef GOTVR_ISOLATED_VR_TEST
     // Read-only resolution discriminator: a large shared texture alone does
@@ -28361,18 +30093,25 @@ static void hFlushRT(u8 *ctx) {
           frameCtr(),*(int *)(ctx+0x2A50),(void *)gl,dlss::uiTraceCmd.load(),(void *)probeNat.load(),(void *)sh[k].load(),dlss::uiTraceColor.load(),dlss::uiTraceOutput.load());
     }
 #endif
-    { const SIZE_T eh = engRtv.load(); const u32 fr = frameCtr(); if (clearEng.load() && g_uiClearEng && eh && engClearFrame.load() != fr) { engClearFrame = fr; const float z[4] = {0, 0, 0, 0}; gl->ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE{eh}, z, 0, nullptr); engClears++; } }   // 0.18.97
+    { const SIZE_T eh = engRtv.load(); if (clearEng.load() && g_uiClearEng && eh && engClearFrame.load() != fr) { engClearFrame = fr; const float z[4] = {0, 0, 0, 0}; gl->ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE{eh}, z, 0, nullptr); engClears++; } }   // 0.18.97
     D3D12_CPU_DESCRIPTOR_HANDLE rt{h}, ds{}; const bool dep = *(u64 *)(ctx + 0x308) != 0;
     if (dep) ds.ptr = (SIZE_T)(*(u32 *)(ctx + 0x33C) * *(u32 *)(g_base + RVA_DSV_INC)) + (SIZE_T) * (u64 *)(g_base + RVA_DSV_BASE);
     gl->OMSetRenderTargets(1, &rt, TRUE, dep ? &ds : nullptr); rdBinds++; rdFrame++;
+    if(k==afw_hud::scratch)afwNullBinds.fetch_add(1,std::memory_order_relaxed);
 }
 // pass 60 pre-callback (binds the UI target, clears its depth/stencil): clear this frame's UI image to transparent
 typedef u64 (*FnUI60)(u8 *); static FnUI60 oUI60;
 static u64 hUI60(u8 *ctx) {
     const u64 r = oUI60(ctx);
     if (armFind(ctx) >= 0) {
-        const int k = kNow(); const SIZE_T h = k >= 0 ? shRtv[k].load() : 0; GL *gl = fastList(ctx);
-        if (h && gl) { const float z[4] = {0, 0, 0, 0}; gl->ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE{h}, z, 0, nullptr); rdClears++; } else rdNoK++;
+        const u32 f=frameCtr();const int k=targetAt(f); const SIZE_T h = k >= 0 ? shRtv[k].load() : 0; GL *gl = fastList(ctx);
+        if (h && gl && k==afw_hud::scratch) return r; // null RTV, no color storage
+        if (h && gl) {
+            const KOf x=kOf[f&31];const float z[4]={0,0,0,0};
+            gl->ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE{h},z,0,nullptr);
+            if(x.afwGen && k<GV_UITEX && !x.discard)afwClear[k]=clearTag(f,x.afwGen);
+            rdClears++;
+        } else rdNoK++;
     }
     return r;
 }
@@ -28381,7 +30120,7 @@ static u64 hUI60(u8 *ctx) {
 // near the top AND bottom edge opaque black across the whole width (bars), or the whole image dark and covered (a fade).
 // Three rows (3 %, 50 %, 97 % of the height) are copied at pass 65 into a readback ring and read 4 frames later. While it
 // holds the UI layer covers each eye's whole view (GV_UI_FULL) - bars at the top/bottom of the view, fades over everything.
-static ID3D12Resource *rbUi[8]; static u8 *rbMap[8]; static u32 rbFrame[8], rbPitch = 0, rbW = 0, rbH = 0; static DXGI_FORMAT rbFmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+static ID3D12Resource *rbUi[8]; static u8 *rbMap[8]; static std::atomic<u32> rbFrame[8]; static u32 rbPitch = 0, rbW = 0, rbH = 0; static DXGI_FORMAT rbFmt = DXGI_FORMAT_R8G8B8A8_UNORM;
 static std::atomic<int> cine{0}, cineFade{0}; static std::atomic<float> cineRate{0}; static std::atomic<u64> nCineFlicker{0}; static int cinePos = 0, cineNeg = 0; static std::atomic<u64> cineReads{0}, cineHits{0};
 static std::atomic<u32> histZero{0}, histPart{0}, histFull{0}, lastTop{0}, lastBot{0}, lastMid{0};
 // 0.15.2 (BUG-57b): 0.15.1 never fired - one row at 3 %/97 % with "opaque (a >= 230) and pure black" missed the thick UI bars
@@ -28429,7 +30168,8 @@ static Bands bandsOf(const u8 *m, u32 pitch, u32 w, bool ui, bool ten, int thr =
 static bool uiHit(const Bands &b) { return (b.top >= 1 && b.bot >= 1) || b.veil == NROW; }                                  // bars, or a veil over everything
 static bool sceneHit(const Bands &b) { return b.top >= 1 && b.bot >= 1 && abs(b.top - b.bot) <= 1 && b.midLit >= 4; }      // symmetric black bands, picture between
 static std::atomic<int> maxTop{0}, maxBot{0}, maxVeil{0}, sMaxTop{0}, sMaxBot{0}; static std::atomic<int> sceneBars{0}, sbarRst{0}; static std::atomic<u64> sReads{0}, sHits{0};
-static bool cineHudPanel() { return cineHudPanelFor(mode.load(), cine.load() != 0, camCut.load() != 0 || sceneBars.load() != 0, g_cineHudOnly); }
+static std::atomic<bool> afwPausePanel{false};
+static bool cineHudPanel() { return cineHudPanelFor(mode.load(), cine.load() != 0, camCut.load() != 0 || sceneBars.load() != 0 || afwPausePanel.load(), g_cineHudOnly); }
 static void amax(std::atomic<int> &a, int v) { int o = a.load(); while (v > o && !a.compare_exchange_weak(o, v)) {} }
 static void cineRead(u32 f) {   // pass 65 of frame f: the readback of frame f-4
     const u32 g = f - 4; const int s = (int)(g & 7);
@@ -28554,8 +30294,38 @@ static bool arcDrawSig() { if (g_arcSigOk < 0) { g_arcSigOk = !memcmp(g_base + G
     logf("THROW: the game's throw arc %s while a ghost weapon's aim is held (throw_hide_game_arc %d; its draw 0x6E5780 %s)", g_hideGameArc && g_arcSigOk ? "HIDDEN" : "shown", g_hideGameArc, g_arcSigOk ? "found" : "NOT found - left alone"); } return g_arcSigOk == 1; }
 static bool skipGameArc(u32 fr, bool aimHold, bool on, bool sigOk) { return on && sigOk && aimHold && fr == GV_RVA(0x6E5780); }
 static bool arcHiddenAim(bool aimHold, int gameArcMode, int arcUp) { return aimHold && !(gameArcMode && arcUp); }   // 0.22.104 the game's arc only while your free hand is up
-static void gcCount(u32 fr) { for (int i = 0; i < 96; i++) { u32 z = 0; if (gcFn[i].load() == fr) { gcN[i]++; return; } if (gcFn[i].compare_exchange_strong(z, fr)) { gcN[i]++; return; } } }
-static void gcLog() { char b[2400]; int o = 0; for (int i = 0; i < 96 && o < 2300; i++) { const u32 f = gcFn[i].load(); if (!f) break; o += snprintf(b + o, sizeof b - (size_t)o, " %x:%u", f, gcN[i].exchange(0)); } logf("BATCH CENSUS (draw fn rva:batches since the last):%s", b); }
+// Claim an empty census bin once. A locked compare-exchange on each
+// occupied nonmatching bin serializes hot draw workers unnecessarily.
+static inline bool classBin(std::atomic<u32> &slot,u32 key) {
+    u32 observed=slot.load(std::memory_order_relaxed);
+    if (!observed && slot.compare_exchange_strong(observed,key,std::memory_order_relaxed)) return true;
+    return observed==key;
+}
+// Batch discovery runs on parallel render workers. Keep the original census
+// bins and reporting order, but avoid bouncing one counter line between AFW
+// workers. The per-thread index never points into thread-local storage. A new
+// worker can safely wrap onto a still-active row, as every update is atomic.
+struct alignas(64) AfwBatchCounts {std::atomic<u32> n[96]{};};
+static AfwBatchCounts gcAfw[32];
+static std::atomic<u32> gcAfwNext{};
+static void gcCount(u32 fr) {
+    if (!fr) return;
+    for (int i=0;i<96;++i) if (classBin(gcFn[i],fr)) {
+        if(g_afw.load(std::memory_order_relaxed) && S && S->afwOn) {
+            static thread_local const u32 row=gcAfwNext.fetch_add(1,std::memory_order_relaxed)&31u;
+            gcAfw[row].n[i].fetch_add(1,std::memory_order_relaxed);
+        } else gcN[i].fetch_add(1,std::memory_order_relaxed);
+        return;
+    }
+}
+static u32 gcDrain(int bin) {
+    // A manual bcensus command must include every worker since the previous
+    // request, including any that exited or changed modes in the meantime.
+    u32 n=gcN[bin].exchange(0);
+    for(auto& row:gcAfw)n+=row.n[bin].exchange(0,std::memory_order_relaxed);
+    return n;
+}
+static void gcLog() { char b[2400]; int o = 0; for (int i = 0; i < 96 && o < 2300; i++) { const u32 f = gcFn[i].load(); if (!f) break; o += snprintf(b + o, sizeof b - (size_t)o, " %x:%u", f, gcDrain(i)); } logf("BATCH CENSUS (draw fn rva:batches since the last):%s", b); }
 // 0.22.110 research (near.txt "bdump <fn hex>" / "bphase 2" / "blog 1"; simulator): the batch objects one draw class draws - set A (phase 1) and B (phase 2);
 // blog logs the objects of B that A never had, with their first 0x180 bytes - which instance is the throw's landing ring (class 0xAB12D0, simulator 0.22.110)
 static std::atomic<u32> g_bdFn{0}; static std::atomic<int> g_bdPhase{0}; static std::atomic<u64> g_bdA[64], g_bdB[64];
@@ -28604,13 +30374,15 @@ static void hBatch(void **obj, u8 **rng) {
 static void hBatchInner(void **obj, u8 **rng) {
     u8 *ctx = rng ? rng[0] : nullptr;
     { void **vt0 = obj ? *(void ***)obj : nullptr; void *d0 = vt0 ? vt0[8] : nullptr; const u32 f0 = d0 ? (u32)((u8 *)d0 - g_base) : 0; gcCount(f0); if (f0 && f0 == g_bdFn.load() && g_bdPhase.load()) bdNote(obj); if (f0 == GV_RVA(0xAB12D0)) { const bool ah = vrin::gwFreezeView.load() != 0 || vrin::gwTestKind.load() > 0; if (!ah) ringBaseNote((u64)obj);
-          else if (ringSkip((u64)obj, true, arcHiddenAim(true, vrin::gwGameArcMode.load(), vrin::gwArcUp.load()), g_hideRing != 0)) { nRingSkipped++;
+          else if (ringSkip((u64)obj, true, arcHiddenAim(true, vrin::gwGameArcMode.load(), gwr::gameArcUp()), g_hideRing != 0)) { nRingSkipped++;
               static int t = 0; if (t++ < 4 && readable((u8 *)obj, 0x30)) logf("THROW: the landing spot not drawn (class 0xAB12D0 object %p, +0x20 %08x %08x - new since the aim began)", (void *)obj, *(u32 *)((u8 *)obj + 0x20), *(u32 *)((u8 *)obj + 0x24)); return; } } for (auto &b : g_bskip) { const u32 sk = b.load(); if (sk && f0 == sk) return; }
-      if (f0 == GV_RVA(0x6E5780) && skipGameArc(f0, arcHiddenAim(vrin::gwFreezeView.load() != 0 || vrin::gwTestKind.load() > 0, vrin::gwGameArcMode.load(), vrin::gwArcUp.load()), g_hideGameArc != 0, arcDrawSig())) { nArcSkipped++; return; } }   // 0.22.104 drawn while your free hand is up
+      if (f0 == GV_RVA(0x6E5780) && skipGameArc(f0, arcHiddenAim(vrin::gwFreezeView.load() != 0 || vrin::gwTestKind.load() > 0, vrin::gwGameArcMode.load(), gwr::gameArcUp()), g_hideGameArc != 0, arcDrawSig())) { nArcSkipped++; return; } }   // 0.22.104 drawn while your free hand is up
     if (!ctx || liveFind(ctx) < 0) { oBatch(obj, rng); return; }
     void **vt = obj ? *(void ***)obj : nullptr; void *draw = vt ? vt[8] : nullptr;
     const u32 fr = draw ? (u32)((u8 *)draw - g_base) : 0;
-    for (auto &c : bcls) { u32 z = 0; if (c.fn.load() == fr) { c.n++; break; } if (c.fn.compare_exchange_strong(z, fr)) { c.n++; break; } }
+    if (fr) for (auto &c : bcls) if (classBin(c.fn,fr)) {
+        c.n.fetch_add(1,std::memory_order_relaxed); break;
+    }
     if (draw != (void *)(g_base + RVA_UI_WORLDDRAW)) { oBatch(obj, rng); return; }
     const int *r = (const int *)(ctx + 0x2948);
     if (r[2] > r[0] && r[3] > r[1]) {   // whole frame for the world-anchored elements
@@ -28632,11 +30404,13 @@ static u64 hP65(u8 *ctx) {
         // fail closed (playbook: prove the fallback draws): UI binds armed but none redirected for 30 frames -> the 0.14 panel
         if (armedFrame.load() > 1 && rdFrame.load() == 0) { if (++rdFailRun >= 30 && !rdRefused.exchange(1)) logf("UI layer: the redirect is not taking effect (30 frames with UI binds, none redirected) -> HUD back on the 0.14 panel (F1 retries)"); }
         else if (rdFrame.load()) rdFailRun = 0;
-        const int k = kNow(); GL *gl = fastList(ctx); const u32 f = frameCtr();
+        const u32 f=frameCtr();const int k=targetAt(f); GL *gl = fastList(ctx);
         // BUG-59: world-anchored prompts ("E: mount") are placed with THIS eye's view; xr=4 alternates eyes per frame, so
         // left/right images alternated by the eye offset -> the prompt jittered on the still panel. Only left-eye frames publish.
-        if (cur.ok && cur.eye == 1) rightSkip++;
-        else if (k >= 0 && gl) { pend[f & 31] = {f, k}; cineCopy(gl, sh[k].load(), f); cineRead(f); lCopies++; } else rdNoK++;
+        const KOf target=kOf[f & 31];
+        if(target.frame==f && target.spill)afwHudBusy++;
+        else if(target.afwGen ? target.discard : cur.ok && cur.eye==1)rightSkip++;
+        else if (k >= 0 && gl) { pend[f & 31] = {f, k, target.afwGen}; cineCopy(gl, sh[k].load(), f); cineRead(f); lCopies++; } else rdNoK++;
     }
     if (liveFind(ctx) >= 0) {
         const int *r = (const int *)(ctx + 0x2948);
@@ -28666,14 +30440,53 @@ static bool subsOnHud(u32 uf) {
     const bool y = wristYields(toHud, panel, now, subSeenAt.load()); if (y) subWristFrames++;
     return y;
 }
+// The hot-spring question is a complete native text layout. It is not
+// the generic "use" action or an occurrence of the cutscene launch shared
+// with the beach. Collect its frame, never pointers into the text renderer.
+// Workers can draw the next image before Present consumes this one.
+// The action that starts the bath is also used elsewhere. The native
+// reflection poll (or its localized title) positively identifies this use.
+// Keep camera ownership during the quiet animation after answering, but
+// never carry choice controls or the question into that animation.
+static void rememberSpring(bool question){
+    if(g_playFlat || g_jinMode.load()!=7 || vrin::scoutUse() || vrin::manualThird())return;
+    const u64 use=vrin::lookUse.load();
+    if(question){
+        g_springQuestionUse.store(use);
+        g_springQuestionTime.store(GetTickCount64());
+    }
+    if(g_springCameraUse.load()!=use && (g_cineCur.load() ||
+       scene_transition::interactiveScene(7,g_jinActId.load(),g_jinAct.load() && !g_jinActStopAt.load()))){
+        if(g_springCameraUse.exchange(use)!=use)
+            logf("WORLD UI: hot spring reflection, retaining native shot for use %llu",(unsigned long long)use);
+    }
+}
+static std::atomic<u64> springMarks[32]{};
+static thread_local bool subtitleDraw=false;
+static bool watchSpring() {
+    return S && S->wuiOn && !g_playFlat && !subtitleDraw && !pausedTick.load() &&
+           !titleTick.load() && !loadingTick.load() && !flat() && worldMode.load()==2 &&
+           (mode.load()==M_HUD || mode.load()==M_CINEMA);
+}
+static void springSeen() {
+    rememberSpring(true);
+    const u32 f=frameCtr();
+    springMarks[f&31].store((GetTickCount64()<<32)|f,std::memory_order_release);
+}
+static void springPoll(){
+    if(watchSpring())springSeen();
+}
 static u32 uiFlagsWanted();
 static u64 hP65Post(u8 *ctx) {
     using namespace subtitle_route;
     const u8 *mgr = g_base + GV_RVA(0x18057B0); const int on = *(const int *)mgr, lines = *(const int *)(mgr + 0x1C8);
     if (!ctx || on != 1 || lines <= 0) return oP65Post(ctx);   // no subtitle line: nothing touched
     const u32 f = frameCtr(); const Flag fr = uiRing[f & 31]; const u32 uf = fr.frame == f ? fr.flags : uiFlagsWanted();   // this frame's entry once endPost has written it
-    const Why w = armFind(ctx) >= 0 ? NotPass65 : decide(g_subsHud != 0, on, lines, *(const int *)(ctx + 0x2A50), layerOn(), kNow() >= 0 && shRtv[kNow()].load() != 0, uf);
+    const int k=targetAt(f);
+    const Why w = armFind(ctx) >= 0 ? NotPass65 : decide(g_subsHud != 0, on, lines, *(const int *)(ctx + 0x2A50), layerOn(), k >= 0 && shRtv[k].load() != 0, uf);
     subWhy[w]++; u64 r;
+    const bool wasSubtitle=subtitleDraw;
+    subtitleDraw=true;
     if (w == ToHud) {
         const u64 b0 = rdBinds.load(), o0 = rdOther.load(), k0 = rdNoK.load();
         armAdd(ctx); ctx[0x340] |= 1;
@@ -28681,6 +30494,7 @@ static u64 hP65Post(u8 *ctx) {
         armDel(ctx); ctx[0x340] |= 1;
         if (rdBinds.load() != b0) subBound++; else { subUnbound++; if (rdOther.load() != o0) subOther++; if (rdNoK.load() != k0) subNoK++; }
     } else r = oP65Post(ctx);
+    subtitleDraw=wasSubtitle;
     const u64 now = GetTickCount64(); u64 at = subLogAt.load();
     if (now - at > 10000 && subLogAt.compare_exchange_strong(at, now)) {
         char b[400]; int n = 0; b[0] = 0;
@@ -28721,6 +30535,8 @@ static float yawOf(const float *q) { const float fx = -2.0f * (q[0] * q[2] + q[3
 // hud_follow_deg away for 0.5 s it eases back in front of you (hud_follow_speed); it follows your head position (you
 // can not walk away from it) and stays gravity-aligned. F11 or entering a new context re-centres it at once.
 static u32 wOrigin=0;
+static uint8_t wPanelSerial=0,wReach=0;
+static int16_t wFollowRate32=0;
 static float wYaw = 0; static u64 wLastMs = 0, wAwaySince = 0; static bool wEasing = false;
 static void follow(bool entered) {
     GvPose h{}; u32 ok = 0,origin=0;
@@ -28729,12 +30545,40 @@ static void follow(bool entered) {
     static LONG rc = 0; const LONG nrc = S->theaterRecenter;
     const float yh = yawOf(h.q); const u64 now = GetTickCount64(); const float dt = wLastMs ? fminf((float)(now - wLastMs) * 0.001f, 0.1f) : 0.0f; wLastMs = now;
     const bool pr = placeReq.exchange(0) != 0;
-    if (!wp.on || entered || nrc != rc || pr) { rc = nrc; wYaw = yh; wEasing = false; wAwaySince = 0; if (!wp.on || entered || pr) logf("UI: panel placed in the room in front of you (yaw %.1f deg)%s", yh * 57.29578f, pr ? " - HUD gesture" : ""); }
+    wFollowRate32=0;wReach=0;
+    if (!wp.on || entered || nrc != rc || pr) {
+        if(!++wPanelSerial)++wPanelSerial; // explicit placement, even during a turn
+        rc = nrc; wYaw = yh; wEasing = false; wAwaySince = 0; if (!wp.on || entered || pr) logf("UI: panel placed in the room in front of you (yaw %.1f deg)%s", yh * 57.29578f, pr ? " - HUD gesture" : ""); }
+    // Looking past vertical flips projected forward by 180 degrees even
+    // when the wearer never turned. Stop automatic AFW room following
+    // inside the last 10 degrees, as for the movement heading. Explicit
+    // placement and manual recenter above still use the requested heading.
+    else if(S->afwOn && fabsf(2.f*(h.q[0]*h.q[3]-h.q[1]*h.q[2]))>.98480775f) {
+        wEasing=false;
+        wAwaySince=0;
+    }
     else {
         float dy = yh - wYaw; while (dy > 3.14159265f) dy -= 6.2831853f; while (dy < -3.14159265f) dy += 6.2831853f;
         const float lim = g_ui.followDeg / 57.29578f;
         if (fabsf(dy) > lim) { if (!wAwaySince) wAwaySince = now; if (now - wAwaySince > 500) wEasing = true; } else wAwaySince = 0;
-        if (wEasing) { const float step = g_ui.followSpeed / 57.29578f * dt; if (fabsf(dy) <= step || fabsf(dy) < 2.0f / 57.29578f) { wYaw = yh; wEasing = false; } else wYaw += dy > 0 ? step : -step; }
+        if (wEasing) {
+            const float step = g_ui.followSpeed / 57.29578f * dt;
+            if (fabsf(dy) <= step || fabsf(dy) < 2.0f / 57.29578f) { wYaw = yh; wEasing = false; }
+            else {
+                // Even a zero-duration game tick belongs to the turn. AFW
+                // displays its motion at the XR rate. Keep the original yaw
+                // for the room lock, in-eye path and legacy hosts.
+                if(S->afwOn && g_ui.followSpeed>=10.f && g_ui.followSpeed<=720.f){
+                    const int rate=int(g_ui.followSpeed*32.f+.5f);
+                    wFollowRate32=int16_t(dy>0 ? rate : -rate);
+                    // Quarter-ms of travel to this sample's target, rounded
+                    // down. 1 is zero travel and 0 means no active command.
+                    const float speed=rate*(1.f/(32.f*57.2957795f));
+                    wReach=uint8_t(1+int(fminf(240.f,4000.f*(fabsf(dy)-step)/speed)));
+                }
+                wYaw += dy > 0 ? step : -step;
+            }
+        }
     }
     const float d = g_ui.hudDist;
     wp.P[0] = h.p[0] - sinf(wYaw) * d; wp.P[1] = h.p[1] - d * tanf(g_ui.hudDown / 57.2957795f); wp.P[2] = h.p[2] - cosf(wYaw) * d;
@@ -28752,7 +30596,20 @@ static void beginPost() {   // game thread, main view, before its render graph i
     post++; posts++;
     for (auto &a : arm) a.store(nullptr); armN = 0;   // pass contexts are pooled and reused next frame: no arm survives a frame
     armedFrame = 0; rdFrame = 0;
-    if (layerOn()) { const u32 f = frameCtr(); kOf[f & 31] = {f, (int)(shNext++ % GV_UITEX)}; }   // this frame's UI image (its UI passes run after this)
+    if (layerOn() && S) {
+        const u32 f=frameCtr();
+        const bool afw=S->afwOn && g_cur.afwRender;
+        const bool reference=g_cur.frame==f && g_cur.valid && !g_cur.flat && g_cur.eye==0;
+        const u32 textureGen=(u32)S->uiGen,gen=afw ? textureGen : 0;
+        const bool privateRT=afw && shRtv[afw_hud::scratch].load();
+        const int k=afw_hud::begin(*S,afw,reference,f,shNext.load(),privateRT);
+        const bool discard=afw && (k<0 || k==afw_hud::discardIndex(privateRT));
+        if(k>=0 && !discard){
+            shNext=(u32)k+1;
+            if(gen)afwClear[k]=0;
+        }
+        kOf[f & 31]={f,k,gen,discard,discard && reference,textureGen};
+    }
     worldMode = *(volatile u8 *)(r1::frameObj() + 0x80F09); worldOff = worldMode.load() == 0;
     View v{}; const FramePkt &k = g_cur;
     if (g_cfg.xr == 4 && k.valid && k.eye >= 0 && k.eye < 2) {
@@ -28770,7 +30627,8 @@ static void beginPost() {   // game thread, main view, before its render graph i
 }
 // 29 Nov the HUD's presentation for a frame: endPost below stores it; the subtitle step (hP65Post) asks too, as it can run before endPost
 // has written this frame's entry.
-static u32 uiFlagsWanted() {
+static u32 uiFlagsWanted(bool& noMarkers) {
+    noMarkers=false;
     if (!layerOn()) return 0;
     u32 uf = 0; const float fa = *(volatile float *)(g_base + RVA_FADE + 0xC);   // the game's own fade (pass 65) covers the UI on the monitor
     if (!(fa > 0.3f)) uf = mode.load() == M_CINEMA && !cinePanel() ? GV_UI_FULL : (mode.load() == M_TITLE || g_ui.follow) ? GV_UI_WORLD : GV_UI_HEAD;
@@ -28780,8 +30638,21 @@ static u32 uiFlagsWanted() {
     // pieces (the middle of the picture on your bow's line, the arrow type / count by your bow hand); host 0.16.8
     if (uf && !suppressCutouts.load() && mode.load() == M_HUD && bowPanelOff(vrin::bowAimOk.load() != 0, g_ui.bowNoPanel != 0)) uf |= GV_UI_NOPANEL;
     // 0.22.99 (owner: "you need to fully cut out the HUD when I'm throwing something"): a throwable in a hand / its throw - no panel (wui::publish drops its pieces too)
-    if (uf && !suppressCutouts.load() && mode.load() == M_HUD && vrin::thrHudNow()) uf |= GV_UI_NOPANEL;
+    if (uf && !suppressCutouts.load() && mode.load() == M_HUD && vrin::thrHudNow()) {
+        uf |= GV_UI_NOPANEL;noMarkers=true;
+    }
     return uf;
+}
+static u32 uiFlagsWanted() {bool ignored;return uiFlagsWanted(ignored);}
+// Activity ownership is decided on the game thread. The text draw can
+// execute either side of endPost, so finish the spring check at publication.
+struct ActivityFrame { u32 frame=0; bool haiku=false, eligible=false; float aspect=0,degrees=0; bool noMarkers=false; };
+static ActivityFrame activityFrames[32];
+static afw_hud::Layout imageLayout(u32 frame){
+    const auto& m=activityFrames[frame&31];
+    if(m.frame!=frame)return {};
+    const float native=S && S->uiH ? float(S->uiW)/S->uiH : 0.f;
+    return {m.degrees,m.aspect==0.f ? native : m.aspect};
 }
 static void endPost() {   // game thread: the flat-context decision for this frame's published image
     const u32 f = frameCtr(); const bool fl = flat(), mv = movieNow(); if (fl) flatPosts++;
@@ -28790,29 +30661,78 @@ static void endPost() {   // game thread: the flat-context decision for this fra
     const float an = rsz::ana.load(); if (S) S->dispAspect = an;
     const bool sq = rsz::want.load() > 0 && !(an > 0.5f);
     ring[f & 31] = {f, (practiceTitle.load()&&!mv?GV_SLOT_PRACTICE_TITLE:0u) | (fl ? (GV_SLOT_THEATER | ((crop || sq) && mv ? GV_SLOT_CROP169 : 0u) | (g_flatRender.load() ? GV_SLOT_FLAT : 0u)) : 0u)};
-    u32 uf = 0;
+    u32 uf = 0;bool noMarkers=false;
     if (layerOn()) {
         const float fa = *(volatile float *)(g_base + RVA_FADE + 0xC);   // the game's own fade (pass 65) covers the UI on the monitor
         if (fa > 0.3f) rdHidden++;
-        uf = uiFlagsWanted();   // 29 Nov the rules themselves are in uiFlagsWanted (one copy: the subtitle draw asks the same question)
+        uf = uiFlagsWanted(noMarkers);   // 29 Nov the rules themselves are in uiFlagsWanted (one copy: the subtitle draw asks the same question)
         if (subsOnHud(uf)) uf |= GV_UI_SUBS;   // 29 Nov (owner): while subtitles are up the wrist health is neither cut out of the panel nor shown on the wrist
-        if (uf && !suppressCutouts.load() && mode.load() == M_HUD && vrin::thrHudNow()) thrHudFrames++;
+        if (noMarkers)++thrHudFrames;
         // 0.18.5 (owner: "it is too big for me to see ... the hud should be in the smaller, world locked mode"): the gesture no longer
         // enlarges the HUD or locks it to the head. It places the normal room-fixed panel straight in front of you (ui::placeReq,
         // taken by follow()) and the default gesture's touchpad swipe-up makes the game show the objective on it.
         if (S) S->hudDeg = hudDeg.load();
     }
+    // A Haiku member takes precedence over a stale standoff/bars hint.
+    // A menu, movie, loading shot or authored fade remains wholly native.
+    const bool eligible=uf && !fl && !mv && watchSpring();
+    const bool haiku=eligible && g_activityMode.load()==scripted_activity::Haiku &&
+                     haiku_timing::current(GetTickCount64(),g_activityAt.load());
+    activityFrames[f&31]={f,haiku,eligible,an,hudDeg.load(),noMarkers};
+    if(!eligible || haiku)springMarks[f&31].store(0,std::memory_order_relaxed);
     // Stamp both consumers with one decision before publishing this HUD frame.
-    const bool intact = suppressCutouts.load();
+    const bool afwMenu = !fl && !mv && S && S->afwOn && (pausedTick.load() || afwTitleHud.load());
+    const bool intact = suppressCutouts.load() || afwMenu;
     uf = gvUiPublishFlags(uf, intact);
+    // The host may receive the menu after play has resumed. Tie the
+    // black-key exception to this specific intact menu image.
+    if ((uf & GV_UI_INTACT) && afwMenu)
+        uf |= GV_UI_AFW_PAUSE;
     cutoutBlockFrame[f & 31] = intact ? (u64)f + 1 : 0;
     uiRing[f & 31] = {f, uf};
+    if(uf && !intact && !fl && !mv && !(uf&GV_UI_FULL))::wui::captureCanvas(f);
     static int was = -1; const int st = (fl ? 1 : 0) | (mv ? 2 : 0) | (worldMode.load() << 2) | (pausedTick.load() ? 64 : 0);
     if (st != was) { logf("UI: %s (video=%d, paused=%d, world mode=%u, theatre setting=%s, flat render=%d)", fl ? "FLAT CONTEXT -> theatre screen" : "3D -> HUD panel", mv, (int)pausedTick.load(), worldMode.load(),
                           theaterMode.load() == 1 ? "always" : theaterMode.load() == 2 ? "never" : "auto", (int)g_flatRender.load()); was = st; }
 }
 static u32 flagsOf(u32 frame) { const Flag &x = ring[frame & 31]; return x.frame == frame ? x.flags : 0u; }
 static u32 uiFlagsOf(u32 frame) { const Flag &x = uiRing[frame & 31]; return x.frame == frame ? x.flags : 0u; }
+// Present thread only. Keep the intact image, WUI cut mask and plane
+// inseparable, including a text job that ran after the game's endPost.
+static u32 activityFlags(u32 frame,const FramePkt& pk,activity_ui::Canvas& panel){
+    static activity_ui::Lock lock;
+    const auto meta=activityFrames[frame&31];
+    const u32 uf=uiFlagsOf(frame);
+    const bool eligible=meta.frame==frame && meta.eligible && uf && S && S->wuiOn &&
+        pk.valid && !pk.flat && pk.frame==frame && pk.tracking.valid &&
+        pk.tracking.localOrigin!=UINT32_MAX && !(flagsOf(frame)&(GV_SLOT_THEATER|GV_SLOT_FLAT));
+    bool spring=false;
+    // A stereo pair may draw the heading on one pass only. Never borrow
+    // from a later image, a pause, a hidden frame or a previous activity.
+    if(eligible && !meta.haiku)for(u32 offset=0;offset<=2;++offset){
+        const u32 f=frame-offset;
+        const auto prior=activityFrames[f&31];
+        if(prior.frame!=f || !prior.eligible || prior.haiku)break;
+        const u64 mark=springMarks[f&31].load(std::memory_order_acquire);
+        if(mark && activity_ui::question(mark,frame,u32(GetTickCount64()))){spring=true;break;}
+    }
+    const auto kind=activity_ui::choose(eligible,meta.haiku,spring);
+    if(!kind){lock.clear();return uf;}
+    afwanc::Anc image{}; activity_ui::View camera{}; afwm::Anc map{}; afwm::Pose head{};
+    if((wmap::frameAnchor.load() || meta.haiku) && afwanc::get(frame,image,&camera)){
+        memcpy(map.o,image.o,12);memcpy(map.L,image.L,36);map.ok=true;
+    }
+    memcpy(head.p,pk.tracking.head.p,12);memcpy(head.q,pk.tracking.head.q,16);
+    const float aspect=meta.aspect>.5f ? meta.aspect : S->uiH ? float(S->uiW)/S->uiH : 16.f/9.f;
+    const activity_ui::Context id{frame,pk.epoch,pk.tracking.localOrigin,u32(S->theaterRecenter),kind};
+    const bool entering=lock.last.kind!=kind || lock.last.epoch!=id.epoch || lock.last.origin!=id.origin;
+    const float angle=S->afwOn ? imageLayout(frame).angle(S->hudDeg) : S->hudDeg;
+    if(!lock.canvas(id,head,map,camera,aspect,S->hudDist,angle,S->hudDown,panel))return uf;
+    cutoutBlockFrame[frame&31]=u64(frame)+1;
+    if(entering)logf("WORLD UI: %s frame %u epoch %u origin %u, %.2f x %.2f m, game vfov %.3f, map %u",
+        kind==activity_ui::Haiku?"haiku":"hot spring",frame,id.epoch,id.origin,panel.width,panel.height,camera.vertical,unsigned(map.ok));
+    return GV_UI_WORLD|GV_UI_INTACT|(uf&GV_UI_SUBS)|(kind==activity_ui::Haiku?GV_UI_HAIKU:GV_UI_SPRING);
+}
 } // namespace ui
 // 0.22.257 (owner, 16 Nov: "I TOLD YOU TO NOT LET THE PLAYER HOLD A SWORD DURING A LETTERBOX SCENE JUST UNEQUIP IT EVEN IF THE PLAYER IS STILL HOLDING GRAB"; his
 // log: the katana drawn at 108151140, the cutscene's bars from 108169546 to 108192218 with it still in his hand): a cutscene with the game's letterbox bars
@@ -28831,6 +30751,24 @@ bool vrin::trainingCinematic() {
 // Explicit player choice, independent of scripted camera ownership.
 static std::atomic<bool> g_manualThird{false};
 bool vrin::manualThird() {return g_manualThird.load() && !fp::on.load() && !g_playFlat && g_cfg.xr==4;}
+static bool inWorldChoice(){
+    return S && !g_playFlat && g_cfg.xr==4 && !vrin::manualThird() && !g_flatRender.load() &&
+        !ui::flat() && !ui::pausedTick.load() && !ui::titleTick.load() && !ui::loadingTick.load() &&
+        ui::worldMode.load()==2 && (ui::mode.load()==ui::M_HUD || ui::mode.load()==ui::M_CINEMA);
+}
+bool vrin::springChoiceInput(){
+    const u64 stamp=g_springQuestionTime.load();
+    return stamp && g_jinMode.load()==7 && g_springQuestionUse.load()==lookUse.load() &&
+        GetTickCount64()-stamp<=120 && !scoutUse() && inWorldChoice();
+}
+bool vrin::haikuChoiceInput(){
+    return g_activityMode.load()==scripted_activity::Haiku && haiku_timing::current(GetTickCount64(),g_activityAt.load()) &&
+        inWorldChoice();
+}
+bool vrin::haikuGazeInput(){
+    return activity_native::installed.load() && !activity_native::fallback.load() &&
+        haikuChoiceInput() && S->wuiOn && ui::layerOn();
+}
 bool vrin::canSwitchCamera() {
     const int camera=g_gameCamView.load();
     return !g_playFlat && g_cfg.xr==4 && !ui::pausedTick.load() && !activityBody()
@@ -28962,6 +30900,7 @@ static bool padImpl(DWORD, u8 *st, bool realOk) {
     if (mag(v.sThumbLX, v.sThumbLY) > mag(g.sThumbLX, g.sThumbLY)) { g.sThumbLX = v.sThumbLX; g.sThumbLY = v.sThumbLY; }
     if (mag(v.sThumbRX, v.sThumbRY) > mag(g.sThumbRX, g.sThumbRY)) { g.sThumbRX = v.sThumbRX; g.sThumbRY = v.sThumbRY; }
     if(!nativePad&&ladder_policy::blockMovement(activityBody(),ladderBody())&&!flat){g.sThumbLX=g.sThumbLY=0;if(g_activityMode.load()!=scripted_activity::Haiku)g.sThumbRX=g.sThumbRY=0;}
+    if(!nativePad)filterChoiceSticks(g,v);
     if(tutorialPadActive && tutorialPadSession==tutorial_trace::serial.load())tutorialTracePad(v,g,realOk,built,flat,cinematic,fm,false);
     if (memcmp(&g, &last, sizeof g)) { last = g; packet++; }
     if (guardOnlyInput && (g.wButtons & XB_X)) guardButtonReadUntil=guardEnd;
@@ -29079,6 +31018,7 @@ static void activityTick() {
     }
     AcquireSRWLockExclusive(&g_activityLock);
     const auto kind=g_activityState.observe(o);const auto member=g_activityState.held;const auto pairedAction=g_activityState.pairedHero;
+    const bool atStand=kind==scripted_activity::Bamboo && g_activityState.standActive();
     if(!hero || (o.valid&&!o.alive) || ui::worldMode.load()!=2)g_ladderActions.reset();
     const bool ladder=g_travOn&&!g_playFlat&&o.valid&&o.alive&&!ui::flat()&&kind!=scripted_activity::Cutscene&&g_ladderActions.active((uintptr_t)hero);
     ReleaseSRWLockExclusive(&g_activityLock);
@@ -29098,6 +31038,10 @@ static void activityTick() {
     static int old=-1;static u8 *oldHero=nullptr;static uintptr_t oldMember=0;static int oldKey=0;static scripted_activity::Facing facing;static u64 last=0;
     const u64 now=GetTickCount64();
     if(old!=(int)kind || oldHero!=hero || oldMember!=member.actor || oldKey!=member.key){
+        if(oldHero!=hero){
+            g_springCameraUse=0;g_springQuestionTime=0;g_springQuestionUse=0;
+        }
+        if(old==scripted_activity::Haiku || kind==scripted_activity::Haiku)activity_native::reset();
         vrin::bleedUntil=0;
         if(!g_playFlat && hero && hero!=oldHero)vrin::sceneFacingPending=true;
         logf("SCRIPT ACTIVITY: %d -> %d hero=%p member=%p key=%d native_pair=%d action=%llx%s",old,(int)kind,hero,(void*)member.actor,member.key,pairedAction.object?1:0,(unsigned long long)pairedAction.id,g_playFlat?" [shadow only]":"");
@@ -29152,8 +31096,13 @@ static void activityTick() {
         g_cineCur=cineCur?1:0;
         // Mode-6 training scenes have no scripted Cutscene membership. Their
         // exit needs the same deferred facing handoff once gameplay is ready.
-        if(leaving&&!g_playFlat)vrin::sceneFacingPending=true;
+        if(leaving&&!g_playFlat && !fp::firstPersonShot.deferExit())vrin::sceneFacingPending=true;
     }
+    // A scene can end and another begin during flat loading, with no
+    // intervening stereo draw. Keep the same reference across overlapping
+    // native and registered ownership, independent of letterbox visibility.
+    cinematicYaw.commit(!g_playFlat && (cineCur || cut),
+        cut && o.valid && kind==scripted_activity::Cutscene ? o.scene : 0);
     const auto effective=cut?scripted_activity::Cutscene:(kind==scripted_activity::Cutscene?scripted_activity::None:kind);
     // The HUD follows both sides of the black-frame handshake. A mode-6 shot
     // can already be visible before the first letterbox or native scene tag.
@@ -29163,6 +31112,21 @@ static void activityTick() {
     if(S&&!g_playFlat){InterlockedExchange(&S->sceneFadeRequest,(LONG)pubReq);
         if(cut==cutTarget&&cineCur==cineT&&g_mountReleased.load()==mountReq&&g_crawlReleased.load()==crawlReq)InterlockedExchange(&S->sceneFadeApplied,(LONG)pubReq);}
     if(!g_playFlat&&g_activityMode.load()==scripted_activity::Cutscene&&effective!=scripted_activity::Cutscene)vrin::sceneFacingPending=true;
+    // The input and camera hooks already publish the native view before
+    // scripted first-person replacement and the final heading after it.
+    static scripted_activity::StandView stand;
+    bool readRight=false;
+    if(atStand&&effective==scripted_activity::Bamboo&&!g_playFlat&&!manualPadView&&
+       !o.scene&&!o.standoff&&o.valid&&o.alive&&!ui::flat()&&ui::worldMode.load()==2&&
+       fp::activeNow&&vrin::gameYawOk.load()&&vrin::headYawOk.load()&&
+       fabsf(vrin::headPitchNow.load())<76.f){
+        readRight=stand.update(o.hero,member.actor,member.key,now,vrin::camFwdW[0].load(),
+                               vrin::camFwdW[1].load(),vrin::headYawNow.load());
+        if(readRight&&!g_standReadRight.load())
+            logf("BAMBOO: first-person row reversed, read from right (game %.0f, head %.0f degrees, key %d). Native button order kept",
+                 vrin::gameYaw.load(),vrin::headYawNow.load(),member.key);
+    }else stand={};
+    g_standReadRight.store(readRight,std::memory_order_relaxed);
     g_activityMode=g_playFlat?scripted_activity::None:effective;
 }
 static void uiDecide() {
@@ -29183,7 +31147,8 @@ static void uiDecide() {
         static u64 blackSince = 0; static bool black = false; const u64 now = GetTickCount64();
         if (wm == 2 && alpha > 0.996f) { if (!blackSince) blackSince = now; if (now - blackSince > 150) black = true; } else { blackSince = 0; if (alpha < 0.99f || wm != 2) black = false; }
         bool title = false; float cp[3] = {0, 0, 0}, fov = 0;
-        { u64 a = camA(); if (isCam(a)) { const float *w = (const float *)(a + 0x140); cp[0] = w[12]; cp[1] = w[13]; cp[2] = w[14]; fov = *(const float *)(a + 0x670); } }
+        uintptr_t titleCamera = 0;
+        { u64 a = camA(); if (isCam(a)) { const float *w = (const float *)(a + 0x140); cp[0] = w[12]; cp[1] = w[13]; cp[2] = w[14]; fov = *(const float *)(a + 0x670); titleCamera = (uintptr_t)a; } }
         // 0.22.61 (owner: "make sure when the player goes back to the main menu screen after playing, it renders on flat screen (like it does when you first
         // enter the game), not full 3D"): after quitting a game the title camera comes back with a narrower field of view (0.718 - it was matched to 0.789
         // only) and a hero in the world (see titleWorld); a world with no hero for 300 ms in world mode 2 (the start screen, the staging world at boot) too
@@ -29197,6 +31162,12 @@ static void uiDecide() {
         const float titleDx=cp[0]-5907.f,titleDy=cp[1]-3490.f,titleDz=cp[2]-17158.f;
         ui::practiceTitle = ui::titleWorld(wm,titleDx*titleDx+titleDy*titleDy+titleDz*titleDz,fov,0) &&
             !loading&&!black&&alpha<.25f&&!ui::movieNow()&&!ui::pausedTick.load();
+        // With theatre off, the title's Load Game rows overlap the wrist extraction.
+        // Match only the measured title camera. Read through our own FOV widening
+        // without changing the title, practice, input or theatre state machines.
+        const float titleD2 = titleDx*titleDx+titleDy*titleDy+titleDz*titleDz;
+        ui::afwTitleHud = S && S->afwOn && titleCamera && wm==2 && titleD2<300.f*300.f &&
+            ui::titleWorld(wm,titleD2,psysfov::authored.forSimulation(titleCamera,fov),0);
         ui::loadingTick = loading || (g_ui.loadTheater && black); ui::titleTick = g_ui.menuTheater && title;
         transitionBlocked=transitionBlocked || loading || black || title || wm==1;
     }
@@ -29342,70 +31313,64 @@ static void uiDecide() {
             !ui::loadingTick.load() && !ui::movieNow() && !g_mythStandoff.load() &&
             cbt::gtr::jinMode.load()!=21 && !g_ghGuard.load();
         const bool sceneNoCut = g_sceneNoCutouts && !fl && ((barsAt && nowMs - barsAt < 1000) || nativeCutscene || sceneHud);
-        {   // 23 Nov (owner: "Going from gameplay to first person letterboxd scenes seems to sometimes have my camera facing 45 degrees counter clockwise away
-            // from where I'm supposed to"). When a scene's camera takes over, and when a scene ends, the view is already put on the game's facing
-            // (cutscene_face_camera, "scene/load exit aligned"). A letterboxed scene that begins while first person simply stays on had nothing: the
-            // game turns its camera to the scene's framing, the mod keeps camera turns out of your view, and you keep looking wherever you looked.
-            // Now: when the camera's letterbox comes up in first person, the game camera's yaw is watched; once it has stopped turning (under 40 deg/s
-            // for 150 ms, 900 ms at most) and your head is scene_face_letterbox_deg (25) or more away from it, the view is put on it once - the same
-            // alignment a scene's end makes. Never in a standoff / Ghost Stance / Focus (no bars evidence), never riding (the ride owns the view).
-            // scene_face_letterbox (gotvr.ini, read only, 1).
-            static bool lbWas=false;
-            static scene_transition::TrainingShotEntry childShotEntry;
-            static u64 lbFrom=0,lbStill=0,lbLast=0,trainingOwner=0,queuedAt=0;
-            static float lbCam=0;
-            const bool lbNow=rectLb && ev && !fl;
-            const int shotMode=g_jinMode.load();
-            const bool inFirstPerson=lbNow && g_sceneFaceLb && fp::activeNow && !g_playFlat &&
-                !g_cineCur.load() && !g_gameCamView.load() && shotMode!=15;
-            const u64 rig=fp::rigEpoch.load();
-            const bool young=fp::rigKind.load()==634;
-            const bool childShot=young && lbNow && g_sceneFaceLb && !g_playFlat &&
-                !g_cineCur.load() && !g_gameCamView.load() && !g_mythStandoff.load() && !activityBody() &&
-                (shotMode==0 || shotMode==1 || shotMode==9 || shotMode==16);
-            const bool beginChild=childShotEntry.step(lbNow,childShot ? rig : 0,inFirstPerson,nowMs);
-            if(fp::trainingLetterboxFacing.owner.load(std::memory_order_relaxed) &&
-               (!inFirstPerson || rig!=trainingOwner || (queuedAt && nowMs-queuedAt>250)))
-                fp::trainingLetterboxFacing.owner.store(0,std::memory_order_relaxed);
-            if(beginChild || (!young && lbNow && !lbWas && inFirstPerson)){
-                lbFrom=lbLast=nowMs;lbStill=queuedAt=0;
-                trainingOwner=beginChild ? rig : 0;
-                lbCam=trainingOwner ? fp::nodeYawDeg.load() : vrin::gameYaw.load();
-            }
-            lbWas = lbNow;
-            if(lbFrom){
-                const u64 nodeAt=trainingOwner ? fp::nodeYawAt.load() : 0;
-                const bool freshNode=nodeAt>=lbFrom && nodeAt<=nowMs && nowMs-nodeAt<=150;
-                if(!inFirstPerson || (trainingOwner && (!childShot || rig!=trainingOwner || nowMs>childShotEntry.until)))lbFrom=0;
-                else if(vrin::gameYawOk.load() && vrin::headYawOk.load() && (!trainingOwner || freshNode)){
-                    const float cam=trainingOwner ? fp::nodeYawDeg.load() : vrin::gameYaw.load();
-                    const float dc=vrin::wrap180(cam-lbCam); const u64 dtm=nowMs-lbLast;
-                    if (dtm >= 10) { const float rate = fabsf(dc) * 1000.0f / (float)dtm; lbCam = cam; lbLast = nowMs; if (rate < 40.0f) { if (!lbStill) lbStill = nowMs; } else lbStill = 0; }
-                    if ((lbStill && nowMs - lbStill >= 150) || nowMs - lbFrom >= 900) { const float off=vrin::wrap180(vrin::headYawNow.load()-cam);
-                        if(trainingOwner){
-                            // Health and body ownership can become readable a few ticks after the bars.
-                            // Retry inside this entry only. A late read must never recenter ordinary play.
-                            if(vrin::gameplayFacingReady()){
-                                queuedAt=nowMs;
-                                fp::trainingLetterboxFacing.owner.store(trainingOwner,std::memory_order_release);
-                                lbFrom=0;
-                            }
-                        }else if (fabsf(off) >= g_sceneFaceLbDeg && vrin::gameplayFacingReady()) { vrin::sceneFacingPending = true; logf("VIEW: a letterboxed scene began in first person and you look %.0f deg away from the game's camera for it - the view is put on it (%llu ms after the bars came up; scene_face_letterbox 1, from %.0f deg)", off, (unsigned long long)(nowMs - lbFrom), g_sceneFaceLbDeg); }
-                        else { static int nl = 0; if (nl++ < 20) logf("VIEW: a letterboxed scene began in first person - the view is left as it is (you look %.0f deg from the game's camera%s)", off, fabsf(off) >= g_sceneFaceLbDeg ? "; first-person gameplay is not ready for a turn" : ""); }
-                        if(!trainingOwner)lbFrom = 0; } } } }
-        const bool suppress = policy.suppressCutouts || activityBody() || sceneNoCut;
+        // First-person conversations keep Jin's eye position. Their native
+        // camera may be a reverse angle, so it cannot set gameplay yaw.
+        // Observe the rect even when another owner vetoes this entry.
+        {
+            const int mode=g_jinMode.load();
+            auto &shot=fp::firstPersonShot;
+            const bool cine=g_cineCur.load()!=0;
+            const bool outgoing=cine && (mode==1 || mode==9);
+            const bool allowed=rectLb && ev && hero && g_sceneFaceLb && !fl && !g_playFlat &&
+                !title && !third && !nativeCutscene && (outgoing || (!sceneHud && !cine)) &&
+                !g_gameCamView.load() && !g_mythStandoff.load() && !activityBody();
+            // After a load, UI can see the new hero one frame before
+            // fp::update validates his rig. Never bind to the old model.
+            const bool arrival=allowed && !cine && (mode==1 || mode==9);
+            if(!arrival || shot.incomingHero!=(uintptr_t)hero)shot.incomingHero=0;
+            if(!shot.seen && arrival && hero!=fp::hero && vrin::sceneFacingPending.load())
+                shot.incomingHero=(uintptr_t)hero;
+            const bool eligible=allowed && hero==fp::hero &&
+                scene_transition::FirstPersonShot::eligible(fp::rigKind.load(),mode);
+            // If this was just a transient bridge, restore normal exit
+            // handling. Recentring cancels the turn even under the fade.
+            if(shot.observe(rectLb,eligible ? fp::rigEpoch.load() : 0,nowMs,g_manualBodyCenter.load(),outgoing))
+                vrin::sceneFacingPending=true;
+            if(g_manualCenterRequested.load())shot.owner=0;
+        }
+        // With theatre off a pause or options screen is still a normal HUD
+        // layer over 3D. In AFW, mark the image intact before extraction so
+        // neither the wrist nor world labels punch holes through the menu.
+        const bool suppress = policy.suppressCutouts || activityBody() || sceneNoCut ||
+            (pz && !fl && S && S->afwOn);
         const bool cutoutsChanged = ui::suppressCutouts.load(std::memory_order_relaxed) != suppress;
         ui::suppressCutouts = suppress;
         const int m = policy.mode;
         if (m != ui::mode.load() || cutoutsChanged) {
             static const char *names[] = {"HUD", "TITLE", "CINEMATIC", "FLAT"};
             logf("UI mode -> %s | third person %d | cutscene camera %d | cutouts %s",
-                 names[m], third, policy.cutsceneCamera, suppress ? (policy.suppressCutouts || activityBody() ? "suppressed" : "suppressed (letterbox bars / a cutscene: ui_scene_no_cutouts 1)") : "allowed");
+                 names[m], third, policy.cutsceneCamera, suppress ? (policy.suppressCutouts || activityBody() ? "suppressed" : !sceneNoCut ? "suppressed (AFW pause)" : "suppressed (letterbox bars / a cutscene: ui_scene_no_cutouts 1)") : "allowed");
         }
-        if ((m == ui::M_TITLE || m == ui::M_HUD || ui::cinePanelFor(m, policy.cutsceneCamera, g_cinePanel) || ui::cineHudPanelFor(m, ui::cine.load() != 0, policy.cutsceneCamera || ui::sceneBars.load() != 0, g_cineHudOnly)) && g_ui.follow) ui::follow(m != ui::mode.load() && m != ui::M_CINEMA);   // 0.22.52 also a stereo camera cutscene's panel   // panel fixed in the room, lazy follow (HUD-002)
+        // On returning from the map, the detector for bars in the scene can
+        // expire during the one-second pause overlay. Keep a plain AFW panel
+        // already in use. A real fade, hit, cutscene or new context wins.
+        const bool wasPanel=ui::afwPausePanel.load();
+        const bool pauseHud=m==ui::M_CINEMA && nowMs<pauseUntil;
+        const bool resume=(wasPanel || pauseHud) && S && S->afwOn && g_cur.afwRender &&
+            !suppress && !nativeCutscene && !hitFlash && !pz && !ui::cine.load();
+        const bool holdPanel=resume && pauseHud && g_cineHudOnly && (wasPanel || ui::sceneBars.load());
+        if(wasPanel!=holdPanel)ui::afwPausePanel=holdPanel;
+        const bool samePanel=resume && wasPanel && m==ui::M_HUD;
+        if ((m == ui::M_TITLE || m == ui::M_HUD || holdPanel || ui::cinePanelFor(m, policy.cutsceneCamera, g_cinePanel) ||
+             ui::cineHudPanelFor(m, ui::cine.load() != 0, policy.cutsceneCamera || ui::sceneBars.load() != 0, g_cineHudOnly)) && g_ui.follow)
+            ui::follow(!samePanel && m != ui::mode.load() && m != ui::M_CINEMA);
         else ui::wp.on = false;
         if (S) {   // v9: the host places the sharp UI quad where the panel is
+            const bool afwFollow=S->afwOn && ui::wp.on;
             gvWriteBegin(&S->uiPoseSeq);S->uiPanelLocalOrigin=ui::wOrigin;
+            S->uiPanelSerial=afwFollow ? ui::wPanelSerial : 0;
+            S->uiFollowLimit=afwFollow ? ui::wReach : 0;
+            S->uiFollowRate32=afwFollow ? ui::wFollowRate32 : 0;
             if (ui::wp.on) { S->uiPos[0] = ui::wp.P[0]; S->uiPos[1] = ui::wp.P[1]; S->uiPos[2] = ui::wp.P[2]; S->uiYaw = ui::wYaw; S->uiWidth = ui::wp.w; S->uiPoseOk = 1; } else S->uiPoseOk = 0;
             gvWriteEnd(&S->uiPoseSeq);
         }
@@ -29533,7 +31498,8 @@ static void hFrameView(void *frame) {
     if (g_cfg.xr == 1 || g_cfg.xr == 2 || g_cfg.xr == 3 || g_cfg.xr == 4) { g_runEye = 0; if (isCam(a)) hSlot43((void *)a); }
     // The input publication above can detach the case this tick. Refresh
     // its native attachment for the same view that first draws the new wrist.
-    if(g_cfg.xr==4 && GetCurrentThreadId()==t_tick.load() && swd::carry::held)
+    if(g_cfg.xr==4 && GetCurrentThreadId()==t_tick.load() &&
+       (swd::carry::held || (swd::sys.state==sword::S_SHEATHING && swd::sys.onHilt)))
         fp::frozen_render_pose::refreshCarriedForView();
     if(g_cfg.xr==4 && GetCurrentThreadId()==t_tick.load())
         fp::frozen_render_pose::syncRecoilForView();
@@ -29702,9 +31668,12 @@ static ID3D12CommandQueue *queue() { return q; }   // 0.22.83 gpt.h's timestamp 
 static ID3D12Device *dev;                // its device
 static uint32_t slotDep[GV_TEXCOUNT][4];   // 0.22.73 (v28) per image: depth w, h, frame tag, near (float bits) - published inside each GvSlot (slotDepTo)
 static bool slotHero[GV_TEXCOUNT];   // 0.22.166 this image's depth carries the hero bit (nhero.h)
+static bool slotCover[GV_TEXCOUNT];
+static bool slotFineMotion[GV_TEXCOUNT], slotSceneMotion[GV_TEXCOUNT];
 static bool slotMove[GV_TEXCOUNT];   // 0.22.75 this image's depth carries the moving bit (mvfix wrote it for the depth copy sent with it)
-static void slotDepTo(GvSlot &sl, u32 ti) { if (ti < GV_TEXCOUNT && slotMove[ti]) sl.flags |= GV_SLOT_MOVEBIT; if (ti < GV_TEXCOUNT && slotHero[ti]) sl.flags |= GV_SLOT_HEROBIT; if (ti >= GV_TEXCOUNT) { sl.dW = sl.dH = sl.dFrame = 0; sl.dNear = 0; return; } sl.dW = slotDep[ti][0]; sl.dH = slotDep[ti][1]; sl.dFrame = slotDep[ti][2]; memcpy(&sl.dNear, &slotDep[ti][3], 4); }
-static ID3D12Resource *tex[GV_TEXCOUNT]; static HANDLE texH[GV_TEXCOUNT]; static ID3D12Resource *dtex[GV_TEXCOUNT]; static HANDLE dtexH[GV_TEXCOUNT]; static ID3D12Resource *mtex[GV_TEXCOUNT]; static HANDLE mtexH[GV_TEXCOUNT]; static u64 mvSent = 0;   /* 0.22.157 W2 */ static u32 depLastSeq = 0; static u64 depSent = 0, depMiss = 0; static ID3D12Fence *fence; static HANDLE fenceH;
+static void slotDepTo(GvSlot &sl, u32 ti) { if (ti < GV_TEXCOUNT && slotCover[ti]) sl.flags |= GV_SLOT_COVERBIT; if (ti < GV_TEXCOUNT && slotMove[ti]) sl.flags |= GV_SLOT_MOVEBIT; if (ti < GV_TEXCOUNT && slotFineMotion[ti]) sl.flags |= GV_SLOT_FINE_MOTION; if (ti < GV_TEXCOUNT && slotSceneMotion[ti]) sl.flags |= GV_SLOT_SCENE_MOTION; if (ti < GV_TEXCOUNT && slotHero[ti]) sl.flags |= GV_SLOT_HEROBIT; if (ti >= GV_TEXCOUNT) { sl.dW = sl.dH = sl.dFrame = 0; sl.dNear = 0; return; } sl.dW = slotDep[ti][0]; sl.dH = slotDep[ti][1]; sl.dFrame = slotDep[ti][2]; memcpy(&sl.dNear, &slotDep[ti][3], 4); }
+static ID3D12Resource *tex[GV_TEXCOUNT]; static HANDLE texH[GV_TEXCOUNT]; static ID3D12Resource *dtex[GV_TEXCOUNT]; static HANDLE dtexH[GV_TEXCOUNT]; static ID3D12Resource *mtex[GV_TEXCOUNT]; static HANDLE mtexH[GV_TEXCOUNT]; static std::atomic<u64> mvSent{0}, depSent{0}, depMiss{0}, depTrimmed{0}, depWrongSize{0};
+static u32 depLastSeq = 0; static ID3D12Fence *fence; static HANDLE fenceH;
 static ID3D12DescriptorHeap *rtvHeap; static UINT rtvInc = 0; static bool rtvOk = false;   // preset indicator (0.9.3)
 static std::atomic<u64> pairsPub{0}, mirrored{0}, flatPub{0};
 struct MirrorEye {u32 texture=GV_TEXCOUNT,generation=0;float crop=1;spectator::ViewStamp stamp{};u64 written=0;
@@ -29741,6 +31710,28 @@ static bool hooked = false;
 static CRITICAL_SECTION cs;   // init / texture rebuild / copy are mutually exclusive (native Present may be another thread)
 static void *native(PFN_slGetNativeInterface fn, void *p) { return render_lifetime::borrow<IUnknown>(fn,p); }
 
+// A mask-only AFW render writes its private guide. Keep the optional
+// color/depth layer ring dormant until a mode or diagnostic needs it.
+static LONG deferredLayerGen=0;
+static u64 retryLayersAt=0;
+static void stageLayers(u32 w,u32 h){
+    if(g_cfg.xr==4 && g_afw.load() && S->depthOn && !ob::on.load() && ob::nearMode.load()!=1 &&
+       nh::want() && nh::maskOnly() && nh::dumpReq.load()<=0){
+        deferredLayerGen=S->texGen+1;
+        logf("AFW: mask-only generation %ld, separate layer images deferred",deferredLayerGen);
+        return;
+    }
+    ob::makeShared(dev,w,h,S->texGen+1);
+}
+static void demandLayers(u32 frame){
+    if(deferredLayerGen!=S->texGen || !S->depthOn || !g_afw.load())return;
+    const bool replay=nh::on.load() || (nh::repFrame.load()==frame && nh::layerAtArm);
+    if(!ob::on.load() && !(nh::want() && (replay || nh::dumpReq.load()>0)))return;
+    if(retryLayersAt && GetTickCount64()<retryLayersAt)return;
+    ob::makeShared(dev,W,H,deferredLayerGen);
+    if(ob::layOk)deferredLayerGen=0;
+    else retryLayersAt=GetTickCount64()+2000;
+}
 static void releaseTextures() {
     rsz::observeSize(0,0);
     if (fence && fenceVal) { HANDLE ev = CreateEventW(nullptr, FALSE, FALSE, nullptr); if (fence->GetCompletedValue() < fenceVal) { fence->SetEventOnCompletion(fenceVal, ev); WaitForSingleObject(ev, 500); } CloseHandle(ev); }
@@ -29748,6 +31739,7 @@ static void releaseTextures() {
     for (int i = 0; i < GV_TEXCOUNT; i++) { if (dtex[i]) dtex[i]->Release(); dtex[i] = nullptr; if (dtexH[i]) CloseHandle(dtexH[i]); dtexH[i] = nullptr; }
     for (int i = 0; i < GV_TEXCOUNT; i++) { if (mtex[i]) mtex[i]->Release(); mtex[i] = nullptr; if (mtexH[i]) CloseHandle(mtexH[i]); mtexH[i] = nullptr; }   // 0.22.157 W2
     if (S) { S->depthOn = 0; S->mvOn = 0; }
+    deferredLayerGen=0;retryLayersAt=0;
     ob::releaseShared();   // 0.22.108 the layer images go with the eye images
 }
 static bool makeTextures(u32 w, u32 h, DXGI_FORMAT f) {
@@ -29795,7 +31787,7 @@ static bool makeTextures(u32 w, u32 h, DXGI_FORMAT f) {
             if (FAILED(hr)) { mok = false; logf("pub: shared motion-vector image failed 0x%08lx -> none", (unsigned long)hr); } }
         if (!mok) for (int i = 0; i < GV_TEXCOUNT; i++) { if (mtex[i]) mtex[i]->Release(); mtex[i] = nullptr; if (mtexH[i]) CloseHandle(mtexH[i]); mtexH[i] = nullptr; }
         S->mvFmt = (u32)DXGI_FORMAT_R16G16_FLOAT; S->mvSpan = 1; S->mvOn = mok ? 1 : 0; if (mok) logf("pub: shared motion-vector images %ux%u R16G16_FLOAT x%d (afw_temporal 1)", w, h, GV_TEXCOUNT); }
-    ob::makeShared(dev, w, h, S->texGen + 1);   // 0.22.108 v30 the other eye's layer images (afw_other_trans / afw_near_pass 1 only), same generation
+    stageLayers(w,h);
     S->texW = w; S->texH = h; S->texFmt = (u32)f; S->gameLuid = dev->GetAdapterLuid();
     for (auto &eyeSlots : S->slot) for (auto &sl : eyeSlots) { gvWriteBegin(&sl.seq); sl.fence = 0; sl.gen = 0; gvWriteEnd(&sl.seq); }   // old-generation entries are never used
     InterlockedIncrement(&S->texGen);
@@ -29913,12 +31905,14 @@ static void ensureUiTex() {
     if (made == src && ui::shReady.load()) return;
     if (made && (madeD.Width != d.Width || madeD.Height != d.Height || madeD.Format != d.Format)) {   // new size/format: new images
         ui::shReady = 0; for (int i = 0; i < GV_UITEX; i++) { taa::bury(uiSh[i]); uiSh[i] = nullptr; ui::sh[i] = nullptr; if (uiShH[i]) CloseHandle(uiShH[i]); uiShH[i] = nullptr; }
+        ui::shRtv[afw_hud::scratch]=0;
         logf("UI layer: UI texture changed -> rebuilding the UI images");
     }
     if (d.SampleDesc.Count != 1 || d.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) { uiRefused = true; logf("UI layer: unexpected UI texture (samples %u) -> panel mapping", d.SampleDesc.Count); return; }
-    if (!uiHeap) { D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = GV_UITEX + 1; if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&uiHeap)))) { uiHeap = nullptr; uiRefused = true; logf("UI layer: RTV heap failed"); return; } }
+    if (!uiHeap) { D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = GV_UITEX + 2; if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&uiHeap)))) { uiHeap = nullptr; uiRefused = true; logf("UI layer: RTV heap failed"); return; } }
     const UINT inc = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-    if (!uiSh[0]) {
+    const bool newImages=!uiSh[0];
+    if (newImages) {
         D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC sd = d; sd.Alignment = 0; sd.MipLevels = 1; sd.DepthOrArraySize = 1; sd.Flags = D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         const LONG gen = S->uiGen + 1; wchar_t nm[96], sfx[24];
@@ -29936,6 +31930,27 @@ static void ensureUiTex() {
         D3D12_RENDER_TARGET_VIEW_DESC rv{}; rv.Format = d.Format; rv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
         if (d.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS) rv.Format = DXGI_FORMAT_R8G8B8A8_UNORM; else if (d.Format == DXGI_FORMAT_B8G8R8A8_TYPELESS) rv.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
         dev->CreateRenderTargetView(uiSh[i], &rv, h); ui::shRtv[i] = h.ptr; ui::sh[i] = uiSh[i];
+    }
+    if(newImages){
+        // The first AFW frame can follow a menu that is still being sampled.
+        // Prepare this CPU descriptor before shReady, as beginPost precedes
+        // Present. Only AFW binds it. Null RTVs discard writes without a texture.
+        // Unknown formats retain the unleased, in-ring fallback.
+        D3D12_RENDER_TARGET_VIEW_DESC rv{};rv.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;
+        switch(d.Format){
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:case DXGI_FORMAT_R8G8B8A8_UNORM:rv.Format=DXGI_FORMAT_R8G8B8A8_UNORM;break;
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:case DXGI_FORMAT_B8G8R8A8_UNORM:rv.Format=DXGI_FORMAT_B8G8R8A8_UNORM;break;
+        case DXGI_FORMAT_R10G10B10A2_TYPELESS:case DXGI_FORMAT_R10G10B10A2_UNORM:rv.Format=DXGI_FORMAT_R10G10B10A2_UNORM;break;
+        case DXGI_FORMAT_R16G16B16A16_TYPELESS:case DXGI_FORMAT_R16G16B16A16_FLOAT:rv.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;break;
+        case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:rv.Format=d.Format;break;
+        default:break;
+        }
+        if(rv.Format!=DXGI_FORMAT_UNKNOWN){
+            auto h=uiHeap->GetCPUDescriptorHandleForHeapStart();h.ptr+=SIZE_T(GV_UITEX+1)*inc;
+            dev->CreateRenderTargetView(nullptr,&rv,h);
+            ui::shRtv[afw_hud::scratch]=h.ptr;
+            if(g_afw.load())logf("AFW HUD: null RTV format %u for unpublished draws, %d shared samples",(u32)rv.Format,GV_UITEX);
+        }else if(g_afw.load())logf("AFW HUD: using reserved shared discard target for format %u",(u32)d.Format);
     }
     {   // 0.18.97 an RTV on the ENGINE's own UI texture (cleared each frame, see ui::hFlushRT)
         D3D12_CPU_DESCRIPTOR_HANDLE h = uiHeap->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)GV_UITEX * inc;
@@ -30444,8 +32459,11 @@ static void bowFitTick() {   // the hotkey thread
     was = hb; }
 static void poll(ID3D12Fence *fence) {
     if (!rb || !val || fence->GetCompletedValue() < val) return;
-    void *m = nullptr; D3D12_RANGE rr{0, (SIZE_T)(fpt.Offset + (u64)fpt.Footprint.RowPitch * h)};
-    if (SUCCEEDED(rb->Map(0, &rr, &m))) { wchar_t n1[64], n2[64]; swprintf(n1, 64, L"%ls_color.bmp", prefix); swprintf(n2, 64, L"%ls_alpha.bmp", prefix);
+    // GetCopyableFootprints omits padding after the last row. At 2280 px
+    // requesting RowPitch * h overruns the allocation by 96 bytes.
+    void *m = nullptr; D3D12_RANGE rr{0, (SIZE_T)rb->GetDesc().Width};
+    const HRESULT mapped=rb->Map(0,&rr,&m);
+    if (SUCCEEDED(mapped) && m) { wchar_t n1[64], n2[64]; swprintf(n1, 64, L"%ls_color.bmp", prefix); swprintf(n2, 64, L"%ls_alpha.bmp", prefix);
         // 0.22.34 (owner: "the first time i grab a bow in that session, the game lags"; v0.22.33 log: the game's ticks 96 -> 58 -> 30 a second while the
         // bow's two UI pictures were read - each written as two 19.6 MB bitmaps, pixel by pixel, on the present thread): only the hotkey dump
         // (Ctrl+Shift+U) writes files now; the bow HUD fit reads the picture in memory (ui_dump_files 1 = the bitmaps again, research)
@@ -30453,6 +32471,7 @@ static void poll(ID3D12Fence *fence) {
         if (!wcscmp(prefix, L"ui_bow0") || !wcscmp(prefix, L"ui_bow1")) fitTake(!wcscmp(prefix, L"ui_bow1"), (const u8 *)m + fpt.Offset, fpt.Footprint.RowPitch);
         D3D12_RANGE wr{0, 0}; rb->Unmap(0, &wr);
         if (files) logf("UI dump: %ls + %ls written (%ux%u, format %d) next to gotvr.ini", n1, n2, w, h, (int)fmt); else logf("UI dump: %ls read in memory (%ux%u) - no files (ui_dump_files 0)", prefix, w, h); }
+    else logf("UI dump: Map failed 0x%08lx (%ux%u, format %d, %llu bytes)", (unsigned long)mapped, w, h, (int)fmt, (u64)rr.End);
     rb->Release(); rb = nullptr; val = 0; }
 // 0.19.19 UI RESEARCH (owner: "start with 2" - the game's own enemy health bars / prompts placed in the world): the UI image is drawn for the
 // game camera, so a world-anchored widget sits where its anchor projects. With the dump, the camera (CAM-A: position +0x550, absolute VP +0x240)
@@ -30629,7 +32648,16 @@ static void replayDesktop(u32 frame){
 }
 static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
     const u64 afwPresentUs=g_afwLatencyLog && S && S->afwOn ? afwt::us() : 0;
-    struct HeroClearOnExit {u32 frame;~HeroClearOnExit(){nh::clearSkipped(dev,q,frame);}} heroClearOnExit{frame};
+    // Dropped lists never passed producerOrder.before/after. Do fallback
+    // cleanup directly after the engine draws, on their own direct queue.
+    struct HeroClearOnExit {
+        u32 frame;
+        bool pending=false;
+        ~HeroClearOnExit(){
+            if(pending)nh::discardRecord();
+            nh::clearSkipped(dev,producerOrder.producer,frame);
+        }
+    } heroClearOnExit{frame};
     uidump::poll(fence); nh::dumpPoll(fence);   // 0.22.166 nhdump research
     if (nh::holdFrame(frame)) return;   // 0.22.166 a hidden tick of the hero probe (Jin hidden): not shown
     if (GetTickCount64() < g_capHoldUntil.load()) { static u64 nHold = 0; if ((nHold++ & 127) == 0) logf("CAPHOLD: eye images held (%llu frames so far)", (unsigned long long)nHold); return; }
@@ -30666,6 +32694,7 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
         return;
     }
     const bool st = pk.stereo && pk.valid, r2 = st && run2Frame[frame & 31] == frame;   // r2: this frame's image is the RIGHT eye
+    if(deferredLayerGen && !st && pk.valid && pk.afwRender && !pk.flat)demandLayers(frame);
     int e = st ? (r2 ? 1 : 0) : (pk.eye < 0 ? 0 : pk.eye);
     if (g_cfg.xr == 4 && pk.nativePair && !pk.flat && (e == 0 || e == 1) && (g_cutPairHold.load(std::memory_order_relaxed) & (1 << e))) {   /* 0.22.277d stereo_cut_warm_hold: a cut's first pair - its lighting not built yet */
         g_cutPairHold.fetch_and(~(1 << e)); if (GetTickCount64() < g_cutPairHoldUntil.load()) { const u64 k = g_cutPairHeld++; if (k < 12 || k % 100 == 0) logf("CUT HOLD: the %s eye's first picture of a new shot is not shown - the engine's lighting history starts over at a cut and is whole from the next picture (%llu so far; stereo_cut_warm_hold 1)", e ? "right" : "left", (unsigned long long)k + 1); if (e == 1) g_sfHoldRightUntil = 0; bb->Release(); return; } }   /* the right picture the 0.22.273 hold was meant for is this one: not held twice */
@@ -30679,7 +32708,7 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
     if(pk.nativePair)nativePaceTrace::note(3,frame,pk.ticket,S->slot[e][b].frame,ti);
 #endif
     gvInvalidateImage(S,ti);
-    S->mvFrame[ti] = 0;
+    S->mvFrame[ti] = 0; S->mvW[ti] = S->mvH[ti] = 0;
     HRESULT reset=alloc[k]->Reset();
     if(SUCCEEDED(reset))reset=cl->Reset(alloc[k],nullptr);
     if(FAILED(reset)){bb->Release();stopPublishing("command reset",reset);return;}
@@ -30691,25 +32720,81 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
     if(pk.nativePair&&!st&&!pk.flat)taa::haze::color(cl,bb,e,frame);
 #endif
     D3D12_RESOURCE_STATES mirrorSourceState=D3D12_RESOURCE_STATE_COPY_DEST;
-    bool nhBit = false; const int nhLi = g_cfg.xr == 4 && !st ? nh::record(dev, cl, k, frame, pk.eye, pk.valid, dep::seq.load() != depLastSeq, nhBit) : -1;   // 0.22.166 nhero.h: the hero bit into this frame's depth, eye B's native hero depth into a layer image
+    // A skipped Present leaves a new sequence relative to the last published
+    // guide. If this render then misses AA_Velocity, never relabel the old
+    // pixels with this camera. Compare against the real frame, not the pair tag.
+    const u32 ds=dep::seq.load();
+    u32 afwBarFlags=0;
+    const bool depthThisFrame=ds!=depLastSeq && (!pk.afwRender || pk.nativePair || pk.flat ||
+        dep::captureRenderFrame.load(std::memory_order_relaxed)==frame);
+    // Authorize bit 6 on this exact depth before recording the mask.
+    // A skipped mask or late Streamline callback cannot publish a raw bit.
+    const bool fineTagged=depthThisFrame && pk.afwRender && !pk.nativePair && !pk.flat &&
+        mvfix::fineSeq.load()==ds && mvfix::moveSeq.load()==ds && trans::coverSeq.load()==ds;
+    const float fineNear=fineTagged ? dep::nearM : 0.f;
+    bool nhBit = false; const int nhLi = g_cfg.xr == 4 && !st ? nh::record(dev, cl, k, frame, pk.eye, pk.valid, depthThisFrame, nhBit, fineNear) : -1;   // 0.22.166 nhero.h: the hero bit into this frame's depth, eye B's native hero depth into a layer image
+    // A hero pass consumes temporary bit 5 even when the depth publication
+    // below fails. A second Present cannot advertise the overwritten marker.
+    bool fineOriginal=fineNear>0.f;
+    if(nhBit) {
+        u64 seq=ds;
+        fineOriginal=mvfix::fineSeq.compare_exchange_strong(seq,UINT64_MAX) && fineOriginal;
+    }
+    heroClearOnExit.pending=nhBit;
     {   // 0.18.89 the depth layer: this frame's depth (its AA_Velocity ran earlier on this queue) next to its colour
-        const u32 ds = dep::seq.load(); u32 df = 0;
-        // 0.22.54 a depth smaller than the image (the render size under DLSS) goes to its top-left corner; depthW / depthH name the region (AFW samples it)
-        if (dtex[ti] && dep::scratch && ds != depLastSeq && dep::sw <= W && dep::sh <= H && dep::sw && dep::sh && pk.valid && !st) {
+        u32 df = 0;
+        S->depthW[ti]=S->depthH[ti]=0;
+        const bool freshDepth=dtex[ti] && dep::scratch && depthThisFrame && pk.valid && !st;
+        const eye_image::Extent source{dep::sw,dep::sh}, output{W,H};
+        const bool oversized=source.w>W || source.h>H;
+        const auto region=eye_image::guideRegion(source,output,
+            freshDepth && oversized && !pk.flat ? rsz::computedSize.load(std::memory_order_relaxed) : 0);
+        if (freshDepth && region.valid()) {
+            // The engine depth-stencil plane was copied in full by onVel.
+            // Only these single-sample R32 and RG16 scratch images may be boxed.
+            const D3D12_BOX box{0,0,0,region.w,region.h,1};
             if (pk.nativePair) shadow_history::transition(cl,dep::scratch,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE);
-            if (dep::sw == W && dep::sh == H) cl->CopyResource(dtex[ti], dep::scratch);
-            else { D3D12_TEXTURE_COPY_LOCATION dd2{dtex[ti], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}, ss2{dep::scratch, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}; const D3D12_BOX bx{0, 0, 0, dep::sw, dep::sh, 1}; cl->CopyTextureRegion(&dd2, 0, 0, 0, &ss2, &bx); }
+            if (source.same(output)) cl->CopyResource(dtex[ti],dep::scratch);
+            else {
+                D3D12_TEXTURE_COPY_LOCATION dstZ{dtex[ti],D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};
+                D3D12_TEXTURE_COPY_LOCATION srcZ{dep::scratch,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};
+                cl->CopyTextureRegion(&dstZ,0,0,0,&srcZ,&box);
+            }
 #ifdef GOTVR_ISOLATED_VR_TEST
             if(pk.nativePair&&!pk.flat&&dep::captureRenderFrame.load()==frame)taa::haze::depth(cl,dep::scratch,e,frame);
 #endif
             if (pk.nativePair) shadow_history::transition(cl,dep::scratch,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
-            depLastSeq = ds; df = (g_cfg.xr == 4 && pk.phase == 1) ? frame - 1 : frame; if (!df) df = 1; depSent++; S->depthW[ti] = dep::sw; S->depthH[ti] = dep::sh; slotMove[ti] = mvfix::moveSeq.load() == ds; slotHero[ti] = nhBit;
-            if (mtex[ti]) { if (dep::mvScratch && dep::mvSeq.load() == ds && dep::mvW <= W && dep::mvH <= H) {   // 0.22.157 W2 the same render's vectors
-                    D3D12_TEXTURE_COPY_LOCATION md2{mtex[ti], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}, ms2{dep::mvScratch, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}; const D3D12_BOX mb{0, 0, 0, dep::mvW, dep::mvH, 1}; if (pk.nativePair) shadow_history::transition(cl,dep::mvScratch,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE);
-                    cl->CopyTextureRegion(&md2, 0, 0, 0, &ms2, &mb);
-                    if (pk.nativePair) shadow_history::transition(cl,dep::mvScratch,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
-                    S->mvW[ti] = dep::mvW; S->mvH[ti] = dep::mvH; S->mvFrame[ti] = df; mvSent++; } else S->mvFrame[ti] = 0; } }
-        else { if (ti < GV_TEXCOUNT) { slotMove[ti] = false; slotHero[ti] = false; } if (dtex[ti]) depMiss++; }
+            depLastSeq=ds;
+            df=(g_cfg.xr==4 && pk.phase==1) ? frame-1 : frame;
+            if (!df) df=1;
+            depSent.fetch_add(1,std::memory_order_relaxed);
+            if(oversized)depTrimmed.fetch_add(1,std::memory_order_relaxed);
+            S->depthW[ti]=region.w; S->depthH[ti]=region.h;
+            slotCover[ti]=pk.afwRender && !pk.flat && !pk.nativePair && trans::coverSeq.load()==ds;
+            slotMove[ti]=mvfix::moveSeq.load()==ds; slotHero[ti]=nhBit;
+            const bool fineCurrent=slotCover[ti] && slotMove[ti] && fineOriginal;
+            slotFineMotion[ti]=fineCurrent && nhBit;
+            slotSceneMotion[ti]=fineCurrent && !nhBit && region.w==source.w && region.h==source.h &&
+                mvfix::fineSeq.load()==ds;
+            if(pk.afwRender && !pk.flat && !pk.nativePair && region.w==source.w && region.h==source.h)
+                afwBarFlags=afw_frame::barFlags(dep::barTag.load(std::memory_order_relaxed),ds,region.h);
+            // A velocity guide must come from this depth sample and use the
+            // identical grid. The MV tag and extent were cleared at reservation.
+            if (mtex[ti] && dep::mvScratch && dep::mvSeq.load()==ds &&
+                dep::mvW==source.w && dep::mvH==source.h) {
+                D3D12_TEXTURE_COPY_LOCATION dstV{mtex[ti],D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};
+                D3D12_TEXTURE_COPY_LOCATION srcV{dep::mvScratch,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};
+                if (pk.nativePair) shadow_history::transition(cl,dep::mvScratch,D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_SOURCE);
+                cl->CopyTextureRegion(&dstV,0,0,0,&srcV,&box);
+                if (pk.nativePair) shadow_history::transition(cl,dep::mvScratch,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
+                S->mvW[ti]=region.w; S->mvH[ti]=region.h; S->mvFrame[ti]=df;
+                mvSent.fetch_add(1,std::memory_order_relaxed);
+            }
+        } else {
+            slotCover[ti]=false; slotMove[ti]=false; slotHero[ti]=false; slotFineMotion[ti]=false; slotSceneMotion[ti]=false;
+            if (dtex[ti]) depMiss.fetch_add(1,std::memory_order_relaxed);
+            if (freshDepth && !pk.flat && !region.valid()) depWrongSize.fetch_add(1,std::memory_order_relaxed);
+        }
         if (dtex[ti]) { S->depthNear[ti] = dep::nearM; S->depthFrame[ti] = df; slotDep[ti][0] = S->depthW[ti]; slotDep[ti][1] = S->depthH[ti]; slotDep[ti][2] = df; memcpy(&slotDep[ti][3], &dep::nearM, 4); } else memset(slotDep[ti], 0, sizeof slotDep[ti]); }
     const int obLi = g_cfg.xr == 4 && !st ? ob::record(dev, cl, k, frame, pk.eye, pk.valid) : -1;   // 0.22.108 the other eye's layer of this frame (afwob.h) - in the same list as its eye A image
     lbx::readK(k);   // allocator k is free -> its previous readback is complete
@@ -30775,8 +32860,8 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
     auto& prior=mirrorEye[preferred];
     const bool afwSpatial=pk.afwRender && S->afwOn && pk.valid && pk.eye>=0 && !theatrePacket &&
                           !(ui::flagsOf(frame)&GV_SLOT_FLAT);
-    u64 afwCut=0;
-    const bool afwCutValid=afwSpatial && g_afwCuts.read(frame,pk.epoch,pk.phase,afwCut);
+    u64 afwCut=0; float afwRaster[2]{}; u32 afwRenderUs=0;
+    const bool afwCutValid=afwSpatial && g_afwCuts.read(frame,pk.epoch,pk.phase,afwCut,afwRaster,nullptr,&afwRenderUs);
     const u64 captureCut=afwCutValid ? afwCut : c_engineCuts.load();
     const bool spatial=queueVerified&&g_cfg.xr==4&&pk.valid&&!theatrePacket;
     const u64 mirrorNow=GetTickCount64();
@@ -30847,8 +32932,23 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
     }
     int uiK = -1;   // 0.14.2 UI layer: the UI image this frame's pass 65 copied (same queue, earlier -> covered by fence v)
     if (g_cfg.xr == 4 && ui::layerWant.load()) ensureUiTex();
-    { ui::Pend &pp = ui::pend[frame & 31]; if (pp.frame == frame && pp.k >= 0) { uiK = pp.k; pp.k = -1; } }
-    if (uiK >= 0 && uidump::req.load()) uidump::record(dev, cl, ui::sh[uiK].load());
+    u32 afwHudGen=0;
+    { ui::Pend &pp = ui::pend[frame & 31]; if (pp.frame == frame && pp.k >= 0) { uiK = pp.k; afwHudGen=pp.afwGen; pp.k = -1; } }
+    // Do not let a late pass publish the scratch target or a different eye.
+    if(uiK>=0 && (uiK>=afw_hud::scratch || uiK!=ui::targetAt(frame) ||
+       (afwHudGen && (!pk.afwRender || !pk.valid || pk.flat || pk.eye!=0 || afwHudGen!=(u32)S->uiGen)))){
+        uiK=-1;++ui::afwHudRejected;
+    }
+    // Pass 65 can be recorded before the worker that clears the target.
+    // At Present both workers have joined. A missed clear must hide this
+    // frame and must not feed an old image to the cinematic detector.
+    const bool afwHudComplete=uiK>=0 && (!afwHudGen || ui::afwClear[uiK].load()==ui::clearTag(frame,afwHudGen));
+    if(afwHudGen && !afwHudComplete){
+        u32 expected=frame;
+        ui::rbFrame[frame&7].compare_exchange_strong(expected,frame^1u);
+        if(uiK>=0)++ui::afwHudRejected;
+    }
+    if (afwHudComplete && uidump::req.load()) uidump::record(dev, cl, ui::sh[uiK].load());
     const HRESULT publishClosed=cl->Close();
     if(FAILED(publishClosed)){bb->Release();stopPublishing("command close",publishClosed);return;}
     // Present may advance while optional mirror shaders are compiled or another
@@ -30862,6 +32962,7 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
     if(FAILED(producerReady)){bb->Release();stopPublishing("game-to-present queue ordering",producerReady);return;}
     spectatorRead.submitting(fenceVal+1);
     ID3D12CommandList *l[] = {cl}; q->ExecuteCommandLists(1, l);
+    if(nhBit){nh::submitted(frame,nhLi);heroClearOnExit.pending=false;}
     const u64 v=fenceVal+1; const HRESULT publishSignal=q->Signal(fence,v);
     if(FAILED(publishSignal)){bb->Release();stopPublishing("command signal",publishSignal);return;}
     if(timeAfw)g_afwLatency.submitted(frame,afwPresentUs,afwt::us(),v,completed,(u32)S->displayRefreshMilliHz);
@@ -30881,9 +32982,27 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
     fvId[frame & 31].store(frame); fvVal[frame & 31].store(v);   // 0.22.2 this frame's GPU work is done once the fence reaches v (same queue, after it)
     if (obLi >= 0) ob::commit(obLi, v, (g_cfg.xr == 4 && pk.valid && pk.phase == 1) ? frame - 1 : frame);
     nh::commit(nhLi, v, (g_cfg.xr == 4 && pk.valid && pk.phase == 1) ? frame - 1 : frame);   // 0.22.166 the hero layer: eye A's fence   // 0.22.108 its slot: eye A's fence and frame tag (the GvSlot's)
-    if (uiK >= 0) ::wui::publish(uiK, frame);   /* 0.19.49 the world-space UI elements of this UI image, before its slot */
-    if (uiK >= 0) { GvSlot &us = S->ui[uiK]; const u32 uf = ui::uiFlagsOf(frame);   // 0 = hidden this frame (the game's fade covers it)
-        gvWriteBegin(&us.seq); us.tex = (u32)uiK; us.gen = (u32)S->uiGen; us.fence = v; us.frame = frame; us.flags = uf; gvWriteEnd(&us.seq); }
+    // A skipped Present must not stamp a later render with the skipped frame's
+    // world cutouts or fence. Protect both publications as one HUD transaction.
+    afw_hud::Publication hudWrite;
+    if(uiK>=0 && (afwHudGen ? !hudWrite.claim(*S,uiK,frame,afwHudGen) : !hudWrite.legacy(*S,uiK,ui::kOf[frame&31].textureGen))){
+        uiK=-1;++ui::afwHudRejected;
+    }
+    activity_ui::Canvas choice{};
+    const u32 choiceFlags=uiK>=0 && afwHudComplete ? ui::activityFlags(frame,pk,choice) : 0;
+    if (uiK >= 0) ::wui::publish(uiK, frame);   /* the world-space UI elements of this UI image, before its slot */
+    if (uiK >= 0) { GvSlot &us = S->ui[uiK]; const u32 uf = choiceFlags;   // 0 = hidden this frame (the game's fade covers it)
+        gvWriteBegin(&us.seq); us.tex = (u32)uiK; us.gen = (u32)S->uiGen; us.fence = v; us.frame = frame; us.flags = uf;
+        if(uf&GV_UI_ACTIVITY){
+            memcpy(us.pose.p,choice.pose.p,12);memcpy(us.pose.q,choice.pose.q,16);
+            us.fov[0]=choice.width;us.fov[1]=choice.height;
+        }
+        if(afwHudGen){
+            const auto layout=ui::imageLayout(frame);
+            us.fov[2]=layout.degrees;us.fov[3]=layout.aspect;
+        }
+        gvWriteEnd(&us.seq); }
+    hudWrite.ready();
     {   // v8: where the picture is inside the eye image (BUG-47b: a 2560x1440 render letterboxed into a 2560x1600 window)
         int32_t c[4] = {0, 0, 0, 0};
         if (ID3D12Resource *un = ui::probeNat.load()) { D3D12_RESOURCE_DESC ud = un->GetDesc(); const u32 uw = (u32)ud.Width, uh = ud.Height;
@@ -30912,7 +33031,11 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
             if (afwImg && !hasN) A::nNoAnc++;
             for (int e2 = 0; e2 < 2; e2++) for (int b2 = 0; b2 < 3; b2++) { if (e2 == s2 && b2 == (int)b) continue; if (!A::have[e2][b2] || A::gen[e2][b2] != (u32)S->texGen || S->slotEpoch[e2][b2]!=pk.epoch || S->slotLocalOrigin[e2][b2]!=pk.tracking.localOrigin) continue;
                 GvSlot &o2 = S->slot[e2][b2]; GvPose np2; float dg = 0, dm = 0;
-                if (A::on.load() && hasN && A::rebase(A::raw[e2][b2], A::anc[e2][b2], N, np2, &dg, &dm)) { gvWriteBegin(&o2.seq); o2.pose = np2; S->slotX[e2][b2].rebFrame = frame; gvWriteEnd(&o2.seq); A::rebased[e2][b2] = true; A::nRebased++;
+                if (A::on.load() && hasN &&
+                    afw_frame::sameShot(o2.flags,S->slotX[e2][b2].guideCutSerial,afwCutValid,afwCut) &&
+                    !afw_anchor_point::cameraJump(A::anc[e2][b2].o,A::anc[e2][b2].L,
+                        N.o,N.L,A::raw[e2][b2].p) &&
+                    A::rebase(A::raw[e2][b2], A::anc[e2][b2], N, np2, &dg, &dm)) { gvWriteBegin(&o2.seq); o2.pose = np2; S->slotX[e2][b2].rebFrame = frame; gvWriteEnd(&o2.seq); A::rebased[e2][b2] = true; A::nRebased++;
                     if (e2 != s2) { A::nMeas++; A::sumDeg = A::sumDeg.load() + dg; A::sumCm = A::sumCm.load() + 100.0f * dm; if (dg > A::maxDeg.load()) A::maxDeg = dg; if (100.0f * dm > A::maxCm.load()) A::maxCm = 100.0f * dm; } }   // the other eye's newest: what the host warps
                 else if (A::rebased[e2][b2] && (!A::on.load() || !g_afw.load())) { gvWriteBegin(&o2.seq); o2.pose = A::raw[e2][b2]; S->slotX[e2][b2].rebFrame = A::anc[e2][b2].frame; gvWriteEnd(&o2.seq); A::rebased[e2][b2] = false; } }   // off: each image's own pose back
             A::raw[s2][b] = pk.pose; A::anc[s2][b] = N; A::have[s2][b] = afwImg && hasN; A::rebased[s2][b] = false; A::gen[s2][b] = (u32)S->texGen; A::nCalls++;
@@ -30928,13 +33051,29 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
           sx.mvW = S->mvW[ti]; sx.mvH = S->mvH[ti]; sx.mvFrame = S->mvFrame[ti];
           sx.guideJitter[0]=sx.guideJitter[1]=0; sx.guideJitterValid=0;
           sl.flags|=afw_frame::metadata(afwSpatial,pk.phase,afwCutValid);
+          if(afwSpatial && !pk.nativePair && sl.dFrame==tag)sl.flags|=afwBarFlags;
           sx.guideCutSerial=afwSpatial ? afwCut : dlss::jit::lastJCut[e];
           if(pk.valid && pk.nativePair && sl.dFrame==tag && sx.mvFrame==tag)
               sx.guideJitterValid=render_policy::depthJitter(dlss::jit::lastJFrame[e],frame,
                   dlss::jit::lastJx[e],dlss::jit::lastJy[e],sl.dW,sl.dH,sx.guideJitter)?1u:0u;
+          // AFW renders a different tick per eye. Only the exact render
+          // supplying this depth may describe its subpixel raster phase.
+          if(afwCutValid && !pk.nativePair && sl.dFrame==tag && (afwRaster[0] || afwRaster[1]))
+              sx.guideJitterValid=render_policy::depthJitter(frame,frame,afwRaster[0],afwRaster[1],
+                  sl.dW,sl.dH,sx.guideJitter)?1u:0u;
           sx.raw = pk.pose; sx.rebFrame = frame; sx.ancOk = pubHasN ? 1u : 0u; if (pubHasN) { memcpy(sx.ancO, pubN.o, 12); memcpy(sx.ancL, pubN.L, 36); }
           if(!pk.afwRender)wmap::publishNativeAnchor(sx,frame,pk.valid && !(fl&(GV_SLOT_FLAT|GV_SLOT_THEATER)));
-          afwgrip::G gr; if (pk.valid && afwgrip::get(frame, gr)) { sx.grip[0] = gr.g[0]; sx.grip[1] = gr.g[1]; sx.gripOk = gr.ok; sx.gripPad=gr.still?1u:0u; afwgrip::nPub++; } else { sx.gripOk = 0; sx.gripPad=0; if (pk.valid) afwgrip::nNone++; } }   /* 0.22.189 audit 0121 note 6iii: the flat frames before play are not 'without' */ gvWriteEnd(&sl.seq);   // 0.22.186 R3-3 (v33): the grips   // 0.22.183 R3-2 (v32): the raw pose and the anchor
+          auto& surface=S->surface[s2][b];
+          surface={};
+          afwgrip::G gr; if (pk.valid && afwgrip::get(frame, gr)) {
+              if(afwSpatial && pubHasN && gr.surface.frame==frame && gr.surface.epoch==pk.epoch)
+                  surface=afw_surface::local(gr.surface,pubN);
+              sx.grip[0] = gr.g[0]; sx.grip[1] = gr.g[1]; sx.gripOk = gr.ok; sx.gripPad=gr.still?1u:0u;
+              if(afwSpatial)sl.flags|=gr.quiet==1u?GV_SLOT_QUIET_LEFT:gr.quiet==2u?GV_SLOT_QUIET_RIGHT:0u;
+              if(gr.ok)afwgrip::nPub++;else afwgrip::nNone++; } else { sx.gripOk = 0; sx.gripPad=0; if (pk.valid) afwgrip::nNone++; }
+          // A valid camera time survives missing joints and the optional
+          // local-space surface replacement. Never inherit a prior slot.
+          surface.renderUs=afwRenderUs; }   /* 0.22.189 audit 0121 note 6iii: the flat frames before play are not 'without' */ gvWriteEnd(&sl.seq);   // 0.22.186 R3-3 (v33): the grips   // 0.22.183 R3-2 (v32): the raw pose and the anchor
         if (!pk.valid) flatPub++;
         if (g_cfg.xr == 4 && pk.phase == 1) pairsPub++;
         if (st && s2 == 0) monoFallback++;
@@ -31085,7 +33224,7 @@ static void hookNative(void *swap,bool publisher) {
 
 // Engine Present wrapper (submit thread): note which frame is being presented.
 static void onPresent(void *self, void *desc) {
-    render_addons::tick();
+    render_addons::tick([]{return S && S->afwOn!=0;});
     if (!S || (g_cfg.xr != 1 && g_cfg.xr != 2 && g_cfg.xr != 3 && g_cfg.xr != 4)) return;
     if (S->gameRefuse) return;
     if (!tried) {
@@ -31127,19 +33266,25 @@ static void onPresent(void *self, void *desc) {
 // counters only, on the worker; no GPU queries, readbacks or per-draw work.
 static void deliveryReport(u64 now) {
     if(!S || g_cfg.xr!=4)return;
-    static u64 at=0,prior[16]{};
+    static u64 at=0,prior[21]{};
     if(at && now-at<10000)return;
     const u64 current[]={published.load(),pairsPub.load(),skippedAllocator.load(),
         skippedLease.load(),skippedPending.load(),mismatch.load(),noPkt.load(),
         taa::p25Runs.load(),taa::p25Compute.load(),taa::p25Skip.load(),taa::p25Restores.load(),
-        dlss::nNgxEval.load(),dlss::nEvalDlss.load(),dlss::nSlEyeOk[0].load(),dlss::nSlEyeOk[1].load(),dlss::nSlEyeFail.load()};
-    u64 delta[16];for(unsigned i=0;i<16;++i)delta[i]=current[i]-prior[i];
+        dlss::nNgxEval.load(),dlss::nEvalDlss.load(),dlss::nSlEyeOk[0].load(),dlss::nSlEyeOk[1].load(),dlss::nSlEyeFail.load(),
+        depSent.load(),depMiss.load(),depTrimmed.load(),depWrongSize.load(),mvSent.load()};
+    static_assert(sizeof(prior)==sizeof(current),"delivery counter mismatch");
+    u64 delta[sizeof(current)/sizeof(current[0])];
+    for(unsigned i=0;i<sizeof(current)/sizeof(current[0]);++i)delta[i]=current[i]-prior[i];
     if(at && (delta[0]||delta[2]||delta[3]||delta[4]||delta[5]||delta[6])) {
         logf("STEREO DELIVERY/%llums: eye copies %llu second-eye publications %llu | skipped allocator %llu lease %llu pending %llu packet mismatch %llu no pose %llu | current same-frame %d AFW %d guided pace %ld optical factor %ld mirror left/wide %d/%d",
             (unsigned long long)(now-at),(unsigned long long)delta[0],(unsigned long long)delta[1],
             (unsigned long long)delta[2],(unsigned long long)delta[3],(unsigned long long)delta[4],
             (unsigned long long)delta[5],(unsigned long long)delta[6],g_zSF?1:0,g_afw.load(),
             S->nativeFgPace,S->opticalFgMultiplier,g_cfg.mirrorLeft?1:0,g_cfg.mirrorWide?1:0);
+        if (delta[16]||delta[17]) logf("GUIDE DELIVERY/%llums: depth copies %llu (trimmed padding %llu) missed %llu (unexpected size %llu) motion copies %llu",
+            (unsigned long long)(now-at),(unsigned long long)delta[16],(unsigned long long)delta[18],
+            (unsigned long long)delta[17],(unsigned long long)delta[19],(unsigned long long)delta[20]);
         logf("SHADOW ROUTE/%llums: pass25 calls %llu async %llu bypass %llu own-eye restores %llu (mode %d; counters, not a visual result)",
             (unsigned long long)(now-at),(unsigned long long)delta[7],(unsigned long long)delta[8],
             (unsigned long long)delta[9],(unsigned long long)delta[10],g_p25Exp);
@@ -31730,7 +33875,7 @@ static void reportCallers() {
 static void handTrim(int ax, float d) {   // ax 0..2 pitch/yaw/roll; 3..5 back/up/thumb-side
     float *const vs[6] = {&g_fp.handPitch, &g_fp.handYaw, &g_fp.handRoll, &g_fp.handBackCm, &g_fp.handUpCm, &g_fp.handSideCm};
     float &v = *vs[ax]; float nv = v + d;
-    if (ax < 3) { while (nv > 180.0f) nv -= 360.0f; while (nv <= -180.0f) nv += 360.0f; } else nv = fminf(ax == 3 ? 20.0f : 10.0f, fmaxf(-10.0f, nv));
+    if (ax < 3) { while (nv > 180.0f) nv -= 360.0f; while (nv <= -180.0f) nv += 360.0f; } else nv = fminf(ax == 3 ? 20.0f : 15.0f, fmaxf(-15.0f, nv));
     if (fabsf(nv) < 1e-3f) nv = 0.0f;
     v = nv;
     static const wchar_t *key[6] = {L"fp_hand_pitch_deg", L"fp_hand_yaw_deg", L"fp_hand_roll_deg", L"fp_hand_back_cm", L"fp_hand_up_cm", L"fp_hand_side_cm"};
@@ -32235,12 +34380,13 @@ typedef void (*FnWM)(u8 *); static FnWM oWM = nullptr; static bool hooked = fals
 // or the joint's place plus the offset, through the object's matrix - +0x150 for classes 10 .. 219, the object's own transform otherwise - or the point
 // as it is when there is no object). The mod now ASKS THE GAME: in the position routine's hook, on the game's thread with the marker alive, slot 67 is
 // called for prompts and marker rows and the answer rides in the table (wx wy wz, wok). The placement uses it first; the class rules remain the fallback.
-struct Seen { volatile LONG64 obj; volatile u64 vt; volatile u64 at; volatile float wx, wy, wz; volatile LONG wok; };
+struct Seen { volatile LONG64 obj; volatile u64 vt; volatile u64 at; volatile float wx, wy, wz; volatile LONG wok; volatile LONG cueOnly; };
 typedef float *(*FnMkPos)(u8 *, float *); static FnMkPos mkPos = nullptr; static std::atomic<u64> nGameAnchor{0}, nGameAnchorOff{0}; static int wGameAnchor = 1;
 static const int NSEEN = 1024; static Seen seen[NSEEN]; static std::atomic<u64> nCalls{0}, nCanvas{0}, nFull{0}, nReclaim{0}; constexpr u64 SEEN_STALE_MS = 2000;
 // 0.22.49 (owner, u0247: "enemy health is no longer rendering in world space UI anymore, I don't believe"; u0247: in all its combat not one health bar reached the
 // placement - no link, no miss): every health-bar object the position routine sees is counted BEFORE the canvas filter, with what the filter made of it
 static std::atomic<u64> nHbRaw{0}, nHbOff{0}, nHbCand{0}, nAwRaw{0}; static std::atomic<float> hbLast[3];
+namespace assn { static u64 vtUiMarker=0; static int clsOfObj(u64 o); }
 static int xRowOf(u64 vt);   // below
 static bool vtKnown(u64 vt) { return vt && ((vtPrompt && vt == vtPrompt) || (vtHealth && vt == vtHealth) || (vtAware && vt == vtAware) || (vtMapIcon && vt == vtMapIcon) || xRowOf(vt) >= 0); }
 // 0.22.89 (1.4) the first health-bar candidate of every 10 s, in VR: its canvas place, its slot's age, whether it was linked, where it went and how far
@@ -32248,7 +34394,6 @@ static void hbFirst(u64 o, float x, float y, u64 now, bool linked, const float *
     u64 age = 0; for (int i = 0; i < NSEEN; i++) if ((u64)seen[i].obj == o) { age = now - seen[i].at; break; }
     if (linked) logf("WORLD UI HB: first bar of 10 s %p at canvas %.0f %.0f (slot %llu ms old) - linked, anchored at %.2f %.2f %.2f in the room, %.1f m from your head%s", (void *)o, x, y, (unsigned long long)age, w[0], w[1], w[2], d, d < 0.3f ? " (nearer than 0.3 m: not placed)" : d > 60.0f ? " (beyond 60 m: drawn at 60 m in its direction)" : "");
     else logf("WORLD UI HB: first bar of 10 s %p at canvas %.0f %.0f (slot %llu ms old) - NO enemy linked (stays on the HUD)", (void *)o, x, y, (unsigned long long)age); }
-namespace assn { static u64 vtUiMarker=0; static int clsOfObj(u64 o); }
 static u64 investigationObject(u64 marker) {
     u64 linked=0;
     return cpyMem(&linked,(const void *)(marker+0x7F8),sizeof(linked)) && assn::clsOfObj(linked)==262 ? linked : 0;
@@ -32267,12 +34412,19 @@ static void note(u8 *o) {
     }
     const float *p = (const float *)(o + 0x180); const float x = p[0], y = p[1], z = p[2];
     { const u64 vt = *(const u64 *)o; if (vtHealth && vt == vtHealth) { nHbRaw++; hbLast[0] = x; hbLast[1] = y; hbLast[2] = z; } else if (vtAware && vt == vtAware) nAwRaw++; }
-    if (z != 0.0f || !(fabsf(x) <= 1100.0f) || !(fabsf(y) <= 700.0f) || (x == 0.0f && y == 0.0f)) { if (vtHealth && *(const u64 *)o == vtHealth) nHbOff++; return; }   // only objects on the UI canvas
+    // Exact centre can be a reset coordinate. Permit it as a candidate
+    // only. It cannot produce an action without a live native label.
+    const u64 canvasVt=*(const u64 *)o;
+    const bool offerClass=!g_playFlat && canvasVt &&
+        (canvasVt==assn::vtUiMarker || canvasVt==vtAction || canvasVt==vtPrompt);
+    const bool centred=x==0.f && y==0.f;
+    if (z != 0.0f || !(fabsf(x) <= 1100.0f) || !(fabsf(y) <= 700.0f) || (centred && !offerClass)) { if (vtHealth && *(const u64 *)o == vtHealth) nHbOff++; return; }   // only objects on the UI canvas
     nCanvas++;
+    const bool cueOnly=centred || (offerClass && canvasVt!=vtPrompt && xRowOf(canvasVt)<0);
     // 0.22.89 (docs/WORLD_UI_ICONS_AND_HEALTHBARS.md 1.2 A): in VR the table holds only the classes the placement can use (prompt / health / awareness / map
     // icon) - every other canvas object (HUD glyphs, text, menus: hundreds, recreated all the time) is only counted, so the bars never compete with the whole
     // HUD for the 1024 slots. The flat research (the canvas census near enemies' heads) keeps the whole table
-    if (!g_playFlat) { const u64 vt = *(const u64 *)o; if (!vtKnown(vt)) { nNotKnown++; for (int q = 0; q < 12; q++) { const u64 c = unkVt[q]; if (c == vt) { InterlockedIncrement(&unkN[q]); break; } if (!c) { unkVt[q] = vt; unkN[q] = 1; break; } } return; } }
+    if (!g_playFlat) { const u64 vt = *(const u64 *)o; if (!offerClass && !vtKnown(vt)) { nNotKnown++; for (int q = 0; q < 12; q++) { const u64 c = unkVt[q]; if (c == vt) { InterlockedIncrement(&unkN[q]); break; } if (!c) { unkVt[q] = vt; unkN[q] = 1; break; } } return; } }
     if (!g_playFlat && vtPrompt && *(const u64 *)o == vtPrompt && o[0x849]) { u8 *nm = *(u8 **)(o + 0x7F8); if (nm && !((u64)nm & 7) && readable(nm, 0x190) && fp::classId(nm) == 16) { g_horseNamed = (u64)nm; g_horseNamedAt = GetTickCount64(); } }   // 0.22.238 the horse the mount prompt names (the mount's black, bodyStep)
     alignas(16) float gw[4] = {0.0f, 0.0f, 0.0f, 0.0f}; LONG gok = 0;   // 0.22.238 the game's own anchor for this marker (see Seen)
     if (!g_playFlat && mkPos && wGameAnchor) { const u64 vt = *(const u64 *)o; if (((vtPrompt && vt == vtPrompt) || xRowOf(vt) >= 0 || (vtMapIcon && vt == vtMapIcon)) && *(const u64 *)(vt + 67 * 8) == (u64)(void *)mkPos && o[0x849]) {   /* 0.22.245 map icons too (the fallback of iconFallback) */
@@ -32282,11 +34434,11 @@ static void note(u8 *o) {
     // placing - the bars never reached this table): a slot was never given back, so every UI object ever seen kept its slot and after a few minutes of play
     // new objects found their 16 probes taken (nFull). A slot not refreshed for SEEN_STALE_MS (the placement only takes slots refreshed in the last 150 ms)
     // is taken over - after the object is looked for along the whole probe run, so it never sits in two slots
-    for (u32 i = 0, h = h0; i < 16; i++, h = (h + 1) & (NSEEN - 1)) if (seen[h].obj == (LONG64)k) { seen[h].vt = *(const u64 *)o; seen[h].wx = gw[0]; seen[h].wy = gw[1]; seen[h].wz = gw[2]; seen[h].wok = gok; seen[h].at = tn; return; }
+    for (u32 i = 0, h = h0; i < 16; i++, h = (h + 1) & (NSEEN - 1)) if (seen[h].obj == (LONG64)k) { seen[h].vt = *(const u64 *)o; seen[h].wx = gw[0]; seen[h].wy = gw[1]; seen[h].wz = gw[2]; seen[h].wok = gok; seen[h].cueOnly=cueOnly; seen[h].at = tn; return; }
     for (u32 i = 0, h = h0; i < 16; i++, h = (h + 1) & (NSEEN - 1)) { Seen &s = seen[h]; const LONG64 cur = s.obj;
         if (cur != 0 && tn - s.at <= SEEN_STALE_MS) continue;
         const LONG64 was = InterlockedCompareExchange64(&s.obj, (LONG64)k, cur); if (was != cur && was != (LONG64)k) continue;
-        if (cur != 0) nReclaim++; s.vt = *(const u64 *)o; s.wx = gw[0]; s.wy = gw[1]; s.wz = gw[2]; s.wok = gok; s.at = tn; return; }
+        if (cur != 0) nReclaim++; s.vt = *(const u64 *)o; s.wx = gw[0]; s.wy = gw[1]; s.wz = gw[2]; s.wok = gok; s.cueOnly=cueOnly; s.at = tn; return; }
     nFull++; }
 static void hWM(u8 *o) { if (oWM) oWM(o); nCalls++; if (o) note(o); }
 static void install() {
@@ -32379,27 +34531,62 @@ static void scan(u64 now) {
     }
     if (!vtPrompt || !hero || !rdF3C(hero,jp)) { vrin::clearChainPrompt(); vrin::publishAssnOffers(0,0,0,0,0); return; }
     nScans++; u64 bestSeen=0,otherSeen=0;
+    u64 lower=0,lowerSeen=0;float lowerDistance=1e30f;
     const float s = g_cfg.unitsPerM * 0.01f; const u64 pressAt = vrin::assnPressAt.load(), pressT = vrin::assnPressTarget.load(); u64 best = 0, bestPr = 0, other = 0; float bd = 1e30f, otherD = 1e30f; bool bestAct = false; int bestVia = 0, bestCnt = 0;
     // 0.22.246 plain markers on one hostile person, counted first: at his presses there were two together on the enemy, and one alone shows from 8 - 9 m (the
     // game's mark of whom the assassination would take) - two on the same person, or one within 3.5 m, is the offer; one alone farther off is not
-    struct MkP { u64 ob; int n; }; MkP mkp[8]; int nMkp = 0;
-    if (vtUiMarker) for (int i = 0; i < NSEEN; i++) { const u64 o = (u64)seen[i].obj; if (!o || seen[i].vt != vtUiMarker || seen[i].at<sceneSince || now-seen[i].at>=300) continue; u64 ob = 0; if (!cpyMem(&ob, (const void *)(o + 0x7F8), 8) || !ob || (ob & 7)) continue;
-        int q = 0; for (; q < nMkp; q++) if (mkp[q].ob == ob) break; if (q == nMkp) { if (nMkp >= 8) continue; mkp[nMkp++] = {ob, 0}; } mkp[q].n++; }
-    for (int i = 0; i < NSEEN; i++) { const u64 o = (u64)seen[i].obj; const u64 sight=seen[i].at; if (!o || !isOffer(seen[i].vt) || sight<sceneSince || now-sight>=300) continue; int viaNow = 0;
-        u64 ob = 0; if (!cpyMem(&ob, (const void *)(o + 0x7F8), 8) || !ob || (ob & 7) || (u8 *)ob == hero) continue; const u64 named = ob;
-        if (!aliveC((u8 *)ob) || clsOfObj(ob) != 14) { int how = 0; const u64 own = interactOwner(ob, seen[i], hero, jp, now, &how); if (!own) continue; ob = own; viaNow = how; }
-        if (vtUiMarker && seen[i].vt == vtUiMarker) { const int at = cbt::attitude((u8 *)ob, hero); if (at >= 0 && at != 2) continue; viaNow = 3; }   /* 0.22.246 a plain marker: only on a hostile person */   /* 0.22.245 the prompt names an interact (CInteract): the living hostile person it belongs to */   /* a person (CStep, class 14): not the horse (CHorse, 16) and its mount marker */
-        float p[3]; if (!rdF3C((u8 *)ob, p)) continue;
-        const float dx = (p[0] - jp[0]) / s, dy = (p[1] - jp[1]) / s, dz = (p[2] - jp[2]) / s, d = sqrtf(dx * dx + dy * dy + dz * dz); if (d > (viaNow == 3 ? 2500.0f : 800.0f)) continue;   /* 0.22.247 (owner: "the prompt was up, I couldn't assassinate, then I got closer and I could"; his log: both markers on enemies 8.5 and 9.3 m off, the rule stopped at 8 m): the marker pair counts as far as the game shows it (25 m at most) */
-        int cnt = 0; if (viaNow == 3) { for (int q = 0; q < nMkp; q++) if (mkp[q].ob == named) cnt = mkp[q].n; if (cnt < 2 && d > 350.0f) continue; }
+    // Snapshot owners once. The old second walk read all marker handles
+    // twice, capped distinct actors at eight, and counted recycled entries.
+    struct Candidate { u64 object, owner, sight, vt; int slot; bool cueOnly; };
+    Candidate list[NSEEN];int size=0;
+    for(int i=0;i<NSEEN;i++){
+        const u64 o=(u64)seen[i].obj,vt=seen[i].vt,sight=seen[i].at;
+        if(!o || !isOffer(vt) || sight<sceneSince || now<sight || now-sight>=300)continue;
+        u64 ob=0,liveVt=0;
+        if(!cpyMem(&liveVt,(const void*)o,8) || liveVt!=vt ||
+           !cpyMem(&ob,(const void*)(o+0x7F8),8) || !ob || (ob&7) || (u8*)ob==hero)continue;
+        if((u64)seen[i].obj!=o || seen[i].at!=sight)continue;
+        list[size++]={o,ob,sight,vt,i,seen[i].cueOnly!=0};
+    }
+    for(int j=0;j<size;++j){
+        const auto &item=list[j];const int i=item.slot;
+        const u64 o=item.object,sight=item.sight,named=item.owner;
+        u64 ob=named;int viaNow=0;
+        if(!aliveC((u8*)ob) || clsOfObj(ob)!=14) {
+            int how=0;const u64 own=interactOwner(ob,seen[i],hero,jp,now,&how);
+            if(!own)continue;
+            ob=own;viaNow=how;
+        }
+        const bool plain=vtUiMarker && item.vt==vtUiMarker;
+        const int attitude=cbt::attitude((u8*)ob,hero);
+        if(plain){if(attitude>=0 && attitude!=2)continue;viaNow=3;}
+        float p[3];if(!rdF3C((u8*)ob,p))continue;
+        const float dx=(p[0]-jp[0])/s,dy=(p[1]-jp[1])/s,dz=(p[2]-jp[2])/s;
+        const float d=sqrtf(dx*dx+dy*dy+dz*dz);
+        if(!(d<=2500.f))continue;
+        if(chain_prompt::belowPlayer(dz,d,attitude) &&
+           (d<lowerDistance || (ob==lower && sight>lowerSeen))){
+            lower=ob;lowerDistance=d;lowerSeen=sight;
+        }
+        if(item.cueOnly || (!plain && d>800.f))continue;
+        int cnt=0;
+        if(plain){
+            for(int k=0;k<size && cnt<2;++k)if(list[k].vt==vtUiMarker &&
+                !list[k].cueOnly && list[k].owner==named)++cnt;
+            if(cnt<2 && d>350.f)continue;
+        }
         if (pressT && ob!=pressT && pressAt && sight>=pressAt && now>=pressAt &&
             (now-pressAt<4000 || vrin::chainOpen(now,vrin::chainUntil.load())) && (d<otherD || (ob==other && sight>otherSeen))) {
             other=ob; otherD=d; otherSeen=sight;
         }
-        if (d<bd || (ob==best && sight>bestSeen)) { bd=d; best=ob; bestSeen=sight; bestPr=o; bestAct=seen[i].vt!=vtPrompt; bestVia=viaNow; bestCnt=cnt; } }
-    vrin::publishAssnOffers(best,other,pressAt,best ? bestSeen+300 : 0,other ? otherSeen+300 : 0);
+        // Direct owner evidence wins over a closer guessed prompt anchor.
+        if (!best || (bestVia==2 && viaNow!=2) ||
+            ((bestVia==2)==(viaNow==2) && (d<bd || (ob==best && sight>bestSeen)))) {
+            bd=d; best=ob; bestSeen=sight; bestPr=o; bestAct=item.vt!=vtPrompt; bestVia=viaNow; bestCnt=cnt; } }
+    vrin::publishAssnOffers(best,other,pressAt,best ? bestSeen+300 : 0,other ? otherSeen+300 : 0,
+                            lower,lower ? lowerSeen+300 : 0,bestVia==2);
     if (best && bestVia && !upSince) logf("ASSN: %s (plain markers on that person: %d)", bestVia == 3 ? "that offer is a plain marker (CUiMarker, class 53) on a hostile person (0.22.246)" : bestVia == 1 ? "that prompt names an interact, not the person - its person found by a pointer inside the interact (0.22.245)" : "that prompt names an interact, not the person - its person found as the living hostile person nearest the prompt's own anchor (0.22.245)", bestCnt);
-    if (best && bestVia == 3 && !upSince) { static int nMk = 0; if (nMk < 3) { nMk++; hexRows("ASSN MARKER", bestPr, 0x900); } }   // what tells it from other plain markers, for a narrower rule later
+    if ((g_assnDebug || g_diagnosticTest) && best && bestVia == 3 && !upSince) { static int nMk = 0; if (nMk < 3) { nMk++; hexRows("ASSN MARKER", bestPr, 0x900); } }   // what tells it from other plain markers, for a narrower rule later
     if (vrin::assnWhy.exchange(0)) { static int nWhy = 0; if (nWhy < 10) { nWhy++; logf("ASSN: the left Y was pressed and the mod saw no offer (%s) - everything on the canvas right now follows (%d of 10)", best ? "an offer came up just after" : "none now either", nWhy); describe("Y PRESSED, NO OFFER", now, hero, jp, true); } }
     if (best && !upSince) { upSince = now; lastTarget = best; const u64 n = ++nUps; if (n <= 60 || g_assnDebug || g_diagnosticTest) { float hp = -1; cpyMem(&hp, (const void *)(best + 0x1974), 4);
             logf("ASSN: the game shows %s on a living character - %p on %p (class %d, health %.1f, %.1f m from Jin, attitude %d; 2 = hostile): assassination candidate (%llu so far)", bestVia==3 ? "a plain marker (class 53)" : bestAct ? "an action marker (class 58)" : "a prompt (class 54)", (void *)bestPr, (void *)best, clsOfObj(best), hp, bd / 100.0f, cbt::attitude((u8 *)best, hero), (unsigned long long)n); }
@@ -32717,6 +34904,82 @@ static bool iconFallback(u64 o, const float *gw, int gok, float w[3], u64 now) {
         if (how) logf("WORLD UI:    that place is %.0f m from Jin", (double)m);
         else { assn::hexRows("WUI ICON ANCHOR", o + 0x7C0, 0x100); if (nd) assn::hexRows("WUI ICON NODE", nd, 0x240); } }
     return how != 0; }
+// Freeze the HUD's canvas at the end of this render's setup. On AFW the
+// next eye advances simulation before Present. Reading +0x180 there can
+// otherwise cut the new eye's rectangle from the old eye's image.
+struct CanvasMark {u64 o;int kind;float x,y,gw[3];int gok;u64 vt;};
+struct CanvasFrame {
+    volatile LONG seq;u32 frame,gen,epoch;
+    int n;CanvasMark marks[48];
+};
+static CanvasFrame canvasFrames[32]{};
+static int canvasMarks(CanvasMark (&c)[48],u64 now,bool capture){
+    int nc=0;
+    for(int i=0;i<NSEEN && nc<48;++i){
+        const Seen& sl=seen[i];const u64 o=(u64)sl.obj;
+        if(!o || sl.cueOnly || now-sl.at>150)continue;
+        const u64 vt=sl.vt;int kd=0;
+        if(vtPrompt && vt==vtPrompt)kd=1;
+        else if(wHealth && vtHealth && vt==vtHealth){kd=2;nHbCand++;}
+        else if(wAware && vtAware && vt==vtAware)kd=3;
+        else if(wIcon && vtMapIcon && vt==vtMapIcon)kd=11;
+        else {const int xr=xRowOf(vt);if(xr>=0)kd=12+xr;}
+        if(!kd)continue;
+        // The object is checked before dereferencing it at Present in both
+        // modes. Do only the position read here when splitting those jobs.
+        float p[2];u64 vt0=0;
+        if(!capture && (!ReadProcessMemory(GetCurrentProcess(),(void*)o,&vt0,8,nullptr) || vt0!=vt))continue;
+        if(!ReadProcessMemory(GetCurrentProcess(),(void*)(o+0x180),p,8,nullptr))continue;
+        if(capture && ((u64)sl.obj!=o || sl.vt!=vt || !(fabsf(p[0])<=1100.f && fabsf(p[1])<=700.f)))continue;
+        c[nc++]={o,kd,p[0],p[1],{sl.wx,sl.wy,sl.wz},(int)sl.wok,vt};
+    }
+    return nc;
+}
+static void captureCanvas(u32 frame){
+    const auto& target=ui::kOf[frame&31];
+    if(!target.afwGen || target.discard || target.frame!=frame || g_cur.frame!=frame ||
+       !g_cur.afwRender || !wOn || !hooked)return;
+    CanvasMark marks[48];
+    const int n=canvasMarks(marks,GetTickCount64(),true);
+    auto& slot=canvasFrames[frame&31];gvWriteBegin(&slot.seq);
+    slot.frame=frame;slot.gen=target.afwGen;slot.epoch=g_cur.epoch;slot.n=n;
+    memcpy(slot.marks,marks,sizeof(CanvasMark)*size_t(n));
+    gvWriteEnd(&slot.seq);
+}
+static int capturedMarks(CanvasMark (&c)[48],u32 frame,u32 gen,u32 epoch){
+    auto& slot=canvasFrames[frame&31];
+    int n=0;
+    if(!gvRead(&slot.seq,[&]{
+        n=slot.frame==frame && slot.gen==gen && slot.epoch==epoch ? slot.n : 0;
+        if(n>0 && n<=48)memcpy(c,slot.marks,sizeof(CanvasMark)*size_t(n));
+    }) || n<=0 || n>48)return 0;
+    int valid=0;
+    for(int i=0;i<n;++i){
+        u64 vt=0;
+        if(ReadProcessMemory(GetCurrentProcess(),(void*)c[i].o,&vt,8,nullptr) && vt==c[i].vt)
+            c[valid++]=c[i];
+    }
+    return valid;
+}
+// Keep a clipped AFW edge piece at the same angular scale and offset as
+// the original sprite. Stretching the surviving pixels to the original quad
+// makes the marker slide as it crosses the left/right canvas boundary.
+static bool cropCanvas(const CanvasMark& m,const float* r,u32 w,u32 h,bool afw,GvShared::Wui& e){
+    using world_ui_pieces::Rect;
+    const Rect whole{int((m.x+r[0]+960.f)/1920.f*w),int((540.f-(m.y+r[1]+r[3]))/1080.f*h),
+                     int((m.x+r[0]+r[2]+960.f)/1920.f*w),int((540.f-(m.y+r[1]))/1080.f*h)};
+    const Rect crop{std::max(0,whole.x0),std::max(0,whole.y0),
+                    std::min(int(w),whole.x1),std::min(int(h),whole.y1)};
+    if(crop.x1-crop.x0<4 || crop.y1-crop.y0<4)return false;
+    if(afw && (whole.x0!=crop.x0 || whole.y0!=crop.y0 || whole.x1!=crop.x1 || whole.y1!=crop.y1)){
+        float size[2],offset[2];
+        world_ui_pieces::requad(whole,crop,e.size,size,offset);
+        for(int i=0;i<2;++i){e.size[i]=size[i];e.off[i]+=offset[i];}
+    }
+    e.px[0]=crop.x0;e.px[1]=crop.y0;
+    e.px[2]=crop.x1-crop.x0;e.px[3]=crop.y1-crop.y0;
+    return true;
+}
 static void publish(int k, u32 frame) {
     if (!S || k < 0 || k >= GV_UITEX) return; GvShared::WuiSet &ws = S->wui[k]; GvShared::Wui el[GV_WUI_N]; int n = 0;
     int wAnc[GV_WUI_N][2]; bool wAncOk[GV_WUI_N] = {}; GvPose wHead{}; bool wHeadOk = false;   // 27 Nov each game element's own point in the HUD image (the one-copy pass at the end)
@@ -32733,17 +34996,30 @@ static void publish(int k, u32 frame) {
         GvPose hd{}; u32 hv = 0;
         if(wmap::headAt(frame,hd)) {hv=1;wmap::nFrameHead++;}
         else {wmap::nNewestHead++;gvRead(&S->poseSeq, [&] { hd = S->head; hv = S->poseValid; });}
-        const float hudDeg = S->hudDeg > 5 ? S->hudDeg : 55.0f; const u64 now = GetTickCount64();
-        struct C { u64 o; int kind; float x, y; float gw[3]; int gok; }; C c[48]; int nc = 0;
-        for (int i = 0; i < NSEEN && nc < 48; i++) { const Seen &sl = seen[i]; const u64 o = (u64)sl.obj; if (!o || now - sl.at > 150) continue; const u64 vt = sl.vt; int kd = 0;
-            if (vtPrompt && vt == vtPrompt) kd = 1; else if (wHealth && vtHealth && vt == vtHealth) { kd = 2; nHbCand++; } else if (wAware && vtAware && vt == vtAware) kd = 3; else if (wIcon && vtMapIcon && vt == vtMapIcon) kd = 11; else { const int xr = xRowOf(vt); if (xr >= 0) kd = 12 + xr; } if (!kd) continue;
-            float p[2]; u64 vt0 = 0; if (!ReadProcessMemory(GetCurrentProcess(), (void *)o, &vt0, 8, nullptr) || vt0 != vt || !ReadProcessMemory(GetCurrentProcess(), (void *)(o + 0x180), p, 8, nullptr)) continue;   // 0.21.4 copies (see tick)
-            c[nc++] = {o, kd, p[0], p[1], {sl.wx, sl.wy, sl.wz}, (int)sl.wok}; }
-        std::sort(c, c + nc, [](const C &a, const C &b) { return a.kind < b.kind; });   // prompts first
+        const bool afwCanvas=captured.afwRender && S->ui[k].uiAccess==afw_hud::token((u32)S->uiGen,afw_hud::Editing);
+        const float liveDeg=S->hudDeg>5 ? S->hudDeg : 55.f;
+        const float hudDeg=afwCanvas ? ui::imageLayout(frame).angle(liveDeg) : liveDeg;
+        const u64 now=GetTickCount64();
+        CanvasMark c[48];
+        int nc=afwCanvas ? capturedMarks(c,frame,(u32)S->uiGen,space.epoch) : canvasMarks(c,now,false);
+        std::sort(c,c+nc,[](const CanvasMark& a,const CanvasMark& b){return a.kind<b.kind;}); // prompts first
         const u64 use=vrin::lookUse.load(), confirmation=vrin::lookConfirmSeq.load();
         const bool lookMode = g_jinMode.load() == 7 && g_activityMode.load() == scripted_activity::None;
         struct InvL { u64 ob; float w[3]; float x, y; }; InvL invList[48]; int nInvList = 0;
-        if (vrin::thrHudNow()) nc = 0;   // 0.22.99 throwing: none of the game's HUD pieces in the world either (the arc below stays)
+        const auto& hudMeta=ui::activityFrames[frame&31];
+        if(afwCanvas ? hudMeta.frame==frame && hudMeta.noMarkers : vrin::thrHudNow())nc=0;
+        // A hidden panel has no second copy of the cursor and its companion.
+        // Reserve their two visible and two cut-only records before filling
+        // the finite world-UI table with ambient markers.
+        const bool sameInput=afwCanvas && origin!=UINT32_MAX && captured.frame==frame &&
+            captured.valid && captured.tracking.valid && captured.tracking.inputsValid;
+        const bool cursor=sameInput && (captured.tracking.hand[0].poseValid&1) && captured.bowUi.valid;
+        const auto showArc=[](const vrin::GwArc& a){
+            return a.n>=3 && S->uiW>32 && S->uiH>16 &&
+                !(vrin::gwGameArcMode.load() && a.kind>0 && a.kind<vrin::GW_N && vrin::gwInfo[a.kind].aimed);
+        };
+        const bool reserveArc=sameInput && showArc(captured.uiArc);
+        const int markerLimit=GV_WUI_N-(cursor?4:0)-(reserveArc?2:0);
         for (int i = 0; i < nc; i++) { float w[3]; float er = 0;
             bool isInv = false; float ownW[3] = {0, 0, 0};   // 26 Nov (Yang, the villager pointing at the cliff shrine): a marker naming a CInvestigateTarget (class 262) = the game's look-at mode is up
             {   // 27 Nov: read before the edge rule, so the look-at target is known even while its marker is clamped at the edge.
@@ -32756,7 +35032,7 @@ static void publish(int k, u32 frame) {
                     }
                 }
             }
-            if (n >= GV_WUI_N) { nCapped++; continue; }
+            if (n >= markerLimit) { nCapped++; continue; }
             // Retain the native HUD at the edge. Never cut half a scouting prompt.
             if (isInv && lookMode && !world_ui_pieces::lookPiece(c[i].x,c[i].y).shown) continue;
             // 27 Nov: the game's canvas scale, from this marker and ITS OWN target - where the marker sits on the canvas against the target's direction from
@@ -32792,21 +35068,24 @@ static void publish(int k, u32 frame) {
             const float *r = isInv ? kInvMk : c[i].kind == 1 ? rcP : c[i].kind == 2 ? rcH : c[i].kind == 11 ? rcI : xk ? xrow[c[i].kind - 12].rc : rcA;
             const float ang = r[2] / 1920.0f * hudDeg * wScale / 57.2957795f, wm = 2.0f * d * tanf(ang * 0.5f), hm = wm * r[3] / r[2];   /* 29 Nov the look-at markers too: the HUD panel's scale, always (the fitted canvas scale agreed once in a 5-minute run and jumped the size) */
             GvShared::Wui &E = el[n]; memcpy(E.pos, L, 12); E.off[0] = (r[0] + r[2] * 0.5f) / r[2] * wm; E.off[1] = (r[1] + r[3] * 0.5f) / r[3] * hm; E.size[0] = wm; E.size[1] = hm; E.kind = (u32)c[i].kind;
+            if(!cropCanvas(c[i],r,S->uiW,S->uiH,afwCanvas,E))continue;
             // Resolve the native crop offset at the UI image's pose, before
             // world-anchor rebasing. Host billboarding must not move its center.
             float center[3];if(world_ui_frame::center(E.pos,hd.p,E.off,center)) {
                 memcpy(E.pos,center,12);E.off[0]=E.off[1]=0;
             }
-            int x0 = (int)((c[i].x + r[0] + 960.0f) / 1920.0f * S->uiW), y0 = (int)((540.0f - (c[i].y + r[1] + r[3])) / 1080.0f * S->uiH), x1 = (int)((c[i].x + r[0] + r[2] + 960.0f) / 1920.0f * S->uiW), y1 = (int)((540.0f - (c[i].y + r[1])) / 1080.0f * S->uiH);
-            x0 = x0 < 0 ? 0 : x0; y0 = y0 < 0 ? 0 : y0; x1 = x1 > (int)S->uiW ? (int)S->uiW : x1; y1 = y1 > (int)S->uiH ? (int)S->uiH : y1; if (x1 - x0 < 4 || y1 - y0 < 4) continue;
-            E.px[0] = x0; E.px[1] = y0; E.px[2] = x1 - x0; E.px[3] = y1 - y0; if(space.valid)space.worldMask|=1u<<n; wAnc[n][0] = (int)((c[i].x + 960.0f) / 1920.0f * S->uiW); wAnc[n][1] = (int)((540.0f - c[i].y) / 1080.0f * S->uiH); wAncOk[n] = true; wHead = hd; wHeadOk = hv != 0; n++; nPubEl++; if (c[i].kind == 2) nHbPub++; }
+            if(space.valid)space.worldMask|=1u<<n; wAnc[n][0] = (int)((c[i].x + 960.0f) / 1920.0f * S->uiW); wAnc[n][1] = (int)((540.0f - c[i].y) / 1080.0f * S->uiH); wAncOk[n] = true; wHead = hd; wHeadOk = hv != 0; n++; nPubEl++; if (c[i].kind == 2) nHbPub++; }
         // The bow and its indicators must use the same render-owned tracking.
         // Never combine the latest hand atomics with an older completed image.
         render_tracking::Sample uiTracking{};vrin::BowUi bowUi{};vrin::GwArc uiArc{};u32 uiFrame=0,uiEpoch=0;
         FramePkt &uiPacket=g_ring[frame&31];
-        const bool uiTrackingFrame=gvRead(&uiPacket.seq,[&]{uiFrame=uiPacket.frame;uiEpoch=uiPacket.epoch;
-            uiTracking=uiPacket.tracking;bowUi=uiPacket.bowUi;uiArc=uiPacket.uiArc;}) && uiFrame==frame
-            && uiEpoch==space.epoch && uiTracking.valid && uiTracking.inputsValid;
+        // Use the same packet as the AFW world marks and capacity decision.
+        // Looking up the ring again could see a later wrap or a writer.
+        if(sameInput){uiTracking=captured.tracking;bowUi=captured.bowUi;uiArc=captured.uiArc;}
+        const bool uiTrackingFrame=afwCanvas ? sameInput :
+            gvRead(&uiPacket.seq,[&]{uiFrame=uiPacket.frame;uiEpoch=uiPacket.epoch;
+                uiTracking=uiPacket.tracking;bowUi=uiPacket.bowUi;uiArc=uiPacket.uiArc;}) && uiFrame==frame
+                && uiEpoch==space.epoch && uiTracking.valid && uiTracking.inputsValid;
         const bool bowFrame=uiTrackingFrame && (uiTracking.hand[0].poseValid&1);
         if(uiTrackingFrame){hd=uiTracking.head;hv=1;}
         // 0.19.60 the bow (owner: "using the game's aiming reticle to show where my bow is pointing"; "for the aiming UI, I don't want it on the HUD - I
@@ -32817,9 +35096,9 @@ static void publish(int k, u32 frame) {
         if (hv && bowFrame && bowUi.valid) {
             auto put = [&](const float *L, const float *r, float wm, u32 kind) { if (n >= GV_WUI_N) { nCapped++; return; } const float hm = wm * r[3] / r[2]; GvShared::Wui &E = el[n]; memcpy(E.pos, L, 12);
                 E.off[0] = 0.0f; E.off[1] = 0.0f; E.size[0] = wm; E.size[1] = hm; E.kind = kind;
-                int x0 = (int)((r[0] + 960.0f) / 1920.0f * S->uiW), y0 = (int)((540.0f - (r[1] + r[3])) / 1080.0f * S->uiH), x1 = (int)((r[0] + r[2] + 960.0f) / 1920.0f * S->uiW), y1 = (int)((540.0f - r[1]) / 1080.0f * S->uiH);
-                x0 = x0 < 0 ? 0 : x0; y0 = y0 < 0 ? 0 : y0; x1 = x1 > (int)S->uiW ? (int)S->uiW : x1; y1 = y1 > (int)S->uiH ? (int)S->uiH : y1; if (x1 - x0 < 4 || y1 - y0 < 4) return;
-                E.px[0] = x0; E.px[1] = y0; E.px[2] = x1 - x0; E.px[3] = y1 - y0; /* hand-attached: a room point, NOT in worldMask (world_ui_frame::handPoint) */ n++; nPubEl++; nBowEl++; };
+                if(!cropCanvas({},r,S->uiW,S->uiH,afwCanvas,E))return;
+                /* hand-attached: a room point, NOT in worldMask (world_ui_frame::handPoint) */
+                n++;nPubEl++;nBowEl++; };
             float R[3],A[3],BT[3],right[3],forward[3];bow::yawBasis(hd.q,right,forward);
             for(int c=0;c<3;c++) {const float hand=uiTracking.hand[0].grip.p[c];
                 R[c]=hand+bowUi.direction[c]*vrin::bowRetM;
@@ -32903,12 +35182,15 @@ static void publish(int k, u32 frame) {
             // enemy) - solid squares the host fills (kinds 8-10, a corner of the image as their place); the game's own aim picture (the middle of its UI) cut out of the HUD
             const int an=uiTrackingFrame ? std::max(0,std::min(24,uiArc.n)) : 0;
             const int sn=uiArc.snapped;const float (*ap)[3]=uiArc.pts;const float *ae=uiArc.end;
-            if (hv && an >= 3 && S->uiW > 32 && S->uiH > 16 && !(vrin::gwGameArcMode.load() && uiArc.kind > 0 && uiArc.kind < vrin::GW_N && vrin::gwInfo[uiArc.kind].aimed)) {   // 0.22.104 the aimed class: the game's own arc instead
+            if (hv && uiTrackingFrame && (afwCanvas ? reserveArc : showArc(uiArc))) {   // 0.22.104 the aimed class: the game's own arc instead
                 auto sq = [&](const float *L, float sz, u32 kind) { if (n >= GV_WUI_N) { nCapped++; return; } GvShared::Wui &E = el[n]; memcpy(E.pos, L, 12); E.off[0] = E.off[1] = 0.0f; E.size[0] = E.size[1] = sz; E.kind = kind;
                     E.px[0] = (int)S->uiW - 8 * (int)(kind - 7); E.px[1] = (int)S->uiH - 8; E.px[2] = 8; E.px[3] = 8; /* starts at the hand: a room point, NOT in worldMask */ n++; nPubEl++; };
                 // 0.22.102 (owner: "when I lift my left hand a weird green square pops up"): the landing marker was a 25 cm square (3 % of its distance) and five
                 // dots the line - now the line is the thing: 10 small dots along the arc (0.6 % of their distance, at least 1.5 cm), the landing a small dot (1.2 %, at least 6 cm)
-                for (int j = 1; j <= 10; j++) { const int idx = j * (an - 1) / 11; const float *P = ap[idx]; const float dx = P[0] - hd.p[0], dy = P[1] - hd.p[1], dz = P[2] - hd.p[2]; const float d = sqrtf(dx * dx + dy * dy + dz * dz);
+                // Leave the endpoint and the matching HUD cutout together.
+                // Spread any remaining dots evenly across the full curve.
+                const int dots=afwCanvas ? std::clamp(GV_WUI_N-n-2,0,10) : 10;
+                for (int j = 1; j <= dots; j++) { const int idx = j * (an - 1) / (dots+1); const float *P = ap[idx]; const float dx = P[0] - hd.p[0], dy = P[1] - hd.p[1], dz = P[2] - hd.p[2]; const float d = sqrtf(dx * dx + dy * dy + dz * dz);
                     sq(P, fmaxf(0.015f, 0.006f * d), 8); }
                 { const float dx = ae[0] - hd.p[0], dy = ae[1] - hd.p[1], dz = ae[2] - hd.p[2]; const float d = sqrtf(dx * dx + dy * dy + dz * dz); sq(ae, fmaxf(0.06f, 0.012f * d), sn ? 10 : 9); }
                 if (n < GV_WUI_N) { GvShared::Wui &E = el[n]; const float *r = rcRet; memcpy(E.pos, ae, 12); E.off[0] = E.off[1] = 0.0f; E.size[0] = E.size[1] = 0.0005f; E.kind = 7;   // the game's aim picture: out of the HUD (hidden)
@@ -34715,7 +36997,9 @@ static void draw(u8*a,u8*b,u8*c,u8*d,u8*e,u32 f,u32 g,u8*h){
 #ifdef GOTVR_ISOLATED_VR_TEST
     observe(c);
 #endif
-    u8* layout=game_prompts::build(a,c);
+    bool suppress=false;
+    u8* layout=game_prompts::build(a,c,suppress);
+    if(suppress)return;
     if(layout==c){original(a,b,c,d,e,f,g,h);return;}
     game_prompts::scratch.busy=true;
     original(a,b,layout,d,e,f,g,h);
@@ -34743,6 +37027,7 @@ static void install(){
 #include "tutorial_time_trace_game.inc"
 #include "tutorial_trace_worker.inc"
 #include "native_rtv_sites.inc"
+#include "native_sampler.inc"
 
 static DWORD WINAPI worker(void *) {
     loadorder::Guard readyOnExit;
@@ -34859,6 +37144,7 @@ static DWORD WINAPI worker(void *) {
     crash::start(); if (g_cfg.xr == 4 && g_skinRescueMs > 0) { skinr::rescueMs = g_skinRescueMs; skinr::start(); }
     if (MH_Initialize() != MH_OK) { logf("MinHook init failed"); return 0; }
     logf("GPU RTV compatibility: native bind and clear %s", native_rtv_sites::install() ? "ready" : "unavailable");
+    if(g_cfg.xr==4 && !g_playFlat) logf("GPU sampler bounds: %s", native_sampler::install() ? "3 sites ready" : "unavailable");
     if(g_cfg.xr&&!g_playFlat&&!nativeBoot)swapchain_queue::install(logf);
     bool earlyPresent=false,earlyPump=false,earlySizes=false;
     if(nativeBoot||flatBoot){
@@ -34978,6 +37264,7 @@ static DWORD WINAPI worker(void *) {
     if (g_cfg.xr == 4 && !g_playFlat) r1::particleSubmitScan::install();
     if (g_cfg.xr == 4 && !g_playFlat) z0::flareDiagnostics::install();
 #endif
+    if (g_cfg.xr == 4 && !g_playFlat) activity_native::install();
     if (g_cfg.xr == 4 && !g_playFlat) bambooGlyphProbe::install();
     if (g_cfg.xr == 4 && !g_playFlat) s42::install(g_base);   // 0.22.277d debug_step42_split (research, off by default)
     if (g_cfg.xr == 4) twait::install();   // 0.22.60 (enabled with the others below: MH_EnableHook(MH_ALL_HOOKS))
@@ -35026,7 +37313,9 @@ static DWORD WINAPI worker(void *) {
     if (g_cfg.xr == 4) {   // 0.22.31 the conservative CPU occlusion test (occ::hOccTest), its own signature check - off on a mismatch
         static const Sig so{"Occ_TestBox (CPU occlusion box test)", GV_RVA(0xB01C60), "4C 8B DC 53 48 81 EC A0 00 00 00 45 0F 29 4B A8 49 8B D8 4D 85 C0 0F 84"},
                          sp{"Occ_ProjectBox (box -> occlusion image rect + nearest depth)", GV_RVA(0xB029D0), "48 8B C4 53 48 81 EC B0 00 00 00 41 0F 10 60 20 0F 10 52 30 41 0F 5C 50 60"};
-        if (checkSig(so) && checkSig(sp)) { occ::pOccProj = (occ::FnOccProj)(void *)(g_base + GV_RVA(0xB029D0)); const MH_STATUS st = MH_CreateHook(g_base + GV_RVA(0xB01C60), (void *)occ::hOccTest, (void **)&occ::oOccTest);
+        if (checkSig(so) && checkSig(sp)) { occ::pOccProj = (occ::FnOccProj)(void *)(g_base + GV_RVA(0xB029D0)); occ::singleProjection=occ::knownDepthScan(g_base+GV_RVA(0xB01C60));
+            logf("culling: reuse native projection on banked eye depth %d",occ::singleProjection?1:0);
+            const MH_STATUS st = MH_CreateHook(g_base + GV_RVA(0xB01C60), (void *)occ::hOccTest, (void **)&occ::oOccTest);
             logf("culling: CPU occlusion kept for boxes within %.0f %% of the frame's border, nearer than %.0f m, or seen when grown by %.1f m + %.1f deg of their distance (cull_occ_edge_pct / cull_occ_near_m / cull_occ_grow_m / cull_occ_grow_deg) -> %s", g_occEdgePct, g_occNearM, g_occGrowM, g_occGrowDeg, MH_StatusToString(st)); }
         else logf("culling: the occlusion box test is not the expected code - the engine's own test unchanged"); }
     { const MH_STATUS st = MH_CreateHook(g_base + GV_RVA(0x803BD0), (void *)cullw::h, (void **)&cullw::o); logf("culling: cull-plane builder hook (research, Numpad 8 modes; off until chosen) -> %s", MH_StatusToString(st)); }   // 0.22.279d
@@ -35151,6 +37440,7 @@ static DWORD WINAPI worker(void *) {
         contact_native::waitForWork(50);
         vrin::watchPad();
         contact_native::poll();
+        render_addons::pollStatus();
 #ifdef GOTVR_SCRIPTED_OBSERVER
         native_worker_probe::poll();
 #endif
@@ -35451,6 +37741,7 @@ static DWORD WINAPI worker(void *) {
         u64 now = GetTickCount64();
         meter::poll(now); harness::tick(now, g_presents.load()); sweep::tick(now);ksnd::ctAudioDrain(now);cbt::trainingNative::drainRefusals(now);cbt::trainingNative::drainLifecycle(now);tutorialTraceTick(now);
         pub::deliveryReport(now);
+        native_sampler::report();
         z0::guardTick();   // 22 Nov: the same-frame start-up guard is cleared after a minute of play with or without the census
         if (g_cfg.census && now - lastRep >= 1000) {
             lastRep = now; report();
@@ -35514,6 +37805,15 @@ static DWORD WINAPI worker(void *) {
                 const u64 i0 = r1::peItems[0][0].exchange(0), i1 = r1::peItems[1][0].exchange(0), a0 = r1::peItems[0][1].exchange(0), a1 = r1::peItems[1][1].exchange(0), b0 = r1::peBodies[0].exchange(0), b1 = r1::peBodies[1].exchange(0);
                 static u64 tl = 0; if (now - tl >= 10000) { tl = now; r1::peDetailLog(); r1::peAllLog(); if (g_s2Lv.load()) r1::s2::log10s(); }
                 if (b0 || b1) logf("   PARTICLES/s: pass 56 (forward / transparent: flares, particles, fires) render items left %llu right %llu (runs %llu / %llu) | all passes left %llu right %llu", (unsigned long long)i0, (unsigned long long)i1, (unsigned long long)b0, (unsigned long long)b1, (unsigned long long)a0, (unsigned long long)a1);
+            }
+            static u64 hudReportAt=0;
+            if(g_cfg.xr==4 && (g_cfg.census || !hudReportAt || now-hudReportAt>=10000) &&
+               (ui::afwNullBinds.load(std::memory_order_relaxed) || ui::afwHudBusy.load() || ui::afwHudRejected.load())){
+                const u64 busyHud=ui::afwHudBusy.exchange(0),rejectedHud=ui::afwHudRejected.exchange(0);
+                const u64 nullBinds=ui::afwNullBinds.exchange(0,std::memory_order_relaxed);
+                logf("AFW HUD/%s: left draws skipped for pacing or busy images %llu, late or mismatched publications rejected %llu, null RTV binds %llu",
+                     g_cfg.census || !hudReportAt ? "s" : "10s",busyHud,rejectedHud,nullBinds);
+                hudReportAt=now;
             }
             if (g_cfg.census) { // verbose scenario/body/render diagnostic work
             static u64 pfz = 0, psm = 0; u64 fz = g_frozenTicks, sm = g_simTicks;
@@ -35978,6 +38278,8 @@ static bool stRecPath() {   // 0.19.57 a record whose own path to Jin's attack c
     return ok && stable && none && childOk && relocated && ambiguous && absent && noChild && adultAgain && adultLibrary && reboundAdult; }
 static bool stIntercept() { const bool ok = cbt::gtr::icpt::selfTest(); logf("timed intercept test (movement start from still, a parry only for a start within 350 ms before / 150 ms after the window, flailing and a still blade only block): %s", ok ? "PASS" : "FAIL"); return ok; }
 static bool stThrow() {   // 0.22.57 throw.h: release on the grip easing, regression velocity, backdated origin, throw vs drop (speed and travel), the assist cones and limit, the zones (hip / pouch, body frame), stock, tracking, the gadget's landing
+    const bool room=thr::selfTestRoomThrow();
+    logf("throw test: translated LOCAL floor, both hands, other hand occupied, multi-rate %s",room?"PASS":"FAIL");
     const bool f = thr::selfTestFlick(), c = thr::selfTestCarryDrop(), j = thr::selfTestJiggle(), a = thr::selfTestAssist(), h = thr::selfTestBusyHand(), st = thr::selfTestStock(), z = thr::selfTestZones(), hv = thr::selfTestHover() && thr::selfTestPouchHover(), tr = thr::selfTestTracking(), g = thr::selfTestGadget(), dg = thr::selfTestDirect();
     logf("throw test: flick %s, carry / stop = drop %s, jiggle = drop %s, assist %s, a busy hand takes nothing (the other one does) %s, stock %s, zones %s, hover tick %s, tracking lost %s, gadget drop / landing %s", f ? "PASS" : "FAIL", c ? "PASS" : "FAIL", j ? "PASS" : "FAIL", a ? "PASS" : "FAIL", h ? "PASS" : "FAIL", st ? "PASS" : "FAIL", z ? "PASS" : "FAIL", hv ? "PASS" : "FAIL", tr ? "PASS" : "FAIL", g ? "PASS" : "FAIL");
     // the thrown kunai's turn (thrk::qFromTo / qRot): the game's first kunai onto your throw, and a multi-kunai's second one (10 deg off the first) stays 10 deg off yours
@@ -35990,7 +38292,7 @@ static bool stThrow() {   // 0.22.57 throw.h: release on the grip easing, regres
     logf("throw test (0.22.80): the peak of the last 10 samples, not the slowing follow-through %s, the 2 newest left out %s, the lever arm clamped to half the hand's speed %s, x1.15 above 2.5 m/s eased in %s, the arc's raise gesture (above the shoulder, near forward, still, 120 ms on / 150 ms off; never with a wind-up, to the side, low, or nothing held) %s, the arc's end (a level hand lobs 35 deg up, a hand pointed down throws level) %s, the snap to an enemy within 1.5 m in the gaze cone %s, the release taking the arc exactly (a backwards flick: the physical throw; a weak push: a drop) %s, X / Y cycling %s, a gadget's speed raised toward the enemy at most x1.25, never lowered %s",
          pw ? "PASS" : "FAIL", dz ? "PASS" : "FAIL", lv ? "PASS" : "FAIL", sc ? "PASS" : "FAIL", ag ? "PASS" : "FAIL", ae ? "PASS" : "FAIL", as ? "PASS" : "FAIL", ar ? "PASS" : "FAIL", cy ? "PASS" : "FAIL", sa ? "PASS" : "FAIL");
     logf("throw test (0.22.82): the held ghost weapon's grip in the controller's frame (offset forward / left / up, yaw / pitch / roll; the left hand mirrored, still a rotation) %s", gp ? "PASS" : "FAIL");
-    return f && c && j && a && h && st && z && hv && tr && g && k && dg && pw && dz && lv && sc && ag && ae && as && ar && cy && sa && gp; }
+    return room && f && c && j && a && h && st && z && hv && tr && g && k && dg && pw && dz && lv && sc && ag && ae && as && ar && cy && sa && gp; }
 static bool stBow() { const bool ok = bow::selfTest(); logf("bow test (bow over the left shoulder, arrow over the right, nock at the bow hand, the draw limited by the drawback speed - slower for the long bow, a weak pull drops the arrow, Concentration / switch one tap per press, put away on letting go, never with the katana out): %s", ok ? "PASS" : "FAIL"); return ok; }
 static bool stArrow() {   // 0.19.60 an arrow (a missile) seen right after your shot near Jin is turned to your bow's line (room -> world); one turn per shot; a far one is left alone
     static u8 *hb; u8 *mem = (u8 *)VirtualAlloc(nullptr, 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); hb = mem; u8 *m1 = mem + 0x2000, *m2 = mem + 0x6000, *m3 = mem + 0xA000;
@@ -36717,7 +39019,17 @@ static bool stAfwPace() {   // 0.22.56 one AFW render per headset frame: a rende
     afw::TicketStats t; afw::ticketNote(t, 10, 12); afw::ticketNote(t, 11, 12); afw::ticketNote(t, 11, 14); afw::ticketNote(t, 14, 15); afw::ticketNote(t, 0, 15);
     const bool tk = t.next == 1 && t.same == 1 && t.missed == 2 && t.jumps == 1 && t.none == 1 && t.ageN == 4 && t.ageSum == 7 && t.ageMax == 3;
     logf("AFW ticket test (next / same pose / missed frames / age when first shown): %s", tk ? "PASS" : "FAIL");
-    return ok && w && one && ts && d && tk; }
+    bool motion = true;
+    for (unsigned mode=0; mode<8; ++mode) {
+        const bool temporal = mode&1, afwMode = mode&2, guided = mode&4;
+        motion &= gvHostNeedsMotion(temporal,afwMode,guided,GV_MOTION_DEMAND) == (guided || (temporal && afwMode));
+        motion &= gvHostNeedsMotion(temporal,afwMode,guided,gvMotionForR3(2),2) == guided;
+        motion &= gvHostNeedsMotion(temporal,afwMode,guided,gvMotionForR3(2),3) == (guided || temporal);
+        for (LONG request : {LONG(0),LONG(-1),LONG(GV_MOTION_CAPTURE)})
+            motion &= gvHostNeedsMotion(temporal,afwMode,guided,request) == (guided || temporal);
+    }
+    logf("Host motion copies (live AFW, guided FG, late pairs, diagnostics and legacy): %s", motion ? "PASS" : "FAIL");
+    return motion && ok && w && one && ts && d && tk; }
 static bool stUnjit() {   // 0.22.54 Cam_TemporalUpdate's unjittered pass keeps no jitter: inside it, its first slot-43 call, with the identity sub-rect - not the jittered second call, not a call outside it
     namespace J = dlss::jit; const float id[4] = {-1, -1, 1, 1}, jr[4] = {-1.0012f, -0.9995f, 0.9988f, 1.0005f};
     const bool ok = J::unjitPass(true, 0, id) && !J::unjitPass(true, 1, id) && !J::unjitPass(true, 1, jr) && !J::unjitPass(false, 0, id) && !J::unjitPass(true, 0, jr) && !J::unjitPass(true, 0, nullptr);
@@ -37060,6 +39372,17 @@ static bool stMemCheck() {
         MEMORY_BASIC_INFORMATION m; c(VirtualQuery(g + 0x1000, &m, sizeof m) && (m.Protect & PAGE_GUARD), "mode 2: the guard page is still one");
         *(u32 *)a = 0x12345678; c(rd<u32>(a) == 0x12345678 && rd<u32>(b) == 0 && rd<u32>(nullptr) == 0 && rd<u64>(r) == 0, "rd<T> in mode 2: a plain copy, 0 on a bad address");
         u32 x = 0; c(cpyMem(&x, a, 4) && x == 0x12345678 && !cpyMem(&x, b, 4), "cpyMem in mode 2");
+        alignas(16) u8 eyeCopy[513];
+        for (int width=0;width<=512;++width) {
+            memset(eyeCopy,0xF7,sizeof eyeCopy);
+            for (int z=0;z<width;z++) a[0x3000-width+z]=(u8)(z*13+width);
+            c(gv_snapshot_copy(eyeCopy,a+0x3000-width,width) &&
+              !memcmp(eyeCopy,a+0x3000-width,width) && eyeCopy[width]==0xF7,
+              "depth snapshot: every tail up to a protected source boundary");
+        }
+        c(!gv_snapshot_copy(eyeCopy,a+0x2F00,257),"depth snapshot: no access at last byte");
+        c(!gv_snapshot_copy(eyeCopy,g+0xFE0,96) && VirtualQuery(g+0x1000,&m,sizeof m) &&
+          (m.Protect&PAGE_GUARD),"depth snapshot: blocked page remains guarded");
         {   // the world UI's copies: a character freed under it reads as gone, never faults; a live position is read
             u8 *fr = (u8 *)VirtualAlloc(nullptr, 0x2000, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE); float *W = (float *)(fr + 0x150); W[12] = 1; W[13] = 2; W[14] = 3; float p3[3] = {0, 0, 0};
             c(wui::rdF3C(fr, p3) != 0.0f && p3[0] == 1 && p3[2] == 3, "wui: a position copied"); c(!wui::aliveC(fr), "wui: no vtable in the game's image - not a character");
@@ -38994,6 +41317,29 @@ static bool stStopHold() {   // 0.22.178 N10: standing, the shoulders you see ke
       const float weight=h.w, heading=h.k, visible=h.vis;
       stopHoldStep(h,1.0f,0.2f,true,0.0f,true,0,90,true);
       c(h.w==weight && h.k==heading && h.vis==visible,"zero-time repeated job snapped shoulder hold/turn"); }
+    // Same model-space correction on either side, with a changing stance
+    // between walking and idle. Second-eye work cannot advance the slew.
+    for (int hz : {20,30,36,45,60,72,80,90,120,144,165,240}) for(int side : {-1,1}) {
+        StopHold h;
+        const float step=1.f/hz, rad=0.01745329252f;
+        stopHoldStep(h,side*16.f*rad,side*38.f*rad,true,2.f,false,step,90.f,true);
+        bool capped=true, centered=true, same=true;
+        for (int i=0;i<2*hz;++i) {
+            const float before=h.vis, raw=side*(38.f+12.f*sinf(i*step*8.f))*rad;
+            const float v=i<hz/2 || i>hz ? 2.f : 0.f;
+            float a=stopHoldStep(h,side*16.f*rad,raw,true,v,i>hz,step,90.f,true,true);
+            capped &= fabsf(h.vis-before)<=step*90.f*rad+1e-5f;
+            if(i>=hz) centered &= fabsf(a+raw)<1e-4f && h.poleMix==1.f && fabsf(h.k)+fabsf(h.kAvg)<1e-4f;
+            same &= fabsf(a-stopHoldStep(h,side*16.f*rad,raw,true,v,i>hz,0,90.f,true,true))<1e-5f;
+        }
+        c(capped && centered && same,"drawn shoulders face body through stops and repeated jobs");
+        for (int i=0;i<hz/2;++i) stopHoldStep(h,side*16.f*rad,side*38.f*rad,true,0.f,false,step,90.f,true,true);
+        for (int i=0;i<hz/2;++i) stopHoldStep(h,side*16.f*rad,side*38.f*rad,true,0.f,false,step,90.f,true);
+        c(h.poleMix==0.f && fabsf(h.vis)<1e-4f,"release in place cannot resurrect a stale shoulder angle");
+        for (int i=0;i<hz;++i) stopHoldStep(h,side*16.f*rad,side*38.f*rad,true,2.f,false,step,90.f,true);
+        c(fabsf(h.out-side*16.f*rad)<1e-4f,"normal walking correction returns after sheathing");
+        c(stopHoldStep(h,.17f,0,false,0,false,step,90.f,false,true)==.17f,"missing shoulders preserve hip correction");
+    }
     const float R = 0.01745329f, sq = g_fp.stanceSquareS; g_fp.stanceSquareS = 0.5f; const float dt = 1.0f / 60.0f;
     for (int on = 1; on >= 0; on--) { HipSq hq; StopHold h; float corr = 0.0f, sh = 5.0f * R, hip = -19.0f * R, sp = 3.0f; float off0 = 0.0f, offMin = 1e9f, offMax = -1e9f, maxStep = 0.0f, prev = 0.0f; bool first = true;
         for (int i = 0; i < 60 * 9; i++) { const float t = i * dt;
@@ -39306,6 +41652,26 @@ static bool stActivityInput() {
     pad=tick();ok &= (pad.wButtons&(vrin::XB_X|vrin::XB_A|vrin::XB_RB))==(vrin::XB_X|vrin::XB_A|vrin::XB_RB) && !pad.sThumbLY;
     ok &= !vrin::wheel.open && fake.ovActivity==scripted_activity::Bamboo;
     fake.hand[0].buttons=fake.hand[1].buttons=0;fake.hand[1].squeeze=0;tick();
+    // Real Frame samples include gameplay aliases in the low word.
+    const u32 fr=GV_BTN_FRAME_PAD;
+    auto frame=[&](u32 l,u32 r){fake.hand[0].buttons=fr|(l<<16);fake.hand[1].buttons=fr|(r<<16)|
+        ((r&vrin::XB_A)?u32(GV_BTN_PRIMARY):0u)|((r&(vrin::XB_B|vrin::XB_X|vrin::XB_Y))?u32(GV_BTN_SECONDARY):0u);
+        return tick().wButtons;};
+    const bool priorReadRight=g_standReadRight.exchange(true);
+    bool frameOK=frame(0,0)==0&&scripted_activity::rightToLeft(fake.ovActivity);
+    // Changing the order hint is visual only. Forward this exact non-palindrome.
+    for(u32 key:{vrin::XB_Y,vrin::XB_X,vrin::XB_RB,vrin::XB_X,vrin::XB_A}){
+        frameOK &= frame(0,key)==key && frame(0,0)==0;
+    }
+    g_standReadRight=priorReadRight;
+    for(u32 key:{vrin::XB_X,vrin::XB_Y,vrin::XB_A,vrin::XB_B,vrin::XB_RB,vrin::XB_START}){
+        frameOK &= frame(0,key)==key && frame(0,0)==0;
+    }
+    frameOK &= frame(vrin::XB_LB,vrin::XB_X)==(vrin::XB_LB|vrin::XB_X) && frame(0,vrin::XB_Y)==vrin::XB_Y;
+    frame(0,0);time+=10;fake.inSamples++;vrin::build(pad,true);
+    frameOK &= frame(0,vrin::XB_X)==0 && frame(0,vrin::XB_Y)==vrin::XB_Y && frame(0,0)==0 && frame(0,vrin::XB_X)==vrin::XB_X;
+    logf("Steam Frame native activity: face keys, bumpers, menu, pause release and X to Y %s",frameOK?"PASS":"FAIL");ok &= frameOK;
+    fake.hand[0].buttons=fake.hand[1].buttons=0;tick();
     strcpy(fake.inProfile[0],"/interaction_profiles/htc/vive_controller");fake.hand[0].buttons=GV_BTN_STICK;
     pad=tick();ok &= (pad.wButtons&vrin::XB_X)!=0;
     // Closing pause inside an activity must consume the menu exit once. A
@@ -39636,7 +42002,151 @@ static bool stWalkingStereoPair() {
 }
 #ifdef GOTVR_SELFTEST
 #include "../../tools/scouting_mapper_checks.inc"
+#include "../../tools/ranged_slot_checks.inc"
 #endif
+static bool stFirstPersonBody() {
+    // 0.17.0/0.17.3 first person: eye anchor on the root + head height; head set hidden in the RENDER POSE right after the
+    // hero's animation job (rows zero, onto the neck), world array untouched, stray hand dropped, nothing hidden once FP stops
+    static u8 code[8] = {0xB8, 0x2A, 0, 0, 0, 0xC3}; static void *vt[8]; vt[4] = code;
+    // The stand-in must occupy one committed range, as required by
+    // fp::validate. A large static can span differently protected image pages.
+    u8 *hero=(u8*)VirtualAlloc(nullptr,0x4200,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE);
+    if(!hero){logf("first-person test allocation failed");return false;}
+    static float jt[32 * 16], pose[2][32 * 16]; static u8 job[0x100]; memset(jt, 0, sizeof jt); memset(pose, 0, sizeof pose); memset(job, 0, sizeof job);
+    *(void ***)hero = vt; float *root = (float *)(hero + 0x150);
+    auto ident = [](float *m, float x, float y, float z) { memset(m, 0, 64); m[0] = 1; m[5] = 1; m[10] = 1; m[15] = 1; m[12] = x; m[13] = y; m[14] = z; };
+    ident(root, 1000, 2000, 300); *(float **)(hero + 0x278) = jt; *(int *)(hero + 0x280) = 31;   // node count = 30 joints + the node
+    *(char *)(hero + 0x2DA) = 0; *(float **)(hero + 0x508) = pose[0]; *(int *)(hero + 0x510) = 30; *(float **)(hero + 0x520) = pose[1]; *(int *)(hero + 0x528) = 30;
+    // Count reuse for this pair only. Earlier stereo fixtures also execute fp::update.
+    const auto previousReuse=fp::nPairReuse.exchange(0);
+    const auto previousDrift=fp::lrDiffMax.exchange(0.f);
+    const auto previousCompute=fp::nRecompute.exchange(0);
+    static float hand; hand = 160;
+    auto anim = [&](float handUp) { ident(jt, 1000, 2000, 300); for (int i = 0; i < 30; i++) ident(jt + (i + 1) * 16, 1000, 2000, 300 + i * 6.0f); ident(jt + 30 * 16, 1000, 2000, 300 + handUp); ident(jt + 31 * 16, 1e9f, 0, 0); ident(jt + 2 * 16, 1003, 2000, 300 + 205.0f);   /* BUG-75: joint 1 = lone gear above the head (horse) */
+        for (int k = 0; k < 12; k++) jt[9 * 16 + k] = 0.0f; };   // joint 8: a hidden gear slot (zero scale) inside the skeleton
+    anim(hand);   // joint 29 = a hand next to the face in the first pose
+    const auto shp = fp::heroPtr; static u8 *hp; hp = hero; fp::heroPtr = []() -> u8 * { return hp; };
+    const auto soj = fp::oAnimJob;   // the "animation job": model-space render pose of this tick (joint i at i * 6 cm, the hand at `hand`)
+    fp::oAnimJob = [](u8 *j) { float *P = *(float **)(j + 0xA8); for (int i = 0; i < 30; i++) { float *m = P + i * 16; memset(m, 0, 64); m[0] = m[5] = m[10] = m[15] = 1; m[14] = i * 6.0f; } P[29 * 16 + 14] = hand; P[1 * 16 + 12] = 3; P[1 * 16 + 14] = 205; };   // joint 1 = the lone gear (as in the world array)
+    *(u8 **)(job + 0xE8) = hero; *(float **)(job + 0xA8) = pose[0];
+    const int sxr = g_cfg.xr; g_cfg.xr = 4; ui::mode = ui::M_HUD; ui::flatNow = false; const FpCfg sfp = g_fp; g_fp = FpCfg{}; g_fp.vertTau = 0; g_fp.eyeUpCm = -3.0f; g_fp.eyeLeftCm = 0.0f; g_fp.headTau = 0.25f;   /* the anchor checks below were written for these */ fp::on = 1; g_stFrameOn = true; g_stFrame = 100;
+    float gm[16]; ident(gm, 1000, 1700, 450);   // game camera 3 m behind
+    bool ok = fp::update(gm) && fp::nJ == 30 && fp::headIdx == 28 && fp::countSrc == 1;
+    ok &= fabsf(gm[12] - (1000 + g_fp.eyeFwdCm)) < 0.01f && fabsf(gm[13] - 2000) < 0.01f && fabsf(gm[14] - (300 + 168 + g_fp.eyeUpCm)) < 0.01f;   // eyes relative to the top of the head
+    ok &= fp::nHide == 5 && fp::neckIdx == 24;   // joints 25..28 (150..168 cm) + the hand at 160 (within 22 cm); the neck = joint 24 (144 cm)
+    ok &= len3_st(jt + 29 * 16) > 0.9f;          // the world array is not touched any more
+    fp::hAnimJob(job);
+    const float *P = pose[0];
+    ok &= len3_st(P + 28 * 16) == 0.0f && len3_st(P + 28 * 16 + 4) == 0.0f && fabsf(P[28 * 16 + 14] - 144) < 0.01f;   // the head: hidden on the neck
+    ok &= len3_st(P + 25 * 16) == 0.0f && len3_st(P + 29 * 16) == 0.0f && len3_st(P + 24 * 16) > 0.9f && len3_st(P + 20 * 16) > 0.9f;   // + the hand by the face; neck and chest drawn
+    {   // A Haiku starts and ends inside the avatar. Only the external shot owns native head geometry.
+        const int was=g_activityMode.load(),tween=g_fp.exitTweenMs,hat=headwear::on.load();
+        const u64 stamp=g_activityAt.load(),sim=g_simTicks.load(),world=fp::nWorldTurned.load();
+        const auto saveAnim=fp::oAnimJob;
+        const auto scene=g_renderEpoch.load();
+        const auto local=g_consumedLocalOrigin.load();
+        bool shotOk=true;
+        const float *head=jt+29*16+12;
+        float view[3]={head[0]+g_nativeUnitsPerM,head[1],head[2]};
+        g_activityMode=scripted_activity::Haiku;g_activityAt=GetTickCount64();
+        auto face=[&](const float* p){return len3_st(p+28*16)>.9f && len3_st(p+25*16)>.9f;};
+        auto hidden=[&](const float* p){return len3_st(p+28*16)==0.f && len3_st(p+25*16)==0.f;};
+        for(int gear=0;gear<=1;++gear){
+            headwear::on=gear;g_fp.exitTweenMs=gear?0:250;
+            fp::exitHave=false;fp::haikuSetView(0,nullptr,nullptr);
+            fp::oAnimJob=saveAnim;
+            fp::oAnimJob(job);memset(pose[0]+26*16,0,48); // game's hidden gear
+            fp::hideInPose(hero,pose[0]);
+            shotOk&=hidden(P);
+            // A masked gear slot changes on a copied frame, before the cut.
+            ++g_simTicks;
+            pose[0][27*16+14]=52.f;
+            fp::hideInPose(hero,pose[0]);
+            memcpy(pose[1],pose[0],30*64);
+            ++g_simTicks;fp::haikuSetView(17,view,head);
+            shotOk&=fp::haikuExternal(hero,30,scene,17) && !fp::haikuExternal(hero,30,scene,18);
+            shotOk&=!fp::haikuExternal(hero+8,30,scene) && !fp::haikuExternal(hero,30,scene+1);
+            fp::hideInPose(hero,pose[1]);
+            shotOk&=face(pose[1]) && hidden(P) && len3_st(pose[1]+26*16)==0.f && len3_st(pose[1]+27*16)==0.f;
+            shotOk&=gear ? !fp::exitHave : (fp::exitHave && hidden(fp::exitRef));
+            fp::oAnimJob(job);
+            pose[0][24*16+14]=-123.f;
+            const auto oldStray=fp::strayFlag[25].load();
+            fp::hideInPose(hero,pose[0]);
+            shotOk&=fp::strayFlag[25].load()==oldStray && (gear || hidden(fp::exitRef));
+            fp::hAnimJob(job);
+            shotOk&=face(P) && len3_st(P+26*16)>.9f && len3_st(jt+29*16)>.9f;
+            ++g_simTicks;shotOk&=!fp::haikuExternal(hero,30,scene);
+            fp::haikuSetView(17,head,head);fp::hAnimJob(job);shotOk&=hidden(P);
+            ++g_simTicks;fp::haikuSetView(17,view,head);
+            ++g_consumedLocalOrigin;shotOk&=!fp::haikuExternal(hero,30,scene);
+            g_consumedLocalOrigin=local;
+            g_activityMode=scripted_activity::Bamboo;
+            fp::hAnimJob(job);shotOk&=hidden(P);
+            g_activityMode=scripted_activity::Haiku;
+        }
+        fp::haikuSetView(0,nullptr,nullptr);
+        fp::exitHave=false;fp::exitCnt=0;fp::exitSeenAt=fp::exitAt=0;fp::haikuExitOwner={};
+        g_activityMode=was;g_activityAt=stamp;g_simTicks=sim;g_fp.exitTweenMs=tween;
+        headwear::on=hat;fp::nWorldTurned=world;
+        logf("Haiku render pose test (inside, native head and gear, copied slots, exit, both hat settings): %s",shotOk?"PASS":"FAIL");
+        ok &= shotOk;
+    }
+    *(u8 **)(job + 0xE8) = hero + 8; fp::hAnimJob(job); ok &= len3_st(pose[0] + 25 * 16) > 0.9f; *(u8 **)(job + 0xE8) = hero;   // another character: untouched
+    {   // BUG-70: the left tick recomputes at every camera update (the hero moved after the first one); the right tick reuses it
+        auto shift = [&](float dx) { root[12] += dx; for (int i = 0; i < 31; i++) jt[i * 16 + 12] += dx; };
+        float g3[16]; shift(10); ident(g3, 1000, 1700, 450); bool r1 = fp::update(g3) && fabsf(g3[12] - (1010 + g_fp.eyeFwdCm)) < 0.01f;   // same left tick, later update
+        shift(40); g_pairPhase = 1; g_stFrame = 101; ident(g3, 1000, 1700, 450); r1 &= fp::update(g3) && fabsf(g3[12] - (1010 + g_fp.eyeFwdCm)) < 0.01f;   // right tick: the left's final anchor
+        r1 &= fp::lrDiffMax.load() > 39.0f && fp::nPairReuse.load() == 1; shift(-50); g_pairPhase = 0; fp::lrDiffMax = 0; fp::nPairReuse = 0; fp::nRecompute = 0;
+        ok &= r1; if (!r1) logf("   first-person pair-anchor reuse: FAIL");
+    }
+    g_stFrame = 102; hand = 60; anim(hand);   // the hand drops to 60 cm (84 cm from the neck)
+    fp::hAnimJob(job); ok &= len3_st(pose[0] + 29 * 16) > 0.9f && len3_st(pose[0] + 27 * 16) == 0.0f;   // the stray hand is drawn, the head is not
+    { const int sps = fp::parState.load(); fp::parState = 1; fp::censusReq = 1; fp::hAnimJob(job); logf("   census request consumed by the job: %s", fp::censusReq.load() == 0 ? "yes" : "NO"); fp::censusReq = 0; fp::parState = sps; }
+    ok &= fp::update(gm) && fp::nHide == 4 && fp::nDropped.load() == 1;   // ...and it leaves the set for good
+    g_stFrame = 103; ui::mode = ui::M_CINEMA; ui::camCut = 1; float gm2[16]; ident(gm2, 1000, 1700, 450); ok &= !fp::update(gm2) && gm2[13] == 1700;   // cutscene: the game's camera
+    g_stFrame = 107; fp::hAnimJob(job); ok &= len3_st(pose[0] + 27 * 16) > 0.9f;   // ...and the head is drawn again
+    ui::mode = ui::M_HUD; ui::camCut = 0; g_stFrame = 108; anim(100); ident(gm2, 1000, 1700 - 4000, 450); ok &= !fp::update(gm2) && fp::lastReason.load() == 6;   // camera 40 m away: scripted (0.18.82: the limit is 25 m)
+    {   // 0.18.5 body follow: Jin runs back towards you (faces +x, your forward is -x) -> his pose is drawn turned round
+        // 0.18.16: moving, the body faces your HEAD's forward (world heading); here you look back (-x) while Jin runs at 2 m/s
+        float g4[16]; g_fp.bodyTurnSpeed = 0; const float smt = g_fp.moveTau, sht = g_fp.headTau; g_fp.moveTau = 0; g_fp.headTau = 0; const float sbts = g_fp.bodyTurnS; g_fp.bodyTurnS = 0.0f; const float sdd = g_fp.headDeadDeg; g_fp.headDeadDeg = 45.0f; const int smh = vrin::cfg.moveHead; vrin::cfg.moveHead = 1; fp::refF[0] = -1; fp::refF[1] = 0; fp::refOk = true; fp::nLone = 0;
+        const bool sho = fp::headOk; fp::headOk = true; fp::headF[0] = -1; fp::headF[1] = 0; const int sbu = g_fp.bodyUnder; g_fp.bodyUnder = 0;
+        const float *rt = (const float *)(fp::node + 0x150); fp::lastRoot[0] = rt[12] - 20.0f; fp::lastRoot[1] = rt[13]; fp::lastRoot[2] = rt[14]; fp::lastRootOk = true; fp::bodyLastMs = GetTickCount64() - 100;
+        g_stFrame = 109; ident(g4, 1000, 1700, 450); bool b = fp::update(g4) && fabsf(fabsf(fp::bodyDeg.load()) - 180.0f) < 0.5f;
+        b &= fabsf(g4[12] - (1000 - g_fp.eyeFwdCm)) < 0.05f;   // the eyes in front of the turned face
+        fp::hAnimJob(job); const float *Q = pose[0];
+        b &= fabsf(Q[20 * 16 + 0] + 1.0f) < 1e-3f && fabsf(Q[20 * 16 + 5] + 1.0f) < 1e-3f && fabsf(Q[20 * 16 + 14] - 120.0f) < 0.01f && fabsf(Q[20 * 16 + 12]) < 0.01f;   // chest turned round, on the head's axis
+        b &= len3_st(Q + 28 * 16) == 0.0f;   // the head stays hidden
+        b &= fabsf(jt[21 * 16 + 0] + 1.0f) < 1e-3f && fabsf(jt[21 * 16 + 12] - 1000.0f) < 0.01f && fabsf(jt[21 * 16 + 14] - 420.0f) < 0.01f;   // 0.18.6: joint 20's WORLD matrix turned on the head axis (items follow)
+        b &= fabsf(jt[2 * 16 + 12] - 997.0f) < 0.01f && fabsf(jt[2 * 16 + 14] - 505.0f) < 0.01f && fp::nWorldTurned.load() == 1;   // joint 1 (3 cm in front) is now 3 cm behind
+        fp::lone[0] = 1; fp::nLone = 1; g_stFrame = 110; ident(g4, 1000, 1700, 450);   // riding: joint 1 (lone gear) is 205 cm up
+        b &= fp::update(g4) && fabsf(fp::bodyDeg.load()) < 0.01f && fp::nBodyRiding.load() > 0;
+        fp::hAnimJob(job); b &= fabsf(pose[0][20 * 16 + 0] - 1.0f) < 1e-3f;   // ...drawn as animated
+        fp::nLone = 0; fp::refF[0] = cosf(0.5f); fp::refF[1] = sinf(0.5f); fp::headF[0] = cosf(0.5f); fp::headF[1] = sinf(0.5f); fp::lastRootOk = false; fp::bodyLastMs = GetTickCount64() - 100;
+        g_stFrame = 111; ident(g4, 1000, 1700, 450);   // standing, looking 29 deg aside: inside the dead zone, no turn
+        b &= fp::update(g4) && fabsf(fp::bodyDeg.load()) < 0.01f;
+        fp::headF[0] = cosf(-0.5f); fp::headF[1] = sinf(-0.5f); fp::bodyLastMs = GetTickCount64() - 100; g_stFrame = 112; ident(g4, 1000, 1700, 450);   // 29 deg the other way: no turn either
+        b &= fp::update(g4) && fabsf(fp::bodyDeg.load()) < 0.01f;
+        {   // 0.18.16 body under the headset: the head 15 cm to the left in the world -> the drawn body and its world matrices move with it
+            g_fp.bodyUnder = 1; const float sut = g_fp.underTau; g_fp.underTau = 0.0f; fp::underW[0] = 0.0f; fp::underW[1] = 15.0f; fp::bodyLastMs = GetTickCount64() - 100; g_stFrame = 113; ident(g4, 1000, 1700, 450); b &= fp::update(g4);
+            fp::underW[0] = 0.0f; fp::underW[1] = 15.0f; { fp::UnderTarget target; target.world[1]=15; fp::publishUnder(target); } fp::hAnimJob(job);
+            const bool bu = fabsf(pose[0][20 * 16 + 13] - 15.0f) < 0.01f && fabsf(jt[21 * 16 + 13] - 2015.0f) < 0.01f && fabsf(fp::underCm.load() - 15.0f) < 0.01f;
+            fp::underW[1] = 500.0f; { fp::UnderTarget target; target.world[1]=500; fp::publishUnder(target); } fp::hAnimJob(job); const bool bm = fabsf(pose[0][20 * 16 + 13] - g_fp.underMaxCm) < 0.01f;   // clamped
+            b &= bu && bm; if (!(bu && bm)) logf("   body under the headset: FAIL (pose y %.2f, world y %.2f)", pose[0][20 * 16 + 13], jt[21 * 16 + 13]);
+            fp::underW[1] = 0.0f; fp::publishUnder(fp::UnderTarget{}); fp::underCm = 0; g_fp.underTau = sut;
+        }
+        g_fp.moveTau = smt; g_fp.headTau = sht; g_fp.bodyTurnS = sbts; g_fp.headDeadDeg = sdd; vrin::cfg.moveHead = smh; fp::headOk = sho; g_fp.bodyUnder = sbu; fp::lastRootOk = false; fp::bodyLastMs = 0; vrin::moveYawOk = 0; vrin::moveCapAt = 0;
+        fp::refOk = false; fp::bodyYawCur = 0; fp::bodyYaw = 0; fp::jobApplied = 0; fp::nBodyRiding = 0; fp::nBodyFrames = 0; fp::nBodyJobs = 0; fp::nWorldTurned = 0;
+        ok &= b; if (!b) logf("   first-person body follow: FAIL (body %.1f deg, eye x %.2f)", fp::bodyDeg.load(), g4[12]);
+    }
+    fp::heroPtr = shp; fp::oAnimJob = soj; fp::unpublish(); g_fp = sfp; g_cfg.xr = sxr; g_stFrameOn = false; fp::valid = false; fp::hero = nullptr; fp::node = nullptr; fp::joints = nullptr; fp::lastFrame = 0xFFFFFFFFu; fp::on = 1;
+    fp::nActive = 0; fp::nBlockedUi = 0; fp::nNoHero = 0; fp::nFar = 0; fp::nCollapse = 0; fp::nSeenCollapsed = 0; fp::nSeenRestored = 0; fp::nDropped = 0; fp::nRevalidate = 0; fp::nHeroJobs = 0; fp::nJobsHidden = 0; fp::nJointsHidden = 0; fp::nJobsNoBuf = 0;
+    vrin::viewTurn.setHold(0.0f);   /* 0.22.257 the riding step above turns the view in the saddle (BODY ALIGN in the saddle): not left for the tests after this one */ logf("first-person test (anchor on root + head height + forward; body drawn facing your forward when Jin runs back, not while riding; head set hidden in the render pose after the hero's animation job, onto the neck; world array untouched; other characters untouched; stray hand dropped; cutscene / far camera keep the game camera and show the head): %s", ok ? "PASS" : "FAIL");
+
+    fp::nPairReuse=previousReuse; fp::lrDiffMax=previousDrift; fp::nRecompute=previousCompute;
+    hp=nullptr; VirtualFree(hero,0,MEM_RELEASE);
+    return ok;
+}
 extern "C" __declspec(dllexport) int GoTVR_CombatChecks() {
     InitializeCriticalSection(&g_logcs); wcscpy(g_dir, L".");
     g_log = CreateFileW(L"combatchecks.log", GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, 0, nullptr);
@@ -39903,6 +42413,8 @@ extern "C" __declspec(dllexport) int GoTVR_CombatChecks() {
 #ifdef GOTVR_SELFTEST
     ok=stScoutMapper()&&ok;
     ok=stLookDownMotion()&&ok;
+    ok=stRangedSlot()&&ok;
+    ok=stFirstPersonBody()&&ok;
 #endif
     CloseHandle(g_log); g_log = INVALID_HANDLE_VALUE; return ok ? 0 : 1;
 }
@@ -40103,6 +42615,8 @@ static int selfTestGameImage(const wchar_t *exePath, bool layoutOnly) {
     if (!identity || pass != (int)(sizeof kSigs / sizeof kSigs[0])) { logflush(); return 3; }
     if (MH_Initialize() != MH_OK) return 2;
     if (!native_rtv_sites::install()) { logf("Native RTV call sites failed the mapped executable check"); return 3; }
+    if (!native_sampler::install()) { logf("Native sampler binders failed the mapped executable check"); return 3; }
+    logf("GPU sampler guard: three mapped sites PASS");
     if (!cinematicLens::install()) { logf("FAIL cinematic lens on the mapped executable"); MH_Uninitialize(); return 3; }
     struct H { u32 rva; void *det; void **orig; const char *name; } hooks[] = {
         {RVA_GAMETICK, (void *)hGameTick, (void **)&oGameTick, "GameTick"}, {RVA_PRESENT, (void *)hPresent, (void **)&oPresent, "Present"},
@@ -40586,84 +43100,7 @@ static int selfTestGameImage(const wchar_t *exePath, bool layoutOnly) {
         logf("main-thread size change test (after the message pump, ApplyDisplay with the current settings, once, never in fullscreen; one live change per session, render_size_live_max): %s", ok ? "PASS" : "FAIL");
         rsOk &= ok;
     }
-    {   // 0.17.0/0.17.3 first person: eye anchor on the root + head height; head set hidden in the RENDER POSE right after the
-        // hero's animation job (rows zero, onto the neck), world array untouched, stray hand dropped, nothing hidden once FP stops
-        static u8 code[8] = {0xB8, 0x2A, 0, 0, 0, 0xC3}; static void *vt[8]; vt[4] = code;
-        static u8 hero[0x4200]; static float jt[32 * 16], pose[2][32 * 16]; static u8 job[0x100]; memset(hero, 0, sizeof hero); memset(jt, 0, sizeof jt); memset(pose, 0, sizeof pose); memset(job, 0, sizeof job);
-        *(void ***)hero = vt; float *root = (float *)(hero + 0x150);
-        auto ident = [](float *m, float x, float y, float z) { memset(m, 0, 64); m[0] = 1; m[5] = 1; m[10] = 1; m[15] = 1; m[12] = x; m[13] = y; m[14] = z; };
-        ident(root, 1000, 2000, 300); *(float **)(hero + 0x278) = jt; *(int *)(hero + 0x280) = 31;   // node count = 30 joints + the node
-        *(char *)(hero + 0x2DA) = 0; *(float **)(hero + 0x508) = pose[0]; *(int *)(hero + 0x510) = 30; *(float **)(hero + 0x520) = pose[1]; *(int *)(hero + 0x528) = 30;
-        static float hand; hand = 160;
-        auto anim = [&](float handUp) { ident(jt, 1000, 2000, 300); for (int i = 0; i < 30; i++) ident(jt + (i + 1) * 16, 1000, 2000, 300 + i * 6.0f); ident(jt + 30 * 16, 1000, 2000, 300 + handUp); ident(jt + 31 * 16, 1e9f, 0, 0); ident(jt + 2 * 16, 1003, 2000, 300 + 205.0f);   /* BUG-75: joint 1 = lone gear above the head (horse) */
-            for (int k = 0; k < 12; k++) jt[9 * 16 + k] = 0.0f; };   // joint 8: a hidden gear slot (zero scale) inside the skeleton
-        anim(hand);   // joint 29 = a hand next to the face in the first pose
-        const auto shp = fp::heroPtr; static u8 *hp; hp = hero; fp::heroPtr = []() -> u8 * { return hp; };
-        const auto soj = fp::oAnimJob;   // the "animation job": model-space render pose of this tick (joint i at i * 6 cm, the hand at `hand`)
-        fp::oAnimJob = [](u8 *j) { float *P = *(float **)(j + 0xA8); for (int i = 0; i < 30; i++) { float *m = P + i * 16; memset(m, 0, 64); m[0] = m[5] = m[10] = m[15] = 1; m[14] = i * 6.0f; } P[29 * 16 + 14] = hand; P[1 * 16 + 12] = 3; P[1 * 16 + 14] = 205; };   // joint 1 = the lone gear (as in the world array)
-        *(u8 **)(job + 0xE8) = hero; *(float **)(job + 0xA8) = pose[0];
-        const int sxr = g_cfg.xr; g_cfg.xr = 4; ui::mode = ui::M_HUD; ui::flatNow = false; const FpCfg sfp = g_fp; g_fp = FpCfg{}; g_fp.vertTau = 0; g_fp.eyeUpCm = -3.0f; g_fp.eyeLeftCm = 0.0f; g_fp.headTau = 0.25f;   /* the anchor checks below were written for these */ fp::on = 1; g_stFrameOn = true; g_stFrame = 100;
-        float gm[16]; ident(gm, 1000, 1700, 450);   // game camera 3 m behind
-        bool ok = fp::update(gm) && fp::nJ == 30 && fp::headIdx == 28 && fp::countSrc == 1;
-        ok &= fabsf(gm[12] - (1000 + g_fp.eyeFwdCm)) < 0.01f && fabsf(gm[13] - 2000) < 0.01f && fabsf(gm[14] - (300 + 168 + g_fp.eyeUpCm)) < 0.01f;   // eyes relative to the top of the head
-        ok &= fp::nHide == 5 && fp::neckIdx == 24;   // joints 25..28 (150..168 cm) + the hand at 160 (within 22 cm); the neck = joint 24 (144 cm)
-        ok &= len3_st(jt + 29 * 16) > 0.9f;          // the world array is not touched any more
-        fp::hAnimJob(job);
-        const float *P = pose[0];
-        ok &= len3_st(P + 28 * 16) == 0.0f && len3_st(P + 28 * 16 + 4) == 0.0f && fabsf(P[28 * 16 + 14] - 144) < 0.01f;   // the head: hidden on the neck
-        ok &= len3_st(P + 25 * 16) == 0.0f && len3_st(P + 29 * 16) == 0.0f && len3_st(P + 24 * 16) > 0.9f && len3_st(P + 20 * 16) > 0.9f;   // + the hand by the face; neck and chest drawn
-        *(u8 **)(job + 0xE8) = hero + 8; fp::hAnimJob(job); ok &= len3_st(pose[0] + 25 * 16) > 0.9f; *(u8 **)(job + 0xE8) = hero;   // another character: untouched
-        {   // BUG-70: the left tick recomputes at every camera update (the hero moved after the first one); the right tick reuses it
-            auto shift = [&](float dx) { root[12] += dx; for (int i = 0; i < 31; i++) jt[i * 16 + 12] += dx; };
-            float g3[16]; shift(10); ident(g3, 1000, 1700, 450); bool r1 = fp::update(g3) && fabsf(g3[12] - (1010 + g_fp.eyeFwdCm)) < 0.01f;   // same left tick, later update
-            shift(40); g_pairPhase = 1; g_stFrame = 101; ident(g3, 1000, 1700, 450); r1 &= fp::update(g3) && fabsf(g3[12] - (1010 + g_fp.eyeFwdCm)) < 0.01f;   // right tick: the left's final anchor
-            r1 &= fp::lrDiffMax.load() > 39.0f && fp::nPairReuse.load() == 1; shift(-50); g_pairPhase = 0; fp::lrDiffMax = 0; fp::nPairReuse = 0; fp::nRecompute = 0;
-            ok &= r1; if (!r1) logf("   first-person pair-anchor reuse: FAIL");
-        }
-        g_stFrame = 102; hand = 60; anim(hand);   // the hand drops to 60 cm (84 cm from the neck)
-        fp::hAnimJob(job); ok &= len3_st(pose[0] + 29 * 16) > 0.9f && len3_st(pose[0] + 27 * 16) == 0.0f;   // the stray hand is drawn, the head is not
-        { const int sps = fp::parState.load(); fp::parState = 1; fp::censusReq = 1; fp::hAnimJob(job); logf("   census request consumed by the job: %s", fp::censusReq.load() == 0 ? "yes" : "NO"); fp::censusReq = 0; fp::parState = sps; }
-        ok &= fp::update(gm) && fp::nHide == 4 && fp::nDropped.load() == 1;   // ...and it leaves the set for good
-        g_stFrame = 103; ui::mode = ui::M_CINEMA; ui::camCut = 1; float gm2[16]; ident(gm2, 1000, 1700, 450); ok &= !fp::update(gm2) && gm2[13] == 1700;   // cutscene: the game's camera
-        g_stFrame = 107; fp::hAnimJob(job); ok &= len3_st(pose[0] + 27 * 16) > 0.9f;   // ...and the head is drawn again
-        ui::mode = ui::M_HUD; ui::camCut = 0; g_stFrame = 108; anim(100); ident(gm2, 1000, 1700 - 4000, 450); ok &= !fp::update(gm2) && fp::lastReason.load() == 6;   // camera 40 m away: scripted (0.18.82: the limit is 25 m)
-        {   // 0.18.5 body follow: Jin runs back towards you (faces +x, your forward is -x) -> his pose is drawn turned round
-            // 0.18.16: moving, the body faces your HEAD's forward (world heading); here you look back (-x) while Jin runs at 2 m/s
-            float g4[16]; g_fp.bodyTurnSpeed = 0; const float smt = g_fp.moveTau, sht = g_fp.headTau; g_fp.moveTau = 0; g_fp.headTau = 0; const float sbts = g_fp.bodyTurnS; g_fp.bodyTurnS = 0.0f; const float sdd = g_fp.headDeadDeg; g_fp.headDeadDeg = 45.0f; const int smh = vrin::cfg.moveHead; vrin::cfg.moveHead = 1; fp::refF[0] = -1; fp::refF[1] = 0; fp::refOk = true; fp::nLone = 0;
-            const bool sho = fp::headOk; fp::headOk = true; fp::headF[0] = -1; fp::headF[1] = 0; const int sbu = g_fp.bodyUnder; g_fp.bodyUnder = 0;
-            const float *rt = (const float *)(fp::node + 0x150); fp::lastRoot[0] = rt[12] - 20.0f; fp::lastRoot[1] = rt[13]; fp::lastRoot[2] = rt[14]; fp::lastRootOk = true; fp::bodyLastMs = GetTickCount64() - 100;
-            g_stFrame = 109; ident(g4, 1000, 1700, 450); bool b = fp::update(g4) && fabsf(fabsf(fp::bodyDeg.load()) - 180.0f) < 0.5f;
-            b &= fabsf(g4[12] - (1000 - g_fp.eyeFwdCm)) < 0.05f;   // the eyes in front of the turned face
-            fp::hAnimJob(job); const float *Q = pose[0];
-            b &= fabsf(Q[20 * 16 + 0] + 1.0f) < 1e-3f && fabsf(Q[20 * 16 + 5] + 1.0f) < 1e-3f && fabsf(Q[20 * 16 + 14] - 120.0f) < 0.01f && fabsf(Q[20 * 16 + 12]) < 0.01f;   // chest turned round, on the head's axis
-            b &= len3_st(Q + 28 * 16) == 0.0f;   // the head stays hidden
-            b &= fabsf(jt[21 * 16 + 0] + 1.0f) < 1e-3f && fabsf(jt[21 * 16 + 12] - 1000.0f) < 0.01f && fabsf(jt[21 * 16 + 14] - 420.0f) < 0.01f;   // 0.18.6: joint 20's WORLD matrix turned on the head axis (items follow)
-            b &= fabsf(jt[2 * 16 + 12] - 997.0f) < 0.01f && fabsf(jt[2 * 16 + 14] - 505.0f) < 0.01f && fp::nWorldTurned.load() == 1;   // joint 1 (3 cm in front) is now 3 cm behind
-            fp::lone[0] = 1; fp::nLone = 1; g_stFrame = 110; ident(g4, 1000, 1700, 450);   // riding: joint 1 (lone gear) is 205 cm up
-            b &= fp::update(g4) && fabsf(fp::bodyDeg.load()) < 0.01f && fp::nBodyRiding.load() > 0;
-            fp::hAnimJob(job); b &= fabsf(pose[0][20 * 16 + 0] - 1.0f) < 1e-3f;   // ...drawn as animated
-            fp::nLone = 0; fp::refF[0] = cosf(0.5f); fp::refF[1] = sinf(0.5f); fp::headF[0] = cosf(0.5f); fp::headF[1] = sinf(0.5f); fp::lastRootOk = false; fp::bodyLastMs = GetTickCount64() - 100;
-            g_stFrame = 111; ident(g4, 1000, 1700, 450);   // standing, looking 29 deg aside: inside the dead zone, no turn
-            b &= fp::update(g4) && fabsf(fp::bodyDeg.load()) < 0.01f;
-            fp::headF[0] = cosf(-0.5f); fp::headF[1] = sinf(-0.5f); fp::bodyLastMs = GetTickCount64() - 100; g_stFrame = 112; ident(g4, 1000, 1700, 450);   // 29 deg the other way: no turn either
-            b &= fp::update(g4) && fabsf(fp::bodyDeg.load()) < 0.01f;
-            {   // 0.18.16 body under the headset: the head 15 cm to the left in the world -> the drawn body and its world matrices move with it
-                g_fp.bodyUnder = 1; const float sut = g_fp.underTau; g_fp.underTau = 0.0f; fp::underW[0] = 0.0f; fp::underW[1] = 15.0f; fp::bodyLastMs = GetTickCount64() - 100; g_stFrame = 113; ident(g4, 1000, 1700, 450); b &= fp::update(g4);
-                fp::underW[0] = 0.0f; fp::underW[1] = 15.0f; { fp::UnderTarget target; target.world[1]=15; fp::publishUnder(target); } fp::hAnimJob(job);
-                const bool bu = fabsf(pose[0][20 * 16 + 13] - 15.0f) < 0.01f && fabsf(jt[21 * 16 + 13] - 2015.0f) < 0.01f && fabsf(fp::underCm.load() - 15.0f) < 0.01f;
-                fp::underW[1] = 500.0f; { fp::UnderTarget target; target.world[1]=500; fp::publishUnder(target); } fp::hAnimJob(job); const bool bm = fabsf(pose[0][20 * 16 + 13] - g_fp.underMaxCm) < 0.01f;   // clamped
-                b &= bu && bm; if (!(bu && bm)) logf("   body under the headset: FAIL (pose y %.2f, world y %.2f)", pose[0][20 * 16 + 13], jt[21 * 16 + 13]);
-                fp::underW[1] = 0.0f; fp::publishUnder(fp::UnderTarget{}); fp::underCm = 0; g_fp.underTau = sut;
-            }
-            g_fp.moveTau = smt; g_fp.headTau = sht; g_fp.bodyTurnS = sbts; g_fp.headDeadDeg = sdd; vrin::cfg.moveHead = smh; fp::headOk = sho; g_fp.bodyUnder = sbu; fp::lastRootOk = false; fp::bodyLastMs = 0; vrin::moveYawOk = 0; vrin::moveCapAt = 0;
-            fp::refOk = false; fp::bodyYawCur = 0; fp::bodyYaw = 0; fp::jobApplied = 0; fp::nBodyRiding = 0; fp::nBodyFrames = 0; fp::nBodyJobs = 0; fp::nWorldTurned = 0;
-            ok &= b; if (!b) logf("   first-person body follow: FAIL (body %.1f deg, eye x %.2f)", fp::bodyDeg.load(), g4[12]);
-        }
-        fp::heroPtr = shp; fp::oAnimJob = soj; fp::unpublish(); g_fp = sfp; g_cfg.xr = sxr; g_stFrameOn = false; fp::valid = false; fp::hero = nullptr; fp::node = nullptr; fp::joints = nullptr; fp::lastFrame = 0xFFFFFFFFu; fp::on = 1;
-        fp::nActive = 0; fp::nBlockedUi = 0; fp::nNoHero = 0; fp::nFar = 0; fp::nCollapse = 0; fp::nSeenCollapsed = 0; fp::nSeenRestored = 0; fp::nDropped = 0; fp::nRevalidate = 0; fp::nHeroJobs = 0; fp::nJobsHidden = 0; fp::nJointsHidden = 0; fp::nJobsNoBuf = 0;
-        vrin::viewTurn.setHold(0.0f);   /* 0.22.257 the riding step above turns the view in the saddle (BODY ALIGN in the saddle): not left for the tests after this one */ logf("first-person test (anchor on root + head height + forward; body drawn facing your forward when Jin runs back, not while riding; head set hidden in the render pose after the hero's animation job, onto the neck; world array untouched; other characters untouched; stray hand dropped; cutscene / far camera keep the game camera and show the head): %s", ok ? "PASS" : "FAIL");
-        rsOk &= ok;
-    }
+    rsOk &= stFirstPersonBody();
     {   // 0.18.7 FBIK stage 1 (fbik.h): arm chains found by shape on a synthetic skeleton; two-bone IK reaches the wrist target with the
         // bone lengths kept, the elbow bends down/out, fingers stay rigid on the hand, the hand takes the grip frame; far targets stop short
         static int16_t par[64]; static float pz[64 * 16]; int n = 0;
@@ -40746,28 +43183,7 @@ static int selfTestGameImage(const wchar_t *exePath, bool layoutOnly) {
             float lv[12] = {cosf(ys), sinf(ys), 0, 0, -sinf(ys), cosf(ys), 0, 0, 0, 0, 1, 0}; float hl[2]; fp::headingOf(lv, hl);   // level: the forward itself
             const bool hd = fabsf(hy - 30.0f) < 3.0f && fabsf(fy - 30.0f) > 30.0f && fabsf(atan2f(hl[1], hl[0]) * D - 30.0f) < 0.01f;
             ok &= hd; logf("heading-looking-down test (yaw 30 pitch -89.5 leaning 2 deg: heading %.1f deg, the forward alone %.1f; level: the forward): %s", hy, fy, hd ? "PASS" : "FAIL"); }
-        {   // 0.22.60 looking down the body does not turn to the head (50 deg away, past the 20 / 30 dead zones); looking up again it does; a snap turn still does
-            float root[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; const float U[3] = {0, 0, 1}, F[3] = {1, 0, 0};
-            const bool sro = fp::refOk, sho = fp::headOk; const int sbf = g_fp.bodyFollow, sbh = g_fp.bodyHead, ssd = g_fp.bodyStillDown; const float sby = fp::bodyYawCur, sdd = g_fp.headDeadDeg, sbts = g_fp.bodyTurnS, spt = fp::headPitchDeg.load(); const int sln = fp::nLone;
-            bool dn = true; const int savedMoveHead=vrin::cfg.moveHead;
-            vrin::cfg.moveHead=1;
-            for (int pass = 0; pass < 4; pass++) {
-                g_fp.bodyFollow = 1; g_fp.bodyHead = 1; fp::bodyAlignUntil = 0; /* 0.22.227 not inside a load-in alignment */ g_fp.bodyStillDown = 1; g_fp.headDeadDeg = 20.0f; g_fp.bodyTurnS = 0.35f; fp::refOk = true; fp::headOk = true; fp::refF[0] = 1; fp::refF[1] = 0; fp::nLone = 0; fp::bodyYawCur = 0; fp::headTurning = false; fp::lastRootOk = false;
-                fp::headPitchDeg = 0.0f; fp::headF[0] = 1; fp::headF[1] = 0; for (int i = 0; i < 20; i++) { fp::bodyLastMs = GetTickCount64() - 50; fp::bodyStep(root, U, F, true); }
-                const float b0 = fp::bodyYawCur, a = 50.0f / 57.2957795f; fp::headPitchDeg = -60.0f; fp::headF[0] = cosf(a); fp::headF[1] = sinf(a);
-                for (int i = 0; i < 40; i++) { fp::bodyLastMs = GetTickCount64() - 50; fp::bodyStep(root, U, F, true); }
-                if (pass==3) for(int i=0;i<40;++i) {
-                    root[12]+=g_cfg.unitsPerM*.08f;
-                    fp::bodyLastMs=GetTickCount64()-50; fp::bodyStep(root,U,F,true);
-                }
-                const float bDown = fp::bodyYawCur - b0;
-                if (pass == 0) { fp::headPitchDeg = 0.0f; for (int i = 0; i < 40; i++) { fp::bodyLastMs = GetTickCount64() - 50; fp::bodyStep(root, U, F, true); } dn &= fabsf(bDown) < 1.0f / 57.2957795f && fabsf(fp::bodyYawCur - a) < 2.0f / 57.2957795f; }
-                else { if(pass==1)vrin::turnSeq++;else ++g_manualBodyCenter;
-                    for (int i = 0; i < 40; i++) { fp::bodyLastMs = GetTickCount64() - 50; fp::bodyStep(root, U, F, true); } dn &= fabsf(bDown) < 1.0f / 57.2957795f && fabsf(fp::bodyYawCur - a) < 2.5f / 57.2957795f; }
-                logf("   body-still-looking-down pass %d: before %.1f, turned while down %.1f, after %.1f deg (the head at 50)", pass, b0 * 57.2957795f, bDown * 57.2957795f, fp::bodyYawCur * 57.2957795f); }
-            vrin::cfg.moveHead=savedMoveHead;
-            fp::refOk = sro; fp::headOk = sho; g_fp.bodyFollow = sbf; g_fp.bodyHead = sbh; g_fp.bodyStillDown = ssd; fp::bodyYawCur = sby; g_fp.headDeadDeg = sdd; g_fp.bodyTurnS = sbts; fp::headPitchDeg = spt; fp::nLone = sln; fp::headTurning = false; fp::bodyLastMs = 0; fp::lastRootOk = false; fp::bodyYaw = 0;
-            ok &= dn; logf("body-still-looking-down test (looking down 50 deg aside: no turn; looking up: it turns; a snap while down: it turns): %s", dn ? "PASS" : "FAIL"); }
+        ok=stLookDownMotion()&&ok;
         {   // 0.18.25 the body turn eases in (no snap) and settles on the view: 40 deg look past the 20 deg threshold
             float root[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; const float U[3] = {0, 0, 1}, F[3] = {1, 0, 0};
             const bool sro = fp::refOk, sho = fp::headOk; const int sbf = g_fp.bodyFollow, sbh = g_fp.bodyHead; const float sby = fp::bodyYawCur, sdd = g_fp.headDeadDeg, sbts = g_fp.bodyTurnS; const int sln = fp::nLone;
@@ -41042,6 +43458,8 @@ static int selfTestGameImage(const wchar_t *exePath, bool layoutOnly) {
                 sword::Sys S9; at(1, -5.0f, 2, 0.8f); S9.step(in, g, o); fk &= S9.onHilt && fabsf(S9.hiltT - (g.guardCm + g.rightCm)) < 0.01f;
                 {   // 0.18.38 the guard away from the rail's origin: the hilt is guardCm .. guardCm + hiltCm, the fist rightCm below the guard, clamped
                     sword::Cfg g2 = g; g2.guardCm = 15.0f; g2.rightCm = 9.0f; sword::Sys S10; at(1, 5.0f, 2, 0.8f); S10.step(in, g2, o); fk &= !S10.onHilt;   // 10 cm short of the guard: not the hilt
+                    at(1, 30.0f, 2, 0.8f); S10.step(in, g2, o); fk &= !S10.onHilt;   // held from outside
+                    at(1, 30.0f, 2, 0.0f); S10.step(in, g2, o);
                     at(1, 30.0f, 2, 0.8f); S10.step(in, g2, o); fk &= S10.onHilt && fabsf(S10.hiltT - 24.0f) < 0.01f;
                     g2.rightCm = 60.0f; sword::Sys S11; S11.step(in, g2, o); fk &= S11.onHilt && fabsf(S11.hiltT - (15.0f + g2.hiltCm - g2.handHalfCm)) < 0.01f;
                     g2.leftAx = 10.0f; sword::Sys S12; at(0, 10.0f, 3, 0.8f); S12.step(in, g2, o); fk &= S12.onSheath; at(0, 0.0f, 0, 0.0f); }
@@ -41162,7 +43580,7 @@ static int selfTestGameImage(const wchar_t *exePath, bool layoutOnly) {
             GetPrivateProfileStringW(L"gotvr", L"fp_hand_yaw_deg", L"x", b, 32, ini); const float ry = (float)_wtof(b);
             GetPrivateProfileStringW(L"gotvr", L"fp_hand_roll_deg", L"x", b, 32, ini); const float rr = (float)_wtof(b);
             const bool ht2 = g_fp.handPitch == 10.0f && fabsf(g_fp.handYaw - 180.0f) < 1e-3f && g_fp.handRoll == -5.0f && rp == 10.0f && fabsf(ry - 180.0f) < 1e-3f && rr == -5.0f;
-            ok &= ht2; logf("hand trim hotkey test (F1/F2/F3 steps, wrap, saved to and read back from gotvr.ini): %s (pitch %.1f yaw %.1f roll %.1f; ini %.1f %.1f %.1f)", ht2 ? "PASS" : "FAIL", g_fp.handPitch, g_fp.handYaw, g_fp.handRoll, rp, ry, rr);
+            ok &= ht2; logf("hand trim hotkey test (F4/F5/F6 steps, wrap, saved to and read back from gotvr.ini): %s (pitch %.1f yaw %.1f roll %.1f; ini %.1f %.1f %.1f)", ht2 ? "PASS" : "FAIL", g_fp.handPitch, g_fp.handYaw, g_fp.handRoll, rp, ry, rr);
             g_fp.handPitch = sp0; g_fp.handYaw = sy0; g_fp.handRoll = sr0;
             WritePrivateProfileStringW(L"gotvr", L"fp_hand_pitch_deg", nullptr, ini); WritePrivateProfileStringW(L"gotvr", L"fp_hand_yaw_deg", nullptr, ini); WritePrivateProfileStringW(L"gotvr", L"fp_hand_roll_deg", nullptr, ini);
         }

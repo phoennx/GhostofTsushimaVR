@@ -19,6 +19,7 @@ presence=function(v,'static bool padPresent(') if 'static bool padPresent(' in v
 prefix_start=v.index('    memset(&g, 0, sizeof g); nPolls++;',v.index('static bool build('))
 prefix=v[prefix_start:v.index('    if (!ctxFlat) for(int h=0;h<2;++h) relativeHand')]
 fresh=v[v.index('    static LONG64 lastSmp = -1;'):v.index('    const bool childCinematic=')]
+item_press=next(line for line in v.splitlines() if 'const unsigned itemPress=itemGrips.read(' in line)
 stale=function(v,'if (!live) {')
 activation=v[v.index('    everActive = true; nActive++;'):v.index('    if(padOnly){',v.index('    everActive = true; nActive++;'))]
 btn=next(line for line in v.splitlines() if 'auto btn = ' in line)
@@ -31,6 +32,7 @@ proxy='\n'.join(function(s,n) for n in ['static u64 padGet(', 'extern "C" u64 WI
 pre=r'''
 #include "manual_third_person.h"
 #include "pad_recovery.h"
+#include "grab_zone.h"
 #include <atomic>
 
 // Dormant observer dependency; the tutorial fixture tests its real implementation.
@@ -55,9 +57,24 @@ struct XINPUT_GAMEPAD{WORD wButtons;BYTE bLeftTrigger,bRightTrigger;SHORT sThumb
 static_assert(sizeof(XINPUT_GAMEPAD)==12);
 struct GvHand{u32 buttons=0;float stick[2]{};u32 poseValid=0;float trigger=0,squeeze=0;};struct GvPose{};
 constexpr u32 GV_BTN_PRIMARY=1,GV_BTN_SECONDARY=2,GV_BTN_MENU=4,GV_BTN_STICK=8;
-struct Shared{int inSeq=0,ovSeq=0;u32 inActive=0;GvHand hand[2];LONG64 inSamples=0,inTime=0,padPollMs=0;int ovActivity=0;char inProfile[2][96]{};} shared,*S=nullptr;
-static bool readOk=true;
-template<class F>bool gvRead(int*,F f){if(!readOk)return false;f();return true;}
+struct Shared{int inSeq=0,ovSeq=0;u32 inActive=0;GvHand hand[2];LONG64 inSamples=0,inTime=0,padPollMs=0;int ovActivity=0;char inProfile[2][96]{};
+ int poseSeq=0,hostRecenterSeq=0;u32 poseValid=0;GvPose head{};LONG64 displayTime=0;} shared,*S=nullptr;
+static bool readOk=true,publishAfterHands=false;
+template<class F>bool gvRead(int* seq,F f){
+ if(!readOk)return false;
+ for(int i=0;i<8;++i){
+  const int before=*seq;if(before&1)continue;
+  f();if(*seq!=before)continue;
+  // Advance the host immediately after an otherwise successful hand read.
+  if(seq==&shared.inSeq&&publishAfterHands){
+   publishAfterHands=false;
+   shared.poseSeq+=2;shared.inSeq+=2;++shared.inSamples;
+   shared.inTime+=10;shared.displayTime=shared.inTime;
+  }
+  return true;
+ }
+ return false;
+}
 static void gvWriteBegin(int*){}static void gvWriteEnd(int*){}
 static u64 clockNow=1000;static u64 GetTickCount64(){return clockNow;}
 static bool g_playFlat=false;static struct{int xr=4;}g_cfg;
@@ -89,6 +106,8 @@ static unsigned cancelCount=0;
 static void cancelContextActions(){++cancelCount;}static void ovPublish(bool*,bool){}
 static bool trainingCinematic(){return false;}
 static bool manualThird(){return false;}
+static void filterChoiceSticks(XINPUT_GAMEPAD&,const XINPUT_GAMEPAD&){}
+struct ChoicePad{enum Kind{Other};static Kind current(){return Other;}void interrupt(){}};static ChoicePad choicePad;
 static bool cinematicInput(){return false;}
 static manual_third_person::Hold cameraHold;static manual_third_person::MenuChord padMenu;
 static input_context::StandoffTrigger standoffTrigger;
@@ -100,12 +119,19 @@ static input_context::HorseCharge horseCharge;
 @RADIAL@
 @AXIS@
 @APPLY@
+static grab_zone::Pad itemGrips;
+static struct{float gripOn=.6f,gripOff=.35f;}bowCfg;
+static u32 gripReads=0,presses=0;
+static LONG64 seenHead=0,seenHand=0;
 // Exact production connection, sample freshness and menu-button path. Gameplay
 // gesture/combat code is outside this fixture's always-flat startup path.
 static bool build(XINPUT_GAMEPAD&g,bool ctxFlat){
  assert(ctxFlat);
 @PREFIX@
 @FRESH@
+@ITEM_PRESS@
+ ++gripReads;seenHead=headTime;seenHand=handTime;
+ presses=gotHead&&hv?itemPress:0;
 @STALE@
 @ACTIVATION@
 @BTN@
@@ -234,11 +260,33 @@ int main(){
      if(event==Event::rescan){++requests;check(t==2000||t==5000,"829ms delayed right hand cannot postpone discovery");}
  }
  check(requests==2,"both controllers participate in original probes");
+ // The pad must retry both copies on a host update. A torn sample can
+ // neither spend the one press nor make a held grip into another press.
+ shared={};S=&shared;vrin::cfg.enabled=true;g_playFlat=false;g_cfg.xr=4;
+ shared.inActive=shared.poseValid=1;shared.inSamples=100;
+ shared.hand[0].poseValid=shared.hand[1].poseValid=21;
+ auto poll=[&](){clockNow+=10;XINPUT_GAMEPAD g{};vrin::build(g,true);};
+ auto next=[&](float v){shared.hand[0].squeeze=shared.hand[1].squeeze=v;
+  ++shared.inSamples;shared.inTime+=10;shared.displayTime=shared.inTime;};
+ next(0);poll();
+ next(1);publishAfterHands=true;poll();
+ check(!publishAfterHands&&vrin::seenHead==30&&vrin::seenHand==30&&vrin::presses==3,"one matched two-hand press across a host publication");
+ poll();check(!vrin::presses,"duplicate poll cannot replay the pickup");
+ next(0);poll();const auto reads=vrin::gripReads;
+ next(1);++shared.poseSeq;poll();++shared.poseSeq;
+ ++shared.inSeq;poll();++shared.inSeq;
+ check(vrin::gripReads==reads,"a busy outer or inner publication cannot consume a squeeze");
+ poll();check(vrin::presses==3,"first coherent read sees both grips");
+ next(0);poll();next(1);shared.displayTime-=10;poll();
+ check(!vrin::presses,"a stable mismatched legacy pose cannot grant pickup");
+ next(1);poll();check(!vrin::presses,"mismatched legacy press cannot carry into range");
+ next(0);poll();next(1);poll();check(vrin::presses==3,"fresh press works after mismatch");
+ std::puts("PASS paired pose and grip samples during publication, retries, duplicate polls and legacy mismatch");
  std::puts("PASS actual proxy/caps/merge + startup menu path: late host, stable neutral packets, focus/stale/reactivation, A/B/stick, user0/ordinal100, disabled/flat/native merge");
 }
 '''
 parts={'CONSTANTS':constants,'PRESENCE':presence,'RADIAL':function(v,'static void radial('),'AXIS':function(v,'static SHORT axis('),
-       'APPLY':function(v,'static void apply(u32 m, XINPUT_GAMEPAD &g, float analog ='),'PREFIX':prefix,'FRESH':fresh,'STALE':stale,'ACTIVATION':activation,
+       'APPLY':function(v,'static void apply(u32 m, XINPUT_GAMEPAD &g, float analog ='),'PREFIX':prefix,'FRESH':fresh,'ITEM_PRESS':item_press,'STALE':stale,'ACTIVATION':activation,
        'BTN':btn,'BUTTONS':buttons,'AXES':axes,'FLAT':function(s,'static bool padFlatCtx('),'MERGE':merge,'CAPS':caps,'PROXY':proxy}
 parts['INACTIVE']=function(v,'static void inactiveController(')
 for k,val in parts.items():pre=pre.replace('@'+k+'@',val)

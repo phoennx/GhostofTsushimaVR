@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
         const afwseed::GripT *G = getenv("AFW4_NOGRIPS") ? nullptr : &gt;
         long truthHand = 0; for (int i = 0; i < W * H; i++) if (idOf(&cD[3 * (size_t)i]) == 3) truthHand++;
         { afwseed::SCfg cfg = baseCfg(); Out o; afwseed::SStats st; afwseed::warpS(k, sA, sB, HA, HA, cfg, o, st, nullptr, 0.0f, G); rows[ci].on = scoreOf(o.c, cD, W, H);
-          printf("\n[%s] %s\n  truth hand %ld px | ladder as written: ghost %ld missing %ld wrong %ld black %ld err %.2f | classes F-hands %.1f%% H-world %.1f%% F-world %.1f%% H-fallback %.1f%% H-hands %.1f%% fill %.1f%% near-miss %.1f%% none %.1f%%\n",
+          printf("\n[%s] %s\n  truth hand %ld px | ladder as written: ghost %ld missing %ld wrong %ld black %ld err %.2f | classes F-hands %.1f%% H-world %.1f%% F-world %.1f%% H-fallback %.1f%% H-hands %.1f%% fill %.1f%% near-miss %.1f%% none %.1f%% | hands by color source, H includes matched own-eye color\n",
                  c.name, c.why, truthHand, rows[ci].on.ghost, rows[ci].on.missing, rows[ci].on.wrong, rows[ci].on.black, rows[ci].on.err,
                  100.0 * st.cls[0] / st.px, 100.0 * st.cls[1] / st.px, 100.0 * st.cls[2] / st.px, 100.0 * st.cls[3] / st.px, 100.0 * st.cls[4] / st.px, 100.0 * st.cls[5] / st.px, 100.0 * st.cls[6] / st.px, 100.0 * st.cls[7] / st.px); }
         if (getenv("AFW4_DIAG")) { afwseed::SCfg cfg = baseCfg(); Out o; afwseed::SStats st; afwseed::warpS(k, sA, sB, HA, HA, cfg, o, st); double e[8] = {0}; long n[8] = {0};

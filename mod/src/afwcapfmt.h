@@ -31,17 +31,23 @@ struct CapImg {
     uint32_t mvSpan;           // ticks the vectors span (2 = an AFW eye chain)
     uint32_t reserved[7];
 };
+constexpr uint32_t ownershipTag=0x52434F31u;  // RCO1
 struct CapRef {
     int32_t dstEye, imgA, imgB, imgT;   // indices into the images: the source (the other eye), this eye's own last image (-1 none), the native image it is scored against
     uint32_t W, H, fmt, hasB;
     float k[88];               // the warp's constants (cbuffer K) exactly as the GPU used them
+    // [5]=RCO1 marks [6] as layer-free R3 ownership bits (k[127]).
+    // Zero for every old capture. The trailer's both-still bool is unchanged.
     uint32_t reserved[8]; // [3]=0x50335231 (P3R1) marks [4] as exact resolve disabled-policy mask. Older captures have no policy record.
 };
-// 0.18.62 R3-5 (audit 2317 note 6h, 0018 note 6h): a trailer at the very end of the file (older readers stop before it): "GVCAPRC2", nRef, then per
+// 0.18.62 R3-5 (audit 2317 note 6h, 0018 note 6h): a trailer following the output images: "GVCAPRC2", nRef, then per
 // reference both records of its held source - the image's own (bOwn: the pose published with it) and the one the warp used (bUsed: resolve 3's
 // motion model), the model's reason (afwm::Reason; 0xFFFFFFFF = resolve 1, no model) and rule 2's grips (the mirror needs them: tp is not in k)
 struct CapRefX { uint32_t reason, gripMask; float reach; float gq[2][4], ga[2][3], gb[2][3]; CapPose bOwn, bUsed; uint32_t reserved[4]; };
-struct CapTrailer { char magic[8]; uint32_t nRef, ver; };   // followed by nRef x CapRefX, at the end of the file
+struct CapTrailer { char magic[8]; uint32_t nRef, ver; };   // followed by nRef x CapRefX
+// Optional GVAFWS01 extension after RC2, followed by nRef x afw_surface::Pair.
+struct CapMaterial { char magic[8]; uint32_t nRef, pairBytes; };
+static_assert(sizeof(CapMaterial)==16, "AFW material capture header");
 static_assert(sizeof(CapHdr) == 8 + 4 * 12 + 2 * 28 + 32 + 4 + 31 * 4, "CapHdr layout");
 static_assert(sizeof(CapImg) % 8 == 0, "CapImg layout");
 } // namespace afwcap

@@ -31,7 +31,10 @@ static void blockResponseTick(u64 now){
         const auto stage=r.step(now);
         // Account for an already observed game clip before testing a new
         // attack. Never interrupt an attack to replay an earlier defence.
-        if((stage==guard_response::Step::Wait || stage==guard_response::Step::Replay) && phase(en)){
+        const int attack=(stage==guard_response::Step::Wait || stage==guard_response::Step::Replay)
+            ?brace::attack(en):0;
+        if(attack){
+            if(attack==1)brace::schedule(i,key,guard_brace::Intent::Windup,now);
             r.pending=false;
             logf("GUARD CLIP: attack superseded pending block stroke %llu, age %llu ms | %s",
                  (unsigned long long)key.stroke,(unsigned long long)(now-key.at),enemyLabel(en));
@@ -46,6 +49,7 @@ static void blockResponseTick(u64 now){
             // animation-less blocked hit. Unknown types can still learn natively.
             if(!c || !c->ok || c->synth || !seqBelievable(c->seq,res)){
                 r.pending=false;
+                brace::schedule(i,key,guard_brace::Intent::Missing,now);
                 logf("GUARD CLIP: no exact recorded timing for %016llx, stroke %llu | %s",
                      (unsigned long long)h,(unsigned long long)key.stroke,enemyLabel(en));
                 continue;
@@ -57,10 +61,12 @@ static void blockResponseTick(u64 now){
                     responsePending=true;continue;
                 }
                 r.pending=false; ++nGbAnimRefused;
+                brace::schedule(i,key,guard_brace::Intent::Missing,now);
                 logf("GUARD CLIP: refused stroke %llu: %s | %s",(unsigned long long)key.stroke,pbWhy,enemyLabel(en));
                 continue;
             }
             r.pending=false; ++nGbAnim;
+            brace::schedule(i,key,guard_brace::Intent::Monitor,now);
         }
         if(stage==guard_response::Step::Expired){
             ++nGbAnimRefused;

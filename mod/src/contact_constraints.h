@@ -229,6 +229,71 @@ struct State {
     Point restPose[capacity]{};
     // Projecting the same unreachable target on each tick can walk the drawn
     // hand or blade around a rounded tree while the controller is held still.
+    // The palm/forearm and scenery can be active together. Sliding from a different
+    // initial estimate every tick alternates solutions at adjacent facets. Prefer
+    // the nearest continuous solution, but only after sweeping the *whole* grip to
+    // it against this tick's scenery, arms and reach limits.
+    bool continueGrip(const Frame &frame,Result &result,Query query,void *context,
+                      Sweep *sweeps,Hit *hits,unsigned n,float dt,bool settled){
+        if(!frame.wholeBladePlanes || !last.valid || !last.constrained ||
+           !last.worldWeapon || !result.worldWeapon || !result.nonWorldContact || result.feedbackLimited ||
+           dt<=0 || dt>.1f)return false;
+        bool common=false;
+        for(unsigned i=0;i<result.count;++i)if(result.worldParts[i]){
+            const auto &hit=result.contacts[i];
+            if(!hit.motionKnown || length(hit.surfaceVelocity)>.00001f)return false;
+            for(unsigned j=0;j<last.count;++j)
+                if(last.worldParts[j] && last.contacts[j].surface==hit.surface)common=true;
+        }
+        if(!common)return false;
+        float travel=0;
+        for(unsigned i=0;i<count;++i){
+            const auto &a=raw[i],&b=frame.points[i];
+            travel=std::max(travel,length(sub(a.position,b.position))+
+                            length(sub(a.along,b.along))+length(sub(a.across,b.across)));
+        }
+        if(travel>.09f || travel>dt*1.6f)return false;
+        const V difference=sub(result.translation,last.translation);
+        const float distance=length(difference),limit=travel*1.1f+dt*.012f;
+        if(settled && distance<=limit)return false;
+        bool sampled=false;
+        auto accept=[&](V candidate){
+            sampled=false;
+            for(const auto &arm:frame.arms)
+                if(arm.radius>0 && length(sub(candidate,arm.center))>arm.radius+.0001f)return false;
+            for(unsigned q=0;q<n;++q){
+                sweeps[q].to=add(sweeps[q].patch->position,candidate);
+                hits[q]={};
+            }
+            if(!query(context,sweeps,n,hits))return false;
+            sampled=true;
+            for(unsigned q=0;q<n;++q)if(hits[q].touching)return false;
+            result.translation=candidate;return true;
+        };
+        V point=settled&&travel>.00015f?add(last.translation,mul(difference,limit/distance)):last.translation;
+        if(accept(point))return true;
+        // Clip against the faces actually encountered on this short move.
+        // Normals of distant faces along the uncorrected path can disagree.
+        if(travel>.00001f){
+            for(unsigned i=0;sampled&&i<3;++i){
+                bool clipped=false;
+                for(unsigned q=0;q<n;++q){
+                    const auto &hit=hits[q];
+                    if(!hit.touching || !unit(hit.normal))continue;
+                    const auto &patch=*sweeps[q].patch;
+                    const float inset=patch.radius+hit.supportAdjust+.00065f-
+                        dot(sub(add(patch.position,point),hit.point),hit.normal);
+                    if(inset>.00001f){
+                        point=add(point,mul(hit.normal,inset));clipped=true;
+                    }
+                }
+                if(!clipped || length(sub(point,last.translation))>1.9f*travel+dt*.06f+.00075f)break;
+                if(accept(point))return true;
+            }
+        }
+        return settled&&travel>.00015f&&accept(last.translation);
+    }
+
     void stabilizeStaticContact(const Frame &frame,Result &result,Query query,void *context,
                                 Sweep *sweeps,Hit *hits,unsigned n,bool refining){
         if(refining || result.count!=1 || !result.worldParts[0] || !result.contacts[0].motionKnown ||
@@ -598,6 +663,9 @@ struct State {
                     }
                 }
             }
+        }
+        if(!discontinuity && !refinePlacement && continueGrip(frame,result,query,context,sweeps,hits,n,dt,settled)){
+            settled=true;cornerHold=true;
         }
         if(!settled){
             // Two contacts can trap a palm where the projected sliding direction

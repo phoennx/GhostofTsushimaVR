@@ -119,8 +119,11 @@
     try{
       const current=await N.call('settingsSnapshot');
       if(busy||epoch!==settingsEpoch||folder!==inst?.installation?.dir||!current.files)return;
-      const edits=Object.fromEntries(Object.entries(draft).filter(([k,v])=>!same(saved[k],v)));
+      const edits=Object.fromEntries(Object.entries(draft).filter(([k,v])=>!same(saved[k],v,k)));
       const protectedFiles=new Set(patchList().filter(p=>Object.hasOwn(edits,p.id)).map(p=>p.file));
+      // A zone edit stays local to its dialog until Apply. Retain its source
+      // revision so an external profile change still goes through conflict checks.
+      if($('#grab-zones')?.open)protectedFiles.add('gotvr');
       for(const f of Object.keys(rawDraft))if(rawChanges(f).length)protectedFiles.add(f);
       const profileChanged=inst.installation.profile&&current.profile!==inst.installation.profile;
       let changed=inst.gameRunning!==current.gameRunning;
@@ -154,7 +157,7 @@
       // an external native edit without pinning "Use game setting" to one quality.
       const sync=(editUpscaler&&def.id==='vr_aa'&&val('gotvr','gotvr','vr_aa')===undefined)||
         stored!==undefined&&!same(stored,b)&&(editUpscaler||(adoptNative&&lc(stored)!=='game'));
-      if(b===undefined||b===''||(same(a,b)&&!sync))continue;
+      if(b===undefined||b===''||(same(a,b,def.id)&&!sync))continue;
       if(def.composite==='ofxr_triple'){for(const t of ofxrTargets())if(val(t.file,t.section,t.key)!==b)out.push({...t,value:b,id:def.id});continue;}
       if(!fileOk(def.file))continue;
       out.push({file:def.file,section:def.section,key:def.key,value:b,id:def.id});
@@ -226,37 +229,85 @@
   const HAND_KEYS=window.GOTVR_HAND_KEYS, HAND_DELTA=window.GOTVR_HAND_DELTA;
   const handParse=s=>{const a=String(s??'').trim().split(/\s+/).map(Number);return a.length===6&&a.every(Number.isFinite)?a:null;};
   const handFmt=a=>a.map(x=>String(+(+x).toFixed(2))).join(' ');
-  function syncHandSet(){
-    if(!fileOk('gotvr')||!HAND_KEYS)return '';
-    const cur=draft.fp_hand_headset||'', now=handParse(HAND_KEYS.map(k=>draft[k]).join(' '));
-    // A headset you chose, or one that is proven (the runtime's own name, a device ID, GoTVR's last session), switches the hand values. A guess (a device
-    // name, a streamer running, SteamVR's log) never does: the values stay with the headset they belong to.
+  // Keep detection and selection separate from editing. Previewing a newly
+  // detected headset must not dirty the previous headset's calibration.
+  function activeHandBank(cur){
     let id=headsetId()||'quest3';
     if(headsetChoice()==='auto'&&!det?.strong)id=isBank(cur)?cur:'quest3';
     if(id==='beyond2'){
       const layout=beyondLayout();
-      if(layout==='steamvr')return '';  // No controller identity yet. Keep the current live calibration.
+      if(layout==='steamvr')return '';
       id='beyond2_'+layout;
     }
-    if(!now||!isBank(id))return '';
-    if(cur===id){if(draft['fp_hand_set_'+id]!==handFmt(now))draft['fp_hand_set_'+id]=handFmt(now);return '';}   // this headset's set follows the live values (the in-headset keys change them)
+    return isBank(id)?id:'';
+  }
+  function handPlan(){
+    if(!fileOk('gotvr')||!HAND_KEYS)return null;
+    const cur=draft.fp_hand_headset||'',id=activeHandBank(cur);
+    const now=handParse(HAND_KEYS.map(k=>draft[k]).join(' '));
+    if(!now||!id)return null;
+    if(cur===id)return {id,from:id,now,next:now,how:''}; // Live hotkey edits win.
     const ownerSet=handParse(HAND_KEYS.map(k=>owner[k]).join(' '))||now;
-    // the first time: untouched defaults are the Quest 3 calibration; values you have changed are taken as this headset's own and kept
     const from=isBank(cur)?cur:(handFmt(now)===handFmt(ownerSet)?'quest3':id);
-    draft['fp_hand_set_'+from]=handFmt(now);
+    if(from===id)return {id,from,now,next:now,how:''};
     let next=handParse(draft['fp_hand_set_'+id]),how='saved';
     if(!next&&id==='beyond2_index')next=handParse(draft.fp_hand_set_index);
-    if(!next){const base=handParse(draft.fp_hand_set_quest3)||ownerSet,layout=HS[id]?.scheme||id.slice('beyond2_'.length),d=HAND_DELTA[layout]||[0,0,0,0,0,0];next=base.map((v,i)=>v+d[i]);how='start';}
-    HAND_KEYS.forEach((k,i)=>{draft[k]=String(+next[i].toFixed(2));});
-    draft['fp_hand_set_'+id]=handFmt(next);draft.fp_hand_headset=id;
-    return from===id?'':how;
+    if(!next){
+      const layout=HS[id]?.scheme||id.slice('beyond2_'.length);
+      const base=from==='quest3'?now:handParse(draft.fp_hand_set_quest3)||ownerSet;
+      const delta=HAND_DELTA[layout]||[0,0,0,0,0,0];
+      next=base.map((v,i)=>v+delta[i]);how='start';
+    }
+    return {id,from,now,next,how};
   }
-  const same=(a,b)=>a===b||(a!==''&&b!==''&&a!=null&&b!=null&&!isNaN(+a)&&!isNaN(+b)&&Math.abs(+a-+b)<1e-5);   // 0.550000012 (Cheeky's float) is 0.55
+  function syncHandSet(){
+    const plan=handPlan();
+    if(!plan)return '';
+    const {id,from,now,next,how}=plan;
+    if(from!==id){
+      draft['fp_hand_set_'+from]=handFmt(now);
+      HAND_KEYS.forEach((k,i)=>{draft[k]=String(+next[i].toFixed(2));});
+    }
+    draft['fp_hand_set_'+id]=handFmt(next);
+    draft.fp_hand_headset=id;
+    return how;
+  }
+  function handValue(key){
+    const i=HAND_KEYS.indexOf(key);
+    if(i<0)return draft[key];
+    const plan=handPlan();
+    return plan&&plan.from!==plan.id?String(+plan.next[i].toFixed(2)):draft[key];
+  }
+  function editHand(key,value){
+    syncHandSet();
+    draft[key]=value;
+    syncHandSet();
+  }
+  function pimaxPitch(index){
+    const stored=val('gotvr','gotvr','grip_base_pitch_deg');
+    const ref=stored!==undefined&&stored.trim()!==''&&Number.isFinite(+stored)&&Math.abs(+stored)<=180?+stored:20;
+    const pitch=ref+(index?HAND_DELTA.index[0]:0);
+    return String(+(pitch>180?pitch-360:pitch).toFixed(2));
+  }
+  function pimaxPanel(){
+    if(HS[activeHandBank(draft.fp_hand_headset)]?.scheme!=='pimax'||!fileOk('gotvr'))return '';
+    const preset=(name,index)=>`<button data-action="pimax-pitch" data-preset="${index?'index':'native'}" ${busy?'disabled':''}>${name} (${pimaxPitch(index)}&deg;)</button>`;
+    return `<div class="setting-row"><div><h4>Pimax grip pitch</h4>
+      <p>For the supplied controllers, try Pimax first. Older versions added the Index tilt to every Pimax headset.
+      These buttons change pitch only. Your other five adjustments stay the same.</p>
+      <p>Use F1&ndash;F3 for position and F4&ndash;F6 for pitch, yaw and roll in VR. Hold Shift to reverse.</p></div>
+      <div class="actions">${preset('Pimax',false)} ${preset('Valve Index',true)}</div></div>`;
+  }
+  function same(a,b,id){
+    if(a===b)return true;
+    const zoneEqual=window.GoTVRGrabEditor?.sameField(id,a,b);
+    return zoneEqual??(a!==''&&b!==''&&a!=null&&b!=null&&!isNaN(+a)&&!isNaN(+b)&&Math.abs(+a-+b)<1e-5);   // 0.550000012 (Cheeky's float) is 0.55
+  }
   const opts=(items,value)=>{const hit=items.find(([v])=>v===value)?value:(items.find(([v])=>same(v,value))||[])[0];return items.map(([v,l])=>`<option value="${esc(v)}" ${v===hit?'selected':''}>${esc(l)}</option>`).join('');};
   function sel(id,items,value,disabled=false){return `<select id="f-${id}" data-key="${id}" ${disabled?'disabled':''}>${opts(items,value)}</select>`;}
   function field(id,label,items,value,help='',disabled=false){return `<div class="field"><label for="f-${id}">${label}</label>${sel(id,items,value,disabled)}${help?`<small>${help}</small>`:''}</div>`;}
   function input(def,extraDisabled=false){
-    const lock=lockOf(def),shown=lock&&def.showsWhenLocked?def.showsWhenLocked(ctx()):null,v=def.id==='render_size'&&customSizeOn(draft)?'custom':shown??draft[def.id]??'',dis=!!busy||!!lock||extraDisabled||(def.file&&!fileOk(def.file)&&!def.composite)||(def.composite&&!ofxrTargets().length);
+    const lock=lockOf(def),shown=lock&&def.showsWhenLocked?def.showsWhenLocked(ctx()):null,v=def.id==='render_size'&&customSizeOn(draft)?'custom':shown??handValue(def.id)??'',dis=!!busy||!!lock||extraDisabled||(def.file&&!fileOk(def.file)&&!def.composite)||(def.composite&&!ofxrTargets().length);
     if(def.id==='render_size')return resolutionField(sel(def.id,optionsOf(def),v,dis),dis);
     if(def.type==='select')return sel(def.id,optionsOf(def),v,dis);
     if(def.type==='display')return `<span class="num"><input type="text" id="f-${def.id}" value="${esc(shownValue(def,v))}" disabled></span>`;   // shown only, never written
@@ -480,7 +531,7 @@
   }
 
   async function refreshCompanionSettings() {
-    const edits = Object.fromEntries(Object.entries(draft).filter(([k,v]) => !same(saved[k],v)));
+    const edits = Object.fromEntries(Object.entries(draft).filter(([k,v]) => !same(saved[k],v,k)));
     comps = await N.call('companions');
     iniList = null;
     await loadSettingsFiles();
@@ -781,6 +832,11 @@
       ${cheekyOn()?`<button data-action="settings-picture">Fovea size and more</button> ${companionLink('cheeky','Manage CheekyDLSS')}`:''}</section></div></details>
     ${statusStrip()}${dirty()?savebar():''}</div>`;}
   function settingRow(s){
+    if(s===window.GOTVR_GRAB_ZONES){
+      const count=s.targets.filter(t=>window.GoTVRGrabEditor.custom(draft,t.id)).length;
+      const note=fileOk('gotvr')?(count?count+' custom · '+(s.targets.length-count)+' original':'All zones use their original positions'):'Install GoTVR to edit grab zones.';
+      return `<div class="setting-row"><div><label for="f-grab-zones">${s.label}</label><p id="help-grab-zones">${s.help}</p><span class="key">${note}</span></div><button id="f-grab-zones" data-action="grab-zones" aria-haspopup="dialog" aria-describedby="help-grab-zones" ${busy||!fileOk('gotvr')?'disabled':''}>Edit grab zones ↗</button></div>`;
+    }
     const lock=lockOf(s),warn=s.warn?s.warn(ctx()):'',missing=s.composite?!ofxrTargets().length:(s.file&&!fileOk(s.file));
     const where=s.composite?'triple_frame_gen · OFXR settings':`${s.key} · ${FILE_LABEL[s.file]}${s.file!=='gotvr'?' ['+s.section+']':''}`;
     const notes=[];
@@ -794,14 +850,16 @@
   }
   function rowsHtml(rows){
     let html='',grp=null;
-    for(const s of rows){const g=query?s.category:(s.group||'');if(g!==grp){grp=g;if(g)html+=`<h3 class="setting-group">${esc(g)}</h3>`;}html+=settingRow(s);}
+    for(const s of rows){const g=query?s.category:(s.group||'');if(g!==grp){grp=g;if(g)html+=`<h3 class="setting-group">${esc(g)}</h3>`;}if(s.id==='grip_relative')html+=pimaxPanel();html+=settingRow(s);}
     return html;
   }
   function settingRows(){
     if(category===RAW)return iniEditor();
     const q=query.toLowerCase();
-    const rows=schema.filter(s=>s.hidden?false:q?`${s.label} ${s.key||''} ${s.help} ${s.category} ${s.group||''}`.toLowerCase().includes(q):s.category===category);
-    const gx=iniData.game,gNote=`<p class="note">GoTVR saves the DLSS and VR ambient occlusion controls in gotvr.ini. Other graphics settings come from the game (${esc(gx?.path||'the registry')}). Save backs up and updates only the values you change.${inst?.gameRunning?' <b>Close the game before saving to prevent it from overwriting your changes.</b>':''}${gx&&!gx.exists?' <b>Start the game once and open its Graphics menu to load its settings.</b>':''}</p>`;
+    const catalog=[...schema],grabZones=window.GOTVR_GRAB_ZONES;
+    catalog.splice(catalog.findIndex(s=>s.category===grabZones.category),0,grabZones);
+    const rows=catalog.filter(s=>s.hidden?false:q?`${s.label} ${s.key||''} ${s.help} ${s.category} ${s.group||''} ${s.keywords||''}`.toLowerCase().includes(q):s.category===category);
+    const gx=iniData.game,gNote=`<p class="note">GoTVR saves VR rendering, DLSS runtime and preset, and VR ambient occlusion in gotvr.ini. Other graphics settings come from the game (${esc(gx?.path||'the registry')}). Save backs up and updates only the values you change.${inst?.gameRunning?' <b>Close the game before saving to prevent it from overwriting your changes.</b>':''}${gx&&!gx.exists?' <b>Start the game once and open its Graphics menu to load its settings.</b>':''}</p>`;
     const panel=!q&&category==='System'?headsetPanel()+runtimePanel():'';
     if(!q&&category==='Graphics')return gNote+rowsHtml(rows);
     if(!rows.length)return panel+'<p class="empty">No matching settings. Try “DLSS”, “hands”, or “runtime”.</p>';
@@ -908,12 +966,13 @@
   window.addEventListener('gotvr-crash',()=>{R.result=null;if(location.hash==='#crash'){go();}else location.hash='crash';});
   window.addEventListener('hashchange',go);
   function applyChange(key,value){
+    if(HAND_KEYS.includes(key)){editHand(key,value);render();return;}
     if(key==='beyondControllers'){setPref(key,value);syncHandSet();render();return;}
     if(key==='headset'){setPref('headset',value);const how=syncHandSet();
       const basis=headset()?.lens||headset()?.panel;
       if(stepBasis()&&basis)draft.render_step_aspect=basis.join('x');
       render();const hn=(headset()||HS.quest3).name;
-      const hand=how==='saved'?` Hand placement: your saved values for ${hn} are loaded.`:how==='start'?` Hand placement: starting values for ${hn} are set (from the Quest 3 calibration${(HAND_DELTA[(headset()||HS.quest3).scheme]||[]).some(x=>x)?', adjusted for these controllers':''}); adjust them in the headset with F1–F3 / Ctrl+F1–F3 and they are kept for this headset.`:'';
+      const hand=how==='saved'?` Hand placement: your saved values for ${hn} are loaded.`:how==='start'?` Hand placement: starting values for ${hn} are set (from the Quest 3 calibration${(HAND_DELTA[(headset()||HS.quest3).scheme]||[]).some(x=>x)?', adjusted for these controllers':''}); adjust them in the headset with F1–F3 / F4–F6 and they are kept for this headset.`:'';
       if(value!=='auto'||hand)notify(`${hn}: controls and resolution steps follow it.${hand}${hand?' Saved when you press Play or Save.':''}`);return;}
     let message='';
     if(key==='play_mode'&&!UPSCALING_KEYS.some(k=>!same(saved[k],draft[k]))){
@@ -987,6 +1046,11 @@
     if(el.dataset.ini){iniId=el.dataset.ini;if(!iniData[iniId]?.entries)openRaw(iniId);else render();return;}
     if(el.hasAttribute('data-system')){category='System';query='';}
     const action=el.dataset.action;if(!action)return;
+    if(action==='pimax-pitch'){
+      if(HS[activeHandBank(draft.fp_hand_headset)]?.scheme!=='pimax'||!fileOk('gotvr')||busy)return;
+      applyChange('fp_hand_pitch_deg',pimaxPitch(el.dataset.preset==='index'));
+      notify('Pitch adjusted. Press Save or Play to keep it.');return;
+    }
     if(action==='settings-reload'){modal('Reload saved settings?','<p>This discards your unsaved edits and reads the current game and mod settings.</p>','Reload',async()=>{try{await loadSettingsFiles(false);render();syncSettings();}catch(err){failModal('Could not reload',err);}});return;}
     if(action==='pick'){pick();return;}
     if(action==='upd-check'){checkUpdate(true);return;}
@@ -1025,6 +1089,15 @@
     if(action==='report-reveal'){N.call('revealReport').catch(err=>failModal('File not shown',err));return;}
     if(action==='report-issues'){N.call('openIssues').catch(err=>failModal('GitHub not opened',err));return;}
     if(action==='settings'){location.hash='settings';return;}
+    if(action==='grab-zones'){
+      window.GoTVRGrabEditor.open(draft,saved,(key,section='controls')=>val('gotvr',section,key),changes=>{
+        Object.assign(draft,changes);
+        render();
+        $('#f-grab-zones')?.focus({preventScroll:true});
+        notify(dirty()?'Grab zones updated. Choose Save settings to keep your changes.':'Grab zones match your saved settings.');
+      });
+      return;
+    }
     if(action==='save'){save();return;}
     if(action==='discard'){modal('Discard changes?','<p>Return to the values in your settings files. Nothing is changed.</p>','Discard changes',()=>{saved=buildSaved();draft={...saved};render();});return;}
     if(action==='review'){const p=patchList(),byFile={};for(const x of p)(byFile[x.file]??=[]).push(`[${x.section}] ${x.key}=${x.value}`);modal('Review changes',p.length?`<p>Saving changes only these lines. Every other line, comment and calibration stays exactly as it is, and each previous file is kept as a backup.</p>${Object.entries(byFile).map(([f,l])=>`<h3>${esc(FILE_LABEL[f])}</h3><pre>${esc(l.join('\n'))}</pre>`).join('')}`:'<p>No changes. Your settings files match what is shown.</p>');return;}

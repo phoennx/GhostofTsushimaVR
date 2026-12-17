@@ -20,7 +20,62 @@ static float runAt(int hz) {
     require(std::fabs(170-(140+s.lift(140))-10)<.001f,"30 cm run drop must become 10 cm");
     return s.lift(140);
 }
+static void combatPoseRegression() {
+    require(stanceMatches(151,164,true) && stanceMatches(145,169,true),"upright pose refused");
+    require(!stanceMatches(151,139,true) && !stanceMatches(155,151,true) &&
+            !stanceMatches(151,164,false),"walk, bent or traversal pose reused for standing");
+    require(!stanceMatches(100,169,true) && stanceMatches(100,103,true),"crouched hold lost");
+    require(!stanceMatches(NAN,151,true) && !stanceMatches(151,NAN,true),"invalid held head accepted");
+
+    // With a known 169 cm stand, the duel showed a 151 cm filtered head
+    // and a 169 cm view despite neither mask being active. A combat stance
+    // or ordinary recovery must not promote the eye to standing height.
+    for(int hz:{30,36,40,45,50,60,72,80,90,100,120,144,165}) {
+        Config cfg; State state; AimHeight aim; IdleLift idle;
+        const float dt=1.f/hz;
+        uint32_t frame=0;
+        const auto sample=[&](float raw,float filtered,Motion motion,int mode){
+            ++frame;
+            state.observe(frame,1,dt,raw,filtered,motion,cfg);
+            const float corrected=filtered+state.lift(filtered,frame,1,cfg);
+            const bool standing=motion==Motion::Standing || motion==Motion::Defense;
+            const float extra=idle.step(1,1+frame*1000u/hz,true,standing,mode,0,corrected);
+            const float eye=aim.step(1,1,frame,100,dt,false,corrected+extra,0,0);
+            require(aim.step(1,1,frame,100,dt,false,corrected+extra,0,0)==eye,"same-tick eye mismatch");
+            return eye;
+        };
+        require(sample(169,169,Motion::Standing,1)==169,"initial stand changed");
+        for(int i=0;i<hz;++i) {
+            require(sample(156,152,Motion::Recovery,1)==152,"ordinary recovery raised the eye");
+            require(sample(152,151,Motion::Unknown,1)==151,"combat acquired standing height");
+        }
+        // Mode 16 keeps the preceding combat eye through a defended dip.
+        require(sample(144,142,Motion::Defense,16)==151,"defense replaced combat eye with a stand");
+        require(sample(151,151,Motion::Defense,16)==151,"defense overshot on release");
+        for(int i=0;i<hz*4;++i)
+            require(sample(155,155,Motion::Unknown,1)==155,"low eye stuck or lifted after stow");
+        require(sample(100,100,Motion::Unknown,1)==100,"combat overrode crouch");
+        require(sample(169,169,Motion::Standing,1)==169,"native return overshot");
+        require(state.referenceCm==169,"combat changed the standing calibration");
+    }
+    // Manual height is relative to the standing reference. The 18 cm
+    // authored stance drop scales with the world, physical travel stays 1:1.
+    for(float legacy:{80.f,97.f,100.f,115.f})for(int step=10;step<=40;++step){
+        const float world=step/20.f,units=world_scale::trackingUnitsPerMetre(legacy,world);
+        const float standing=169.f*legacy/units,stance=151.f*legacy/units;
+        State state; Config cfg;
+        state.observe(1,1,0,standing,standing,Motion::Standing,cfg);
+        state.observe(2,1,1.f/90,stance,stance,Motion::Unknown,cfg);
+        const float eye=stance+state.lift(stance,2,1,cfg);
+        for(int h=0;h<=230;h++)for(float tracked:{0.f,-43.f}){
+            const float actual=eye+playerOffsetCm(float(h),legacy/units)+tracked;
+            const float expected=(h?float(h):169.f*world)-18.f*world+tracked;
+            require(std::fabs(actual-expected)<.002f,"manual height or physical dip changed");
+        }
+    }
+}
 int main() {
+    combatPoseRegression();
     {   // Back-pouch grab during a sprint. The log's 106 cm head stayed
         // frozen while the corrected view went from 138 to 106 on stopping.
         for(int hz:{58,72,90,120}) {
@@ -75,6 +130,22 @@ int main() {
         require(reset.step(7,3,3,50,.01f,true,82,0,0)==82,"aim crossed world scale");
         reset=idle;
         require(reset.step(7,3,22,100,.01f,true,151,0,0)==151,"stale aim kept a discarded frame");
+    }
+    {   // A five-second gap in standing observations while the pose drops
+        // to 151 cm. After the grace period the existing correction fades.
+        IdleLift idle;
+        float prior=0;
+        for(uint64_t ms=10;ms<=2000;ms+=10)prior=idle.step(1,ms,true,true,1,0,165);
+        require(prior>3.9f && prior<=4.f,"fresh standing lift lost");
+        IdleLift stale=idle;
+        float held=0;
+        for(uint64_t ms=2010;ms<=7000;ms+=10) {
+            held=stale.step(1,ms,true,true,1,0,151);
+            const float next=idle.step(1,ms,true,false,1,0,151);
+            require(next<=prior && (ms!=2010 || next>prior*.9f),"idle release rose or snapped");
+            prior=next;
+        }
+        require(held>9.9f && prior==0,"expired stand kept lifting the combat pose");
     }
     {   // The adult wounded-idle lift must not become child avatar height.
         IdleLift idle;float adult=0;

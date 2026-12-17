@@ -194,5 +194,60 @@ int main() {
         before.simulationTick=UINT64_MAX;after.simulationTick=0;motion.advance(before,after);
         check(motion.centerVelocity(after,newEye,oldEye,dt,dv),"valid pair across frame counter wrap");
     }
+    {
+        // Live AFW. AER/native must continue using their paired update.
+        for(int xr:{0,1,2,3,4})for(bool afw:{false,true})for(bool flat:{false,true})
+        for(bool fixed:{false,true})for(int phase:{-1,0,1}){
+            const bool active=afwWeatherView(xr,afw,flat,fixed,phase);
+            check(active==(xr==4&&afw&&!flat&&!fixed&&phase<0),"live placement policy");
+            check(!active||pairedPhase(xr,flat,afw,phase,0)<0,"distinct simulation paths");
+        }
+        // Actual left and right positions at rest in the .241 observer trace.
+        const float p[2][3]={{45675.58203125f,-368677.75f,7228.2836914f},
+                             {45672.47265625f,-368683.3125f,7228.2836914f}};
+        struct Block {
+            float world[16]{},inverse[16]{},remembered[3]{},observer[4]{};
+            float velocity[3]={-143.9258f,282.9962f,19.f},step=.0112634f,history[16]={.1f,42.f};
+        };
+        for(int side:{0,1})for(unsigned frame:{0u,13389u,0xffffffffu}){
+            AfwEmitter live;live.origin=7;live.revision=81;
+            live.pair.record(101,4,frame,p[side],p[1-side],100,0xffffffffffffffffull);
+            Block base;
+            base.world[0]=base.world[5]=base.world[10]=base.world[15]=1;
+            base.inverse[0]=base.inverse[5]=base.inverse[10]=base.inverse[15]=1;
+            std::memcpy(base.world+12,p[side],12);
+            std::memcpy(base.remembered,p[side],12);std::memcpy(base.observer,p[side],12);
+            base.observer[3]=.83f;
+            for(unsigned reject=0;reject<15;reject++){
+                auto attempt=live;auto b=base;
+                if(reject==1)attempt.origin++;
+                if(reject==2)attempt.revision++;
+                if(reject==3)attempt.revision=0;
+                if(reject==4)attempt.pair.frame--;
+                if(reject==5)attempt.pair.frame++;
+                if(reject==6)attempt.pair.simulationTick++;
+                if(reject==7)attempt.pair.camera++;
+                if(reject==8)attempt.pair.epoch++;
+                if(reject==9)std::memcpy(b.observer,p[1-side],12);
+                if(reject==10){std::memcpy(b.world+12,p[1-side],12);std::memcpy(b.remembered,p[1-side],12);}
+                if(reject==11)b.remembered[1]=0;
+                if(reject==12)b.inverse[0]=NAN;
+                if(reject==13)attempt.pair.record(101,4,frame,p[side],p[side],100,UINT64_MAX);
+                if(reject==14)attempt.pair.record(101,4,frame,p[side],p[1-side],NAN,UINT64_MAX);
+                const auto before=b;
+                auto apply=[&]{return attempt.center(101,4,frame,UINT64_MAX,7,81,b.world,b.inverse,b.remembered,b.observer);};
+                check(apply()==(reject==0),"strict AFW admission");
+                if(reject){check(!std::memcmp(&before,&b,sizeof b),"no partial writes on invalid view");continue;}
+                auto expected=before;
+                for(int k=0;k<3;k++){
+                    const float center=float((double(p[0][k])+p[1][k])*.5);
+                    expected.world[12+k]=expected.observer[k]=expected.remembered[k]=center;
+                    expected.inverse[12+k]=-center;
+                }
+                check(!std::memcmp(&b,&expected,sizeof b),"center only translations and observer, keep velocity and FOV");
+                check(!apply()&&!std::memcmp(&b,&expected,sizeof b),"no double centering");
+            }
+        }
+    }
     std::printf("particle basis: %d failures\n", failures); return failures ? 1 : 0;
 }

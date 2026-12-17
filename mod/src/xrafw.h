@@ -27,26 +27,34 @@
 #pragma once
 #include "afwmath.h"
 #include "afw_cache_inputs.h"
+#include "afw_nasal.h"
+#include "afw_seed_row.h"
 #include "afw_layer_view.h"
 namespace afw {
 static bool tried = false, ready = false; static DXGI_FORMAT psoFmt = DXGI_FORMAT_UNKNOWN;
 static ID3D12PipelineState *psoTClr = nullptr, *psoTSplat = nullptr, *psoTIdx = nullptr, *psoHSplat = nullptr; static u64 nHeroWarps = 0, nHeroNoPso = 0, nGripWarps = 0;   /* 0.18.61 nGripWarps: resolve 3 warps with rule 2's rigid move */   /* 0.18.43 nh: the hero layer's splat */ static ID3D12Resource *mtT = nullptr, *miT = nullptr, *tfT = nullptr; static int &g_tOn = g_afwTemporalH; static float &g_tNearM = g_afwTNearH, &g_tIgnPx = g_afwTIgnH; static u64 nTemporal = 0, nNoMv = 0, nTClr = 0; static u32 tGen = 0;   // 0.18.32 W2 (afw_temporal, afw_mv_object_range_m, afw_mv_ignore_px)
-static ID3D12RootSignature *rs = nullptr; static ID3D12PipelineState *psoR2 = nullptr; static ID3D12PipelineState *psoR3 = nullptr, *psoS3 = nullptr;   /* 0.18.53 resolve 3 */   /* 0.18.49 resolve 2 (afw_resolve 2) */ static ID3D12PipelineState *psoR = nullptr, *psoClr = nullptr, *psoSplat = nullptr, *psoDup = nullptr, *psoEm = nullptr, *psoId = nullptr;   /* 0.18.12 psoEm: the edge-mask prepass */ static u64 nDepthOut = 0; static u64 outNFence = 0; static int outNTex = -1;
+static ID3D12PipelineState *psoR3Guard = nullptr;
+static u64 guardDraws=0, guardColumns=0, fullColumns=0;
+static ID3D12RootSignature *rs = nullptr; static ID3D12PipelineState *psoR2 = nullptr; static ID3D12PipelineState *psoR3 = nullptr, *psoS3 = nullptr, *psoR3Default = nullptr, *psoR3Common = nullptr;   /* 0.18.53 resolve 3 */   /* 0.18.49 resolve 2 (afw_resolve 2) */ static ID3D12PipelineState *psoR = nullptr, *psoClr = nullptr, *psoSplat = nullptr, *psoDup = nullptr, *psoEm = nullptr, *psoId = nullptr;   /* 0.18.12 psoEm: the edge-mask prepass */ static u64 nDepthOut = 0; static u64 outNFence = 0; static int outNTex = -1; static float outNUV[2]{}; static u32 outNBarRows = 0;
 static ID3D12DescriptorHeap *srv = nullptr, *rtvH = nullptr; static u32 srvStep = 0, rtvStep = 0; static LONG srvGen = -1;
-static ID3D12Resource *compT[2] = {};   /* 0.18.27 afwl: the warped eye with the other eye's layer over it */ static ID3D12Resource *emT = nullptr; static ID3D12Resource *mapT = nullptr, *cnt = nullptr, *rb[3] = {}, *cbuf = nullptr, *outT[2] = {}, *outD[2] = {}, *outN = nullptr; static u32 mapW = 0, mapH = 0, outW = 0, outH = 0; static u32 *rbPtr[3] = {}; static bool rbUsed[3][2] = {}; static uint8_t *cbPtr = nullptr;
+static constexpr int kWarpKinds=3;
+static ID3D12Resource *compT[2] = {};   /* 0.18.27 afwl: the warped eye with the other eye's layer over it */ static ID3D12Resource *emT = nullptr; static ID3D12Resource *mapT = nullptr, *cnt = nullptr, *rb[3] = {}, *cbuf = nullptr, *outT[2] = {}, *outD[2] = {}, *outN = nullptr; static u32 mapW = 0, mapH = 0, outW = 0, outH = 0; static u32 *rbPtr[3] = {}; static bool rbUsed[3][kWarpKinds] = {}; static uint8_t *cbPtr = nullptr;
 static const u32 kTs = 8;   // 0.18.54 R3-1: + resolve 3's seed draws in their own bucket (zero width when they do not run); 0.18.14 per warp: start, after the clear, the edge mask, the splat, (0.18.34) the temporal source, the resolve, end (the late warp's identity check and the copies)
-static u64 phT[3][7] = {}, phN[3] = {}; static int phBucket[3][2] = {};   // per phase, summed: [0] the other eye's warp, [1] the late warp (self), [2] 0.18.16 the late warp of an image that just arrived (the other eye's warp ran in the same frame)
-static u64 lateFence = 0;
+static u64 phT[3][7] = {}, phN[3] = {}; static int phBucket[3][kWarpKinds] = {};   // per phase, summed: [0] the other eye's warp, [1] the late warp (self), [2] 0.18.16 the late warp of an image that just arrived (the other eye's warp ran in the same frame)
+static u64 lateFence[2] = {};
 static ID3D12QueryHeap *tbq = nullptr; static ID3D12Resource *tbRb = nullptr; static u64 *tbP = nullptr; static bool tBenchReq = false, tbUsed = false;   // 0.18.35 research afw_temporal_bench
 static ID3D12QueryHeap *r3bq = nullptr; static ID3D12Resource *r3bRb = nullptr; static u64 *r3bP = nullptr; static bool r3BenchReq = false, r3bUsed = false, r3bHalf = false;   // 0.18.65 research afw_r3_bench (audit 0121 note 9b): seed A, seed B, the compose 16 x each
 static ID3D12Resource *buffer(D3D12_HEAP_TYPE, u64, D3D12_RESOURCE_STATES, D3D12_RESOURCE_FLAGS);
 static bool tBenchReady();
 static bool tBenchResult(double &clrMs, double &tMs);
 static bool r3BenchReady(); static bool r3BenchResult(double &sa, double &sb, double &cm);
-// 0.18.14 (sim run 0.22.76: both kinds logged the same numbers): the other eye's warp and the late warp are recorded in the SAME ring slot each frame, so
-// they shared one set of timestamps and one counter readback - the second overwrote the first, and the second warp's collect() read the first's not-yet-run
-// entries (the counters and the GPU average counted one warp twice). Each kind now has its own: query (slot * 2 + w) * kTs, counters at w * 32 bytes
-static ID3D12QueryHeap *qh = nullptr; static ID3D12Resource *tsRb[3] = {}; static u64 *tsPtr[3] = {}; static bool tsUsed[3][2] = {}; static u64 tsFreq = 0;
+// One command list can include synthesis AND self reprojection, or both
+// self eyes. They need distinct query and readback offsets. The command
+// allocator fence retires a whole slot. Counts at bytes [64,128) belong
+// to synthesis, so the second self eye starts at byte 128.
+static_assert(kWarpKinds*kTs*sizeof(u64)<=256,"warp timestamp readback");
+static constexpr UINT64 countOffset(int w){return w==2?128u:UINT64(w)*32u;}
+static ID3D12QueryHeap *qh = nullptr; static ID3D12Resource *tsRb[3] = {}; static u64 *tsPtr[3] = {}; static bool tsUsed[3][kWarpKinds] = {}; static u64 tsFreq = 0;
 static TicketStats tk; static inline void noteTicket(uint32_t ticket, uint32_t nowFrame) { ticketNote(tk, ticket, nowFrame); }   // 0.18.4
 static u64 nResolve2 = 0, nOtherReused = 0, nR3Lean = 0, nEmSkip = 0;   /* 0.18.49 */ static u64 nLateNative = 0; static u64 nNative = 0, nRepeat = 0, nWarps = 0, nReused = 0, nSkips = 0, nOwnSrc = 0, pxCnt[5] = {}, gpuTicks = 0, gpuN = 0, gpuMaxT = 0, idN = 0, idOk = 0, nSpeck = 0, nEmReuse = 0; static u64 nOtherWarps = 0;   /* 0.18.56 the other eye's warps only (nWarps counts the late warps too) */   /* 0.18.12 the late warp's identity check: sampled / within 1/255 */
 // 0.18.14 (sim 0.22.76: the edge mask 0.37-0.45 ms of a 1.4 ms warp): the late warp and the other eye's warp of one frame both start from the same newest
@@ -59,9 +67,9 @@ static u64 nResolve2 = 0, nOtherReused = 0, nR3Lean = 0, nEmSkip = 0;   /* 0.18.
 // (0.18.8's "no depth, the FOV all weird, glitching" - misread as a space mismatch in 0.18.9). The simulator's two eyes share one frustum, so its
 // proofs passed. Now each slot has three blocks: the other eye's warp, the native depth, the late warp
 struct EmKey { int tex = -1; u64 fence = 0; float k[4] = {}; }; static EmKey emLast;
-struct Key { int resolved=0; afw_cache::Inputs inputs; u64 fa = 0, fb = 0; GvPose dst{}; int mode = -1; float agree = 0; bool ok = false; }; static Key lastKey[2];
+struct Key { int resolved=0; afw_cache::Inputs inputs; u64 fa = 0, fb = 0; GvPose dst{}, displayDst{}; int mode = -1; float agree = 0; bool ok = false; int guarded = 0; }; static Key lastKey[2];
 static const char kSrc[] =
-    "cbuffer K : register(b0) { float4 aP, aR0, aR1, aR2, aT, bP, bR0, bR1, bR2, bT, dP, dR0, dR1, dR2, dT, sz, sz2, prm, prm2, prm3, prm4, prm5, tprm, tprm2, tprm3, hP, hR0, hR1, hR2, hT, hprm, hprm2; };\n"   // 0.18.43 nh (game nhero.h, afw_native_hands): hP..hT = eye B's game camera of the hero layer (putCam), hprm = (layer present, A's hero bit valid, B's hero bit valid, -), hprm2 = (its width, height, colour depth tolerance, search radius)
+    "cbuffer K : register(b0) { float4 aP, aR0, aR1, aR2, aT, bP, bR0, bR1, bR2, bT, dP, dR0, dR1, dR2, dT, sz, sz2, prm, prm2, prm3, prm4, prm5, tprm, tprm2, tprm3, hP, hR0, hR1, hR2, hT, hprm, hprm2; float4 skin[19]; };\n"   // 0.18.43 nh (game nhero.h, afw_native_hands): hP..hT = eye B's game camera of the hero layer (putCam), hprm = (layer present, A's hero bit valid, B's hero bit valid, -), hprm2 = (its width, height, colour depth tolerance, search radius)
    // 0.18.32 tprm (W2 temporal source, after the 88 constants): x = forward factor (ticks / span), y = near m, z = ignore px, w = on
 
     "cbuffer W : register(b1) { uint which; };\n"
@@ -111,6 +119,7 @@ static const char kSrc[] =
     "  px = proj(dT, q) * sz.zw; v = max(asuint(inf ? 0.0 : dP.w / -q.z), 1u); return true; }\n"
     "[numthreads(8, 8, 1)] void splat(uint3 id : SV_DispatchThreadID) {\n"   // A's depth -> the destination map, nearest wins
     "  if (id.x >= (uint)sz2.x || id.y >= (uint)sz2.y) return;\n"
+    "  if (dR0.w>0 && dR0.w*2.0<sz2.y && min(id.y,(uint)sz2.y-1u-id.y)<dR0.w) return;\n"
     "  float d = DS.Load(int3(id.xy, 0)); float d0 = d; if (heroA() && hbit(d0)) return;\n"   // 0.18.43 nh: A's hero texels never warped (B's own render of them comes from the layer)
 
     // 0.18.7 the silhouette fringe moves with the near thing (afwmath edgeDepth; afw_edge_dilate): the nearest of the 3 x 3 when it is prm2.y times nearer
@@ -193,7 +202,9 @@ static const char kSrc[] =
     "bool tspl(uint2 id, out int2 p, out uint dv) { float2 pr; return tsplF(id, p, dv, pr); }\n"
     "[numthreads(8, 8, 1)] void tsplat(uint3 id : SV_DispatchThreadID) { if (id.x >= (uint)sz2.z || id.y >= (uint)sz2.w) return; int2 p; uint dv; if (tspl(id.xy, p, dv)) { InterlockedMax(MTW[p], (tgen() << 29) | (dv >> 3)); E[id.xy >> 3] = tgen(); } }\n"
     "[numthreads(8, 8, 1)] void tidx(uint3 id : SV_DispatchThreadID) { if (id.x >= (uint)sz2.z || id.y >= (uint)sz2.w || E[id.xy >> 3] != tgen()) return; int2 p; uint dv; if (tspl(id.xy, p, dv) && MTW[p] == ((tgen() << 29) | (dv >> 3))) InterlockedMax(MIW[p], (tgen() << 29) | (0x1FFFFFFFu - (id.y * (uint)sz2.z + id.x))); }\n"
-    "float dup(float4 pos : SV_Position) : SV_Target { return asfloat(asuint(DS.Load(int3(min(int2(pos.xy / sz.xy * sz2.xy), int2(sz2.xy) - 1), 0))) & ~31u); }\n"   // 0.18.12 the cover bits not handed to the runtime   // a render-size depth scaled up to the picture
+    "float dup(float4 pos : SV_Position) : SV_Target { int2 t=clamp(int2(floor((pos.xy / sz.xy + float2(aR1.w,aR2.w))*sz2.xy)),int2(0,0),int2(sz2.xy)-1);\n"
+    "  float d = asfloat(asuint(DS.Load(int3(t,0))) & ~63u);\n"
+    "  return dR0.w>0 && dR0.w*2.0<sz2.y && min(t.y,(int)sz2.y-1-t.y)<dR0.w && d==1.0 ? 0.0 : d; }\n"   // 0.18.12 the cover bits not handed to the runtime   // a render-size depth scaled up to the picture
     // 0.18.12 (docs/AFW_REVIEW_0_22_72.md 2.2, the late warp's proof): the late-warped native eye (CB = its result, read through its own view: linear for an
     // sRGB target) against the native image (CA, the bytes) - 1 pixel in 4 x 4: CNT[5] sampled, CNT[6] within 1/255 in every channel
     "float3 enc(float3 c) { return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(max(c, 0.0), 1.0 / 2.4) - 0.055; }\n"
@@ -201,8 +212,16 @@ static const char kSrc[] =
     "  if (id.x >= (uint)sz.x || id.y >= (uint)sz.y || ((id.x | id.y) & 3u) != 0u) return;\n"
     "  float3 o = CB.Load(int3(id.xy, 0)).rgb; if ((which & 1u) != 0u) o = enc(o); float3 d = abs(o - CA.Load(int3(id.xy, 0)).rgb);\n"
     "  uint k; InterlockedAdd(CNT[5], 1u, k); if (max(max(d.r, d.g), d.b) <= 1.0 / 255.0 + 1e-4) InterlockedAdd(CNT[6], 1u, k); }\n"
+    // The AFW fresh-eye warp also sees letterbox pixels tagged at the near
+    // plane. Preserve current screen rows and refuse projected source bars.
+    "bool afwBar(float y,float rows,float height) { return rows>0.0 && rows*2.0<height && min(y,1.0-y)*height<rows+1.0; }\n"
+    "bool afwHeldBar(float y) { return dR1.w>0 && dR1.w*2.0<sz2.w && min(y,1-y)*sz2.w<dR1.w+(dR1.w*sz2.y>dR0.w*sz2.w?3.0:1.0); }\n"
+    "PO afwDirect(float2 uv,bool bar) {\n"
+    "  float d = 0; [branch] if (!bar) { float z = DA.Load(int3(min(int2(uv*sz2.xy),int2(sz2.xy)-1),0)); d = z<.999 ? saturate(z*dP.w/aP.w) : 0; }\n"
+    "  return po(afwDisplay(CA.SampleLevel(S0,uv,0).rgb),d); }\n"
     "PO ps(float4 pos : SV_Position) {\n"
     "  float2 uv = pos.xy / sz.xy; int2 mx = int2(sz.zw) - 1; int2 m = min(int2(uv * sz.zw), mx); int mode = (int)prm.y; bool hasB = prm.z > 0.5;\n"
+    "  [branch] if (afwBar(uv.y,dR0.w,sz2.y)) return afwDirect(uv,true);\n"
     "  uint a = MA.Load(int3(m, 0));\n"
     // 0.18.5 (owner, u0257: "weird ghosting and black outlines and edges"; docs/AFW_U0257_DIAGNOSIS.md 3): a splat crack is told from a hole by its
     // neighbourhood - an empty texel with 5 or more of its 8 neighbours covered lies inside a surface (the nearest of them), as before when both
@@ -257,7 +276,8 @@ static const char kSrc[] =
     "  if (((uint)pos.x & 15u) == 0u && ((uint)pos.y & 15u) == 0u) { uint o; InterlockedAdd(CNT[min(src, 3)], 1u, o); }\n"
     "  if (spk) { uint o7; InterlockedAdd(CNT[7], 1u, o7); }\n"   // 0.18.14 every speck replaced (the AFW/10s line)
     "  float3 c;\n"
-    "  if (src == 1 || src == 3) c = CB.SampleLevel(S0, ub, 0).rgb;\n"
+    "  if (src == 1 || src == 3) { [branch] if (afwHeldBar(ub.y)) return afwDirect(uv,false);\n"
+    "    c = CB.SampleLevel(S0, ub, 0).rgb; }\n"
     "  else { float3 w = rotR(dR0, dR1, dR2, ray(dT, ud)); bool inf = !(dd > 1e-30);\n"
     "    float3 q = inf ? rotT(aR0, aR1, aR2, w) : rotT(aR0, aR1, aR2, dP.xyz + w * (dP.w / dd) - aP.xyz);\n"
     "    if (!(-q.z > 1e-4)) q = rotT(aR0, aR1, aR2, w);\n"   // 0.18.5 behind the other eye's camera: its image at infinity, never black
@@ -281,6 +301,7 @@ static const char kSrc[] =
     "          else { float2 st = -float2(bo) / max(1.0, length(float2(bo))); ua = saturate((float2(ta) + 0.5 + st * 2.0) / sz2.xy); } } } }\n"
     // 0.18.11 (docs/AFW_TRANSPARENCY_PLAN.md 5.2, Meta's stereo shading reprojection): where A's 3 x 3 depth spans a silhouette (more than prm2.z apart) its colour is
     // fetched from the nearest texel, not blended across the edge - no background bled onto a hand's or a trunk's edge (the thin dark halo)
+    "    [branch] if (src == 1 ? afwHeldBar(ub.y) : afwBar(hpx && (hedge || hpt) ? uh.y : ua.y,dR0.w,sz2.y)) return afwDirect(uv,false);\n"
     "    bool edgeN = false; if (src != 1 && frA) { int2 tc = min(int2(ua * sz2.xy), int2(sz2.xy) - 1); edgeN = (ET.Load(int3(tc, 0)) & 2u) != 0u; }\n"   // 0.18.12 the mask's bit 1
     "    c = src == 1 ? CB.SampleLevel(S0, ub, 0).rgb : hpx ? CA.SampleLevel(S0, hedge ? (floor(uh * sz.xy) + 0.5) / sz.xy : (hpt ? uh : ua), 0).rgb : edgeN ? CA.SampleLevel(S0, (floor(ua * sz.xy) + 0.5) / sz.xy, 0).rgb : CA.SampleLevel(S0, ua, 0).rgb; }\n"
     // 0.18.5 (owner: "the brightness kept like flickering"; ET's UEVR DIBR AFW ApplyAfwHistoryBlend - "flickers at half rate"): every display frame an
@@ -427,15 +448,20 @@ static uint64_t shaderSourceHash() {
     for(size_t i=0;i<sizeof(kSrc)-1;i++){h^=(unsigned char)kSrc[i];h*=1099511628211ull;}
     return h;
 }
-static bool init(DXGI_FORMAT rtFmt) {
-    if (ready && psoFmt == rtFmt) return true; if (tried && psoFmt == rtFmt) return false; tried = true; psoFmt = rtFmt; ready = false;
+// A verified menu prewarm can populate the root signature and PSOs before the
+// first world image. No command list, queue, shared mapping or frame resources
+// are touched here. The frame thread acquires worker completion before use.
+static DXGI_FORMAT preparedFmt = DXGI_FORMAT_UNKNOWN;
+static bool preparePipelines(ID3D12Device* dev,DXGI_FORMAT rtFmt,bool active,long depthFlags,bool prewarm) {
+    const bool verified=shaderSourceHash()==kAfwSourceHash;
+    if(prewarm && (!dev || !(depthFlags&2L) || !srgbTarget(rtFmt) || !verified))return false;
     if (psoR) { psoR->Release(); psoR = nullptr; }
     HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll"); FnCompileA comp = dc ? (FnCompileA)(void *)GetProcAddress(dc, "D3DCompile") : nullptr;
     if (!comp) { logf("AFW: d3dcompiler_47.dll not found -> off"); return false; }
     const char *ent[15] = {"vs", "ps", "clr", "splat", "dup", "emask", "ident", "tclr", "tsplat", "tidx", "hsplat", "ps2", "seedvs", "seedps", "ps3"}, *prof[15] = {"vs_5_0", "ps_5_0", "cs_5_0", "cs_5_0", "ps_5_0", "cs_5_0", "cs_5_0", "cs_5_0", "cs_5_0", "cs_5_0", "cs_5_0", "ps_5_0", "vs_5_0", "ps_5_0", "ps_5_0"}; ID3DBlob *bl[15] = {};   /* 0.18.53 + resolve 3 */   /* 0.18.49 + resolve 2 (ps2) */   /* 0.18.32 + the temporal passes; 0.18.43 + the hero layer's splat */
     using CreateBlob = HRESULT (WINAPI *)(SIZE_T,ID3DBlob**);
     auto createBlob=(CreateBlob)(void*)GetProcAddress(dc,"D3DCreateBlob");
-    const bool cached=createBlob && shaderSourceHash()==kAfwSourceHash;
+    const bool cached=createBlob && verified;
     const u64 initStart=GetTickCount64();
     logf("AFW: preparing pipelines (%s)",cached?"verified build-time shaders":"source changed; runtime compilation fallback");
     for (int i = 0; i < 15; i++) { ID3DBlob *err = nullptr;
@@ -443,6 +469,9 @@ static bool init(DXGI_FORMAT rtFmt) {
             memcpy(bl[i]->GetBufferPointer(),kAfwShaders[i].data,kAfwShaders[i].size);
             continue;
         }
+        // A stale cache or failed blob allocation is not a reason to compile
+        // on a menu. Normal initialization retains its source fallback.
+        if(prewarm) { for(auto* b:bl) if(b)b->Release(); return false; }
         if (FAILED(comp(kSrc, sizeof kSrc - 1, "afw", nullptr, nullptr, ent[i], prof[i], (1u<<15), 0, &bl[i], &err))) {
             if (i >= 12) { logf("AFW: resolve 3 (%s) compile failed (%s) - afw_resolve 3 falls back to 1", ent[i], err ? (const char *)err->GetBufferPointer() : "?"); if (err) err->Release(); bl[i] = nullptr; continue; }   // 0.18.53: resolve 3 never takes the warp down
             if (i == 11) { logf("AFW: resolve 2 (ps2) compile failed (%s) - afw_resolve 2 falls back to 1", err ? (const char *)err->GetBufferPointer() : "?"); if (err) err->Release(); bl[i] = nullptr; continue; }   // 0.18.49: resolve 2 never takes the warp down
@@ -470,9 +499,34 @@ static bool init(DXGI_FORMAT rtFmt) {
     pd.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     HRESULT hr = dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&psoR));
     if (SUCCEEDED(hr) && bl[11]) { if (psoR2) { psoR2->Release(); psoR2 = nullptr; } D3D12_GRAPHICS_PIPELINE_STATE_DESC p3 = pd; p3.PS = {bl[11]->GetBufferPointer(), bl[11]->GetBufferSize()}; if (FAILED(dev->CreateGraphicsPipelineState(&p3, IID_PPV_ARGS(&psoR2)))) { psoR2 = nullptr; logf("AFW: resolve 2 pipeline failed - afw_resolve 2 falls back to 1"); } }   // 0.18.49
+    // No extra source compilation on cache misses. Other modes never need this PSO.
+    if (psoR3Guard) { psoR3Guard->Release(); psoR3Guard=nullptr; }
+    if (psoR3Default) { psoR3Default->Release(); psoR3Default=nullptr; }
+    if (psoR3Common) { psoR3Common->Release(); psoR3Common=nullptr; }
+    if (psoR3) { psoR3->Release(); psoR3=nullptr; }
+    if (psoS3) { psoS3->Release(); psoS3=nullptr; }
     if (SUCCEEDED(hr) && bl[12] && bl[13] && bl[14]) {   // 0.18.53 resolve 3: the compose (like psoR) and the seed pass (RGBA32F + D32, LESS, SV_Depth)
-        if (psoR3) { psoR3->Release(); psoR3 = nullptr; } if (psoS3) { psoS3->Release(); psoS3 = nullptr; }
         D3D12_GRAPHICS_PIPELINE_STATE_DESC p4 = pd; p4.PS = {bl[14]->GetBufferPointer(), bl[14]->GetBufferSize()}; if (FAILED(dev->CreateGraphicsPipelineState(&p4, IID_PPV_ARGS(&psoR3)))) psoR3 = nullptr;
+        if (cached && psoR3 && afw_live::prepareDefaultShader(active,depthFlags) && sizeof(kAfwShaders)/sizeof(kAfwShaders[0])>=17) {
+            p4.PS={kAfwShaders[15].data,kAfwShaders[15].size};
+            if (FAILED(dev->CreateGraphicsPipelineState(&p4,IID_PPV_ARGS(&psoR3Default)))) {
+                psoR3Default=nullptr;
+                logf("AFW: optional masked pipeline unavailable, using general resolve 3");
+            } else {
+                // No per-pixel quiet hand test unless the host actually
+                // tagged one stationary controller. The full PS remains a
+                // byte-equivalent fallback if the extra pipeline is refused.
+                p4.PS={kAfwShaders[16].data,kAfwShaders[16].size};
+                if(FAILED(dev->CreateGraphicsPipelineState(&p4,IID_PPV_ARGS(&psoR3Common))))psoR3Common=nullptr;
+                // Optional build-time-only PSO. A missing cache, unsupported
+                // format, or pipeline failure keeps the complete R3 draw.
+                if constexpr(sizeof(kAfwShaders)/sizeof(kAfwShaders[0])>=18) {
+                    p4.PS={kAfwShaders[17].data,kAfwShaders[17].size};
+                    if(FAILED(dev->CreateGraphicsPipelineState(&p4,IID_PPV_ARGS(&psoR3Guard))))psoR3Guard=nullptr;
+                }
+                logf("AFW: masked pipeline ready (active %d, depth flags %ld, common %d)",(int)active,depthFlags,psoR3Common?1:0);
+            }
+        }
         D3D12_GRAPHICS_PIPELINE_STATE_DESC p5 = pd; p5.VS = {bl[12]->GetBufferPointer(), bl[12]->GetBufferSize()}; p5.PS = {bl[13]->GetBufferPointer(), bl[13]->GetBufferSize()}; p5.NumRenderTargets = 1; p5.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT; p5.RTVFormats[1] = DXGI_FORMAT_UNKNOWN; p5.BlendState.RenderTarget[1].RenderTargetWriteMask = 0;
         p5.DSVFormat = DXGI_FORMAT_D32_FLOAT; p5.DepthStencilState.DepthEnable = TRUE; p5.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL; p5.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
         if (FAILED(dev->CreateGraphicsPipelineState(&p5, IID_PPV_ARGS(&psoS3)))) psoS3 = nullptr;
@@ -488,6 +542,14 @@ static bool init(DXGI_FORMAT rtFmt) {
     if (SUCCEEDED(hr) && !psoHSplat) { D3D12_COMPUTE_PIPELINE_STATE_DESC cd{}; cd.pRootSignature = rs; cd.CS = {bl[10]->GetBufferPointer(), bl[10]->GetBufferSize()}; if (FAILED(dev->CreateComputePipelineState(&cd, IID_PPV_ARGS(&psoHSplat)))) { psoHSplat = nullptr; logf("AFW: the hero layer's splat pipeline failed - native hands off"); } }   // 0.18.43 nh (its failure leaves the warp as it was)
     drop();
     if (FAILED(hr)) { logf("AFW: pipeline failed 0x%08lx -> off", (unsigned long)hr); if (psoR) psoR->Release(); psoR = nullptr; return false; }
+    if(prewarm)preparedFmt=rtFmt;
+    return true;
+}
+static bool init(DXGI_FORMAT rtFmt) {
+    if (ready && psoFmt == rtFmt) return true; if (tried && psoFmt == rtFmt) return false; tried = true; psoFmt = rtFmt; ready = false;
+    const bool prepared=preparedFmt!=DXGI_FORMAT_UNKNOWN && preparedFmt==rtFmt;
+    preparedFmt=DXGI_FORMAT_UNKNOWN;
+    if(!prepared && !preparePipelines(dev,rtFmt,S && S->afwOn,S ? S->depthLayer : 0L,false))return false;
     if (!srv) { D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = kHeap; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&srv)))) { logf("AFW: descriptor heap failed -> off"); srv = nullptr; return false; }
         srvStep = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV); }
@@ -498,7 +560,7 @@ static bool init(DXGI_FORMAT rtFmt) {
         if (cnt) { D3D12_UNORDERED_ACCESS_VIEW_DESC u{}; u.Format = DXGI_FORMAT_R32_UINT; u.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; u.Buffer.NumElements = 24; dev->CreateUnorderedAccessView(cnt, nullptr, &u, cpuAt(kCnt)); } }
     for (int i = 0; i < 3; i++) if (!rb[i]) { rb[i] = buffer(D3D12_HEAP_TYPE_READBACK, 256, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE); void *p = nullptr; if (rb[i] && SUCCEEDED(rb[i]->Map(0, nullptr, &p))) rbPtr[i] = (u32 *)p; }
     for (int i = 0; i < 3; i++) if (!tsRb[i]) { tsRb[i] = buffer(D3D12_HEAP_TYPE_READBACK, 256, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE); void *p = nullptr; if (tsRb[i] && SUCCEEDED(tsRb[i]->Map(0, nullptr, &p))) tsPtr[i] = (u64 *)p; }
-    if (!qh) { D3D12_QUERY_HEAP_DESC qd{}; qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qd.Count = 6 * kTs; if (FAILED(dev->CreateQueryHeap(&qd, IID_PPV_ARGS(&qh)))) qh = nullptr; if (queue) queue->GetTimestampFrequency(&tsFreq); }
+    if (!qh) { D3D12_QUERY_HEAP_DESC qd{}; qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qd.Count = 3 * kWarpKinds * kTs; if (FAILED(dev->CreateQueryHeap(&qd, IID_PPV_ARGS(&qh)))) qh = nullptr; if (queue) queue->GetTimestampFrequency(&tsFreq); }
     if (!cbuf) { cbuf = buffer(D3D12_HEAP_TYPE_UPLOAD, 3 * kCbSlot, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE); void *p = nullptr; if (cbuf && SUCCEEDED(cbuf->Map(0, nullptr, &p))) cbPtr = (uint8_t *)p; }
     if (!cnt || !cbPtr || !rbPtr[0] || !rbPtr[1] || !rbPtr[2]) { logf("AFW: buffers failed -> off"); return false; }
     ready = true; logf("AFW: per-pixel warp ready (target format %d - %s, GPU timing %s)", (int)rtFmt, srgbTarget(rtFmt) ? "sRGB: the warp writes linear, the target encodes" : "not sRGB: the warp writes the bytes as they are", qh && tsFreq ? "on" : "off"); return true; }
@@ -547,7 +609,39 @@ static void views(LONG gen, ID3D12Resource *const *colour, ID3D12Resource *const
 // 0.18.53 N-AFW-2 resolve 3: the two seed maps (RGBA32F at half the output size) and their depth buffer - created when the output size is first
 // seen or changes (audit 1705 note 13: never per frame), the beat line's counters (refusal reasons, 1-in-256 pixel classes)
 namespace r3 { static ID3D12Resource *seed[2] = {}, *dsT = nullptr; static ID3D12DescriptorHeap *rtv = nullptr, *dsv = nullptr; static u32 rtvSz = 0, sW = 0, sH = 0; static bool failed = false;
-static u64 nStill=0; static u64 nDraw = 0, nMaskUnknown = 0, nNoB = 0, nNoRebase = 0, nNoPso = 0, nNoTargets = 0, cls[8] = {}, why[3] = {}, layPx = 0, fgOut = 0, none = 0;   /* 0.18.60 none: class 7 with no candidate (black) */   /* 0.18.57 R3-3: sampled pixels on the native layer's own texel (resolve 1's answer); fresh / held hand texels refused outside the layer */   /* 0.18.56 why: a held world candidate not taken by rule 3 - none within tolerance, stale, the fresh one nearer */ static int rebase = -1;
+// Created only by the render thread with the first R3 targets. One
+// immutable upload serves all eyes, frame slots, sizes and grid steps.
+// Hold the resource for device lifetime, including across swapchain rebuilds.
+struct SeedRows {
+    ID3D12Resource* resource=nullptr;
+    D3D12_INDEX_BUFFER_VIEW view{};
+    bool indexedShader=true; // Offline A/B can temporarily bind a legacy VS.
+    SeedRows()=default;
+    SeedRows(const SeedRows&)=delete;
+    SeedRows& operator=(const SeedRows&)=delete;
+    ~SeedRows() { if(resource)resource->Release(); }
+    bool init() {
+        if(resource)return true;
+        auto* upload=buffer(D3D12_HEAP_TYPE_UPLOAD,afw_seed_row::byteSize,
+                            D3D12_RESOURCE_STATE_GENERIC_READ,D3D12_RESOURCE_FLAG_NONE);
+        if(!upload)return false;
+        void* data=nullptr;
+        const D3D12_RANGE noRead{};
+        if(FAILED(upload->Map(0,&noRead,&data)) || !data) {
+            upload->Release();
+            return false;
+        }
+        afw_seed_row::fill(static_cast<uint16_t*>(data));
+        upload->Unmap(0,nullptr);
+        view={upload->GetGPUVirtualAddress(),afw_seed_row::byteSize,DXGI_FORMAT_R16_UINT};
+        if(!view.BufferLocation) { upload->Release();return false; }
+        resource=upload;
+        return true;
+    }
+};
+static SeedRows seedRows;
+static u64 nDefault=0,nCommon=0;
+static u64 nStill=0, nMaterial=0; static u64 nDraw = 0, nMaskUnknown = 0, nNoB = 0, nNoRebase = 0, nNoPso = 0, nNoTargets = 0, cls[8] = {}, why[3] = {}, layPx = 0, fgOut = 0, none = 0;   /* 0.18.60 none: class 7 with no candidate (black) */   /* 0.18.57 R3-3: sampled pixels on the native layer's own texel (resolve 1's answer); fresh / held hand texels refused outside the layer */   /* 0.18.56 why: a held world candidate not taken by rule 3 - none within tolerance, stale, the fresh one nearer */ static int rebase = -1;
 static bool targets(u32 W, u32 H) { const u32 w = W / 2, h = H / 2; if (w == sW && h == sH && seed[0] && seed[1] && dsT) return true; if (failed && w == sW && h == sH) return false;
     if(!gpuIdle()) return false;
     for (auto *&r : seed) if (r) { r->Release(); r = nullptr; } if (dsT) { dsT->Release(); dsT = nullptr; } sW = w; sH = h; failed = true; if (!w || !h) return false;
@@ -559,12 +653,14 @@ static bool targets(u32 W, u32 H) { const u32 w = W / 2, h = H / 2; if (w == sW 
         D3D12_CPU_DESCRIPTOR_HANDLE h = rtv->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)i * rtvSz; dev->CreateRenderTargetView(seed[i], nullptr, h); dev->CreateShaderResourceView(seed[i], nullptr, cpuAt(i ? kS3B : kS3A)); }
     D3D12_RESOURCE_DESC dd = d; dd.Format = DXGI_FORMAT_D32_FLOAT; dd.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL; D3D12_CLEAR_VALUE dc{}; dc.Format = dd.Format; dc.DepthStencil.Depth = 1.0f;
     if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &dd, D3D12_RESOURCE_STATE_DEPTH_WRITE, &dc, IID_PPV_ARGS(&dsT)))) { dsT = nullptr; return false; } dev->CreateDepthStencilView(dsT, nullptr, dsv->GetCPUDescriptorHandleForHeapStart());
-    failed = false; logf("AFW: resolve 3 seed maps %ux%u (RGBA32F x 2 + D32) for the output %ux%u", w, h, W, H); return true; }
+    const bool indexed=seedRows.init();
+    failed = false; logf("AFW: resolve 3 seed maps %ux%u (RGBA32F x 2 + D32) for the output %ux%u, %s rows",
+                         w, h, W, H, indexed?"indexed":"procedural"); return true; }
 }   // namespace r3
 // this ring slot's counters and GPU time from its last warp (the host waited for the slot's fence in beginCl)
-static void collect(int slot, int w) {   // w: 0 the other eye's warp, 1 the late warp - only this kind (the other may be recorded but not yet run)
-    if (slot < 0 || slot > 2 || w < 0 || w > 1) return;
-    if (rbUsed[slot][w] && rbPtr[slot]) { rbUsed[slot][w] = false; const u32 *r = rbPtr[slot] + w * 8; for (int i = 0; i < 5; i++) pxCnt[i] += r[i]; idN += r[5]; idOk += r[6]; nSpeck += r[7]; if (w == 0) for (int i = 0; i < 8; i++) r3::cls[i] += rbPtr[slot][16 + i]; if (w == 0) for (int i = 0; i < 3; i++) r3::why[i] += rbPtr[slot][24 + i]; if (w == 0) { r3::layPx += rbPtr[slot][27]; r3::fgOut += rbPtr[slot][28]; r3::none += rbPtr[slot][29];r3::nStill+=rbPtr[slot][30]; } }   /* 0.18.53 resolve 3's classes */
+static void collect(int slot, int w) { // 0 synthesis, 1 left self, 2 right self
+    if (slot < 0 || slot > 2 || w < 0 || w >= kWarpKinds) return;
+    if (rbUsed[slot][w] && rbPtr[slot]) { rbUsed[slot][w] = false; const u32 *r = rbPtr[slot] + countOffset(w)/sizeof(u32); for (int i = 0; i < 5; i++) pxCnt[i] += r[i]; idN += r[5]; idOk += r[6]; nSpeck += r[7]; if (w == 0) for (int i = 0; i < 8; i++) r3::cls[i] += rbPtr[slot][16 + i]; if (w == 0) for (int i = 0; i < 3; i++) r3::why[i] += rbPtr[slot][24 + i]; if (w == 0) { r3::layPx += rbPtr[slot][27]; r3::fgOut += rbPtr[slot][28]; r3::none += rbPtr[slot][29];r3::nStill+=rbPtr[slot][30];r3::nMaterial+=rbPtr[slot][31]; } }   /* 0.18.53 resolve 3's classes */
     if (tsUsed[slot][w] && tsPtr[slot]) { tsUsed[slot][w] = false; const u64 *t = tsPtr[slot] + w * kTs; const u64 t0 = t[0], t1 = t[kTs - 1]; if (t1 > t0 && t1 - t0 < 1000000000ull) { gpuTicks += t1 - t0; gpuN++; if (t1 - t0 > gpuMaxT) gpuMaxT = t1 - t0;
         bool mono = true; for (u32 i = 1; i < kTs; i++) mono &= t[i] >= t[i - 1]; if (mono) { const int bk = phBucket[slot][w]; for (u32 i = 0; i + 1 < kTs; i++) phT[bk][i] += t[i + 1] - t[i]; phN[bk]++; } } } }
 // 0.18.14 (docs/AFW_MASTER_PLAN.md Phase 3 gate: < 0.5 ms): where the warp's time goes - per phase in ms, the other eye's warp and the late warp apart
@@ -572,14 +668,14 @@ static void phaseMs(int w, double *o) { const u64 n = phN[w]; for (int i = 0; i 
 static double gpuMsMax() { const u64 m = gpuMaxT; gpuMaxT = 0; return tsFreq ? 1000.0 * (double)m / (double)tsFreq : 0.0; }   // 0.18.12 the slowest warp since the last call (rubric H1)
 static double gpuMsAvg(u64 &t0, u64 &n0) { const u64 dt = gpuTicks - t0, dn = gpuN - n0; t0 = gpuTicks; n0 = gpuN; return dn && tsFreq ? 1000.0 * (double)dt / (double)tsFreq / (double)dn : 0.0; }
 struct HSrc { ID3D12Resource *tex = nullptr; Cam cam{}; };   // 0.18.43 nh: eye B's hero layer (the game's native depth of Jin / what he holds for this eye, its game camera)
-struct Src { int tex = -1; u64 fence = 0; ID3D12Resource *colour = nullptr, *depth = nullptr; Cam cam{}; ID3D12Resource *mv = nullptr; float tfwd = 0.0f; };   // 0.18.32 W2: mv = this image's motion vectors (B only), tfwd = ticks forward / their span
+struct Src { int tex = -1; u64 fence = 0; ID3D12Resource *colour = nullptr, *depth = nullptr; Cam cam{}; ID3D12Resource *mv = nullptr; float tfwd = 0.0f; float rasterUV[2]{}; bool coverBit = false; u32 barRows = 0; bool fineMotion=false, sceneMotion=false; };   // 0.18.32 W2: mv = this image's motion vectors (B only), tfwd = ticks forward / their span
 struct WarpTrace {Src a,b;GvPose dst{};float dfov[4]{};int requested=0,actual=0;bool called=false,success=false,reused=false;};
 static WarpTrace trace[2];
 
 // the other eye `e` into its swapchain image (`img`, RENDER_TARGET state, W x H): a = the other eye's newest image (required), b = this eye's own
 // last image (optional: tex < 0). Colour / depth images are in COMMON on entry and on return. The result is kept per eye: while neither source
 // nor the pose changed it is only copied again.
-static float capK[2][kConsts]; static bool capKOk[2];   // 0.18.28 (docs/AFW_TEMPORAL.md Phase 0) the constants of eye e's last computed warp - the capture saves them with its images
+static u32 capOwnership[2]; static float capK[2][kConsts]; static bool capKOk[2];   // 0.18.28 (docs/AFW_TEMPORAL.md Phase 0) the constants of eye e's last computed warp - the capture saves them with its images
 static bool katanaHeld = false;   // 0.18.12 the host sets it each frame (GvShared::swordHeldMs under 250 ms old)
 // ---- 0.18.36 afwpy: the background-only hole pyramid (research: Schollmeyer et al. 2017 "Efficient Hybrid Image Warping", FSR 3's inpainting pyramid,
 // GFFE's background collection; scored first in afwref.h pyrFill on the owner's W2 capture: all -3.5 / -2.6 %, edge -0.6 / -3.5 %, near not worse).
@@ -694,22 +790,25 @@ static void run(ID3D12GraphicsCommandList *c, int e, D3D12_GPU_VIRTUAL_ADDRESS c
 // 0.18.66 audit 0214 FIX 4b: AFW's own targets in MB (the allocation sizes of what the warp created; the readback / constant buffers and the textures the DLL shares are not in it)
 static double vramMB(int *nOut = nullptr) { if (!dev) return 0.0; ID3D12Resource *L[] = {compT[0], compT[1], emT, mapT, cnt, outT[0], outT[1], outD[0], outD[1], outN, mtT, miT, tfT, r3::seed[0], r3::seed[1], r3::dsT, afwpy::aaS, afwpy::q0, afwpy::q1};
     u64 b = 0; int n = 0; for (ID3D12Resource *r : L) if (r) { const D3D12_RESOURCE_DESC d = r->GetDesc(); b += dev->GetResourceAllocationInfo(0, 1, &d).SizeInBytes; n++; } if (nOut) *nOut = n; return (double)b / 1048576.0; }
-static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, const Src &b, const GvPose &dst, const float *dfov, ID3D12Resource *img, u32 W, u32 H, float agree, int mode, bool self = false, const HSrc *hsrc = nullptr, float hdrPaperWhite = 0.0f) {   /* 0.18.43 hsrc: eye B's native hero layer (nh) */   /* 0.18.8 self: the native eye reprojected from its own image (late warp) - no fringe rejection (its fringe moves with its own tiny pose change) */
+static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, const Src &b, const GvPose &dst, const float *dfov, ID3D12Resource *img, u32 W, u32 H, float agree, int mode, bool self = false, const HSrc *hsrc = nullptr, float hdrPaperWhite = 0.0f, int nasal=0) {   /* 0.18.43 hsrc: eye B's native hero layer (nh) */   /* 0.18.8 self: the native eye reprojected from its own image (late warp) - no fringe rejection (its fringe moves with its own tiny pose change) */
     if(e>=0 && e<2){trace[e]=WarpTrace{};auto& t=trace[e];t.called=true;t.a=a;t.b=b;t.dst=dst;memcpy(t.dfov,dfov,16);t.requested=self?1:g_afwResolve;}
     if (!ready || !psoR || !psoClr || !psoSplat || !psoEm || slot < 0 || slot > 2 || e < 0 || e > 1 || !img || a.tex < 0 || a.tex >= GV_TEXCOUNT || !a.colour || !a.depth || !a.cam.dW || !a.cam.dH || !targets(a.cam.dW, a.cam.dH, W, H)) return false;
     if (hdrPaperWhite!=0 && (!(hdrPaperWhite>=40 && hdrPaperWhite<=1000) || !srgbTarget(psoFmt))) return false;
     const bool hasB = b.tex >= 0 && b.tex < GV_TEXCOUNT && b.tex != a.tex && b.colour && b.depth && b.cam.dW && b.cam.dH;
-    const int wk = self ? 1 : 0; const UINT q0 = (UINT)((slot * 2 + wk) * kTs); collect(slot, wk);
-    { int bk = wk; if (self) { if (a.fence != lateFence) bk = 2; lateFence = a.fence; } phBucket[slot][wk] = bk; }   // 0.18.16 which late warps run right after their image arrived (before the game renders the next)
+    const int wk = self ? 1+e : 0; const UINT q0 = (UINT)((slot * kWarpKinds + wk) * kTs); collect(slot, wk);
+    phBucket[slot][wk] = self ? (a.fence==lateFence[e]?1:2) : 0;
+    if (self) lateFence[e]=a.fence;
+    if (r3::rebase < 0) r3::rebase = g_afwRebaseH;
     Key key; key.fa = a.fence; key.fb = hasB ? b.fence : 0; key.dst = dst; key.mode = mode + (self ? 1000 : 0); key.agree = agree; key.ok = true;
     // Fences identify pixels, not their current camera interpretation or policy.
-    auto &ki = key.inputs; ki.camera(a.cam); ki.add(a.tex); ki.add(a.colour); ki.add(a.depth);
-    ki.add(hasB); if (hasB) { ki.camera(b.cam); ki.add(b.tex); ki.add(b.colour); ki.add(b.depth); ki.add(b.mv); ki.add(b.tfwd); }
+    auto &ki = key.inputs; ki.camera(a.cam); ki.add(a.tex); ki.add(a.colour); ki.add(a.depth); ki.add(a.rasterUV); ki.add(a.coverBit); ki.add(a.barRows); ki.add(a.fineMotion); ki.add(a.sceneMotion);
+    ki.add(hasB); if (hasB) { ki.camera(b.cam); ki.add(b.tex); ki.add(b.colour); ki.add(b.depth); ki.add(b.mv); ki.add(b.tfwd); ki.add(b.rasterUV); ki.add(b.coverBit); ki.add(b.barRows); ki.add(b.fineMotion); ki.add(b.sceneMotion); }
     for (int i=0;i<4;i++) ki.add(dfov[i]); ki.add(W); ki.add(H); ki.add(katanaHeld); ki.add(hdrPaperWhite);
     const bool haveHero = hsrc && hsrc->tex; ki.add(haveHero);
     if (haveHero) { ki.add(hsrc->tex); ki.camera(hsrc->cam); }
-    ki.add(grips.still); ki.add(grips.mask); ki.add(grips.q); ki.add(grips.a); ki.add(grips.b);
-    ki.add(psoR3); ki.add(psoS3); ki.add(psoR2); ki.add(psoHSplat); ki.add(r3::rebase);
+    ki.add(grips.still); ki.add(grips.quiet); ki.add(grips.mask); ki.add(grips.q); ki.add(grips.a); ki.add(grips.b);
+    if(!self && g_afwResolve==3 && (g_r3Policy.ownership&8u))ki.add(grips.material);
+    ki.add(psoR3); ki.add(psoR3Default); ki.add(psoR3Common); ki.add(psoR3Guard); ki.add(psoS3); ki.add(psoR2); ki.add(psoHSplat); ki.add(r3::rebase);
     ki.add(g_afwAttach);
     ki.add(g_afwEdge);
     ki.add(g_afwEdgeAA);
@@ -728,7 +827,7 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
     ki.add(g_afwPlainFringe);
     ki.add(g_afwPlainTrans);
     ki.add(g_afwR3Early);
-    ki.add(g_r3Policy.disabled);
+    ki.add(g_r3Policy.disabled); ki.add(g_r3Policy.ownership);
     ki.add(g_afwR3Grid);
     ki.add(g_afwRebaseH);
     ki.add(g_afwReject);
@@ -754,7 +853,7 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
     ki.add(g_tIgnPx);
     ki.add(g_tNearM);
     ki.add(g_tOn);
-    const Key &lk = lastKey[e]; const bool same = lk.ok && lk.inputs.same(key.inputs) && lk.fa == key.fa && lk.fb == key.fb && lk.mode == key.mode && lk.agree == key.agree && !memcmp(&lk.dst, &key.dst, sizeof(GvPose));
+    const Key &lk = lastKey[e]; const bool same = lk.ok && nasalCovers(lk.guarded,nasal) && lk.inputs.same(key.inputs) && lk.fa == key.fa && lk.fb == key.fb && lk.mode == key.mode && lk.agree == key.agree && !memcmp(&lk.dst, &key.dst, sizeof(GvPose));
     trace[e].reused=same;trace[e].actual=same?lk.resolved:0;
     D3D12_RESOURCE_BARRIER ob = barrier(outT[e], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     if (!same) {
@@ -762,24 +861,58 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
         const bool plain = self || g_afwPlain;   // 0.18.21 afw_plain: the other eye's warp with the late warp's rules (below)
         float k[kConsts]; constants(k, a.cam, hasB ? &b.cam : nullptr, dst, dfov, W, H, agree, mode, 128, plain ? 0.0f : g_afwHistBlend, self ? 0.0f : g_afwPlain ? g_afwPlainEdge : g_afwEdge,   /* 0.18.23 the other eye's plain warp: edge dilation (afw_plain_edge_dilate) */ plain ? -g_afwReject : g_afwReject, (self ? false : g_afwPlain ? (g_afwPlainTrans != 0 && g_afwTrans) : g_afwTrans) ? 1.0f : 0.0f   /* 0.18.24 the other eye's plain warp: real transparents (fire, sparks) from this eye's own image again (afw_plain_trans) */, g_afwTrans && g_afwAttach ? 1.0f : 0.0f, katanaHeld ? 1.0f : 0.0f, (float)g_afwSpeck, (float)g_afwFill, 1.1f);
         k[7] = hdrPaperWhite;
+        // dR0.w/dR1.w are spare, including the native-eye late and
+        // history-free paths. The pair late warp has zero-initialized rows.
+        k[47]=float(a.barRows); k[51]=hasB ? float(b.barRows) : 0.0f;
+        if (!self && hasB && g_afwResolve==3) {
+            // Free rotation-row W lanes. Source color and camera remain unjittered.
+            k[11]=a.rasterUV[0]; k[15]=a.rasterUV[1];
+            k[31]=b.rasterUV[0]; k[35]=b.rasterUV[1];
+            // Resolve 3 samples both images for a change in effect coverage.
+            // A raw depth nibble from either side makes that test unreliable.
+            if(!a.coverBit || !b.coverBit) k[75]=0.0f;
+            // Preserve 0/1 for legacy slots. Only fresh geometry consumes
+            // the extra bit and both depth and effect masks must be valid.
+            if(a.cam.moveBit && b.cam.moveBit && k[75]>0.f && g_afwTSkipMoving) {
+                if(a.fineMotion && b.fineMotion && a.cam.heroBit && b.cam.heroBit &&
+                   !a.sceneMotion && !b.sceneMotion) k[78]=2.f;
+                else if(a.sceneMotion && b.sceneMotion && !a.cam.heroBit && !b.cam.heroBit &&
+                        !a.fineMotion && !b.fineMotion && !grips.mask) k[78]=3.f;
+            }
+        }
         k[82] = !self && g_afwPlain && g_afwPlainFringe ? g_afwReject : 0.0f;
         k[83] = (float)g_afwTransSrc; k[84] = g_afwTransMin; k[85] = g_afwTransMargin; k[86] = g_afwTransLift; k[87] = g_afwTransRing;   /* 0.18.26 afw_trans_src / _min / _margin / _lift / _ring (afwmath transGate) */
         if (g_afwSpeck == 0) k[79] = 9.0f;   /* 0.18.26 afw_speck_isolation 0 = the speck rule off */   /* 0.18.25 prm4.z afw_plain_fringe: the other eye's plain warp takes the fringe rule from A alone */   /* 0.18.22 afw_splat_fill: the surface fill */   /* 0.18.12 B-lite: the attach (also for the late warp: the native eye's own fire stays on its blade) */   // 0.18.7 afw_edge_dilate   // 0.18.5 afw_history_blend   // 0.18.5 the hole search reaches 128 texels (a hand at 0.4 m against 2.5 m needs ~110)
-        const bool tOn = g_tOn && !self && hasB && b.mv && b.tfwd > 0.0f && mtT && miT && tfT && psoTClr && psoTSplat && psoTIdx; if (g_tOn && !self && hasB && !tOn && b.tfwd > 0.0f && !b.mv) nNoMv++;   /* 0.18.65: nTemporal counted below on tRun */   // no MV: B is older than A (the temporal source applies) but its vectors did not come   // 0.18.32 W2
+        const bool tOn = g_tOn && !self && hasB && b.mv && b.tfwd > 0.0f && mtT && miT && tfT && psoTClr && psoTSplat && psoTIdx;
         static_assert(sizeof(float) * kConsts <= 512, "one warp's constants fit their 512-byte block"); const UINT64 cbo = self ? cbPairOff(slot, e) : cbWarpOff(slot, false);   /* 0.18.34 each eye's late warp its own block */ memcpy(cbPtr + cbo, k, sizeof k);
         const bool hOn = !self && hsrc && hsrc->tex && hsrc->cam.dW && hsrc->cam.dH && psoHSplat && a.cam.heroBit;   /* 0.18.43 only when A's own hero texels are marked (else A's hand AND the layer's: two hands) */ if (hsrc && !self && !psoHSplat) nHeroNoPso++; if (hOn) nHeroWarps++;   // 0.18.43 nh
         // 0.18.65 audits 0120 / 0121 note 8-9: resolve 3 decided here, before anything it does not read is drawn - its lean form (no layer) skips the
         // edge mask, the splat and the temporal source; with the layer it still skips the temporal source (ps3 never reads MT / MI). The temporal
         // generation advances only on a warp that runs the temporal passes (was: on lean warps too, while its wrap clear did not run there)
-        if (r3::rebase < 0) r3::rebase = g_afwRebaseH;
         const bool r3will = !self && g_afwResolve == 3 && psoR3 && psoS3 && hasB && r3::rebase && r3::targets(W, H);   // = r3on below (its refusals counted there)
         const bool r3lean = r3will && !hOn; if (r3lean) nR3Lean++;
+        // Count missing vectors only for a resolve which could use them.
+        if (!r3will && g_tOn && !self && hasB && b.tfwd > 0.0f && !b.mv) nNoMv++;
         const bool tRun = tOn && !r3will; if (tRun) { nTemporal++; tGen = tGen % 7u + 1u; }   // 0.18.34 this warp's generation in the temporal maps (cleared when it comes round to 1)
         { float tp[40] = {tRun ? b.tfwd : 0.0f, g_afwTSplatH, g_tIgnPx, tRun ? (float)tGen : 0.0f, g_afwTOtherH, g_tNearM, g_afwTFarRatioH > 0.0f ? g_afwTFarRatioH : 1e30f, g_afwTSkipMoving && b.cam.moveBit ? 1.0f : 0.0f, g_afwTMovePx, g_afwTStaticPx, g_afwFringeNearM, r3will ? g_afwR3Early : 0.0f};   /* 0.18.67 R3-8 tprm3.w: resolve 3's refinement early-out (afw_r3_early_px) */
           if (hOn) { putCam(tp + 12, hsrc->cam.pose, hsrc->cam.fov, hsrc->cam.nearM); tp[32] = 1.0f; tp[33] = a.cam.heroBit ? 1.0f : 0.0f; tp[34] = hasB && b.cam.heroBit ? 1.0f : 0.0f; tp[36] = (float)hsrc->cam.dW; tp[37] = (float)hsrc->cam.dH; tp[38] = g_afwHeroTol; tp[39] = (float)g_afwHeroSearch; }
           if (!hOn && !self && hasB && g_afwResolve == 3 && grips.mask) {   // 0.18.61 R3-3: rule 2's rigid move (host r3m::grips) where the layer's camera would sit
               const Grips &G = grips; memcpy(tp + 12, G.q[0], 16); memcpy(tp + 16, G.a[0], 12); tp[19] = b.cam.heroBit ? 1.2f : 0.3f;   /* guide 9.7: reach 1.2 m with the drawn mask, 30 cm without */
               memcpy(tp + 20, G.b[0], 12); tp[23] = (float)G.mask; memcpy(tp + 24, G.q[1], 16); memcpy(tp + 28, G.a[1], 12); memcpy(tp + 36, G.b[1], 12); nGripWarps++; }
+          // Layer-on uses tp[39] for the existing texel search radius.
+          // With no layer, resolve 3 alone may read ownership here.
+          capOwnership[e]=r3lean && a.cam.heroBit && b.cam.heroBit && a.cam.moveBit && tp[7]>.5f
+              ? g_r3Policy.ownershipBits(grips.mask,grips.still,grips.quiet):0u;
+          // Only the non-self spatial warp uses the expanded block. Late
+          // warps, benchmark pairs and duplicate warps keep private slots.
+          static_assert(512+sizeof(afw_surface::Pair)<=1024,"AFW other-eye constants");
+          if(r3lean && g_r3Policy.surfaceEnabled(g_afwTrans,a.coverBit,b.coverBit) &&
+             afw_surface::ready(grips.material) && afw_surface::source(grips.material,grips.mask) &&
+             a.cam.heroBit && b.cam.heroBit && a.cam.moveBit && tp[7]>.5f) {
+              capOwnership[e]|=8u;
+              memcpy(cbPtr+cbo+512,&grips.material,sizeof grips.material);
+          }
+          if(r3lean)tp[39]=(float)capOwnership[e];
           if(!hOn && r3will) tp[35]=grips.mask==3 && grips.still ? -1.0f : (g_r3Policy.enabled(afw_live::MovingOwn) && grips.mask && a.cam.heroBit && b.cam.heroBit) ? -2.0f : 0.0f;
           if (!hOn && tRun && hasB) tp[35] = g_afwHandsOwnM;   /* 0.18.45 hprm.w afw_hands_own_m: this eye's own hands (AER-like) */   /* 0.18.43 nh: hP..hT, hprm, hprm2 */
           static_assert(sizeof(float) * (kConsts + 40) <= 512, "tprm + tprm2 + tprm3 + the hero layer's camera fit the block"); memcpy(cbPtr + cbo + sizeof(float) * kConsts, tp, sizeof tp); } /* 0.18.39 tprm.y = the splat range (afw_mv_splat_range_m), tprm2.x = the range the temporal source replaces the other eye's warp in (afw_mv_other_range_m), tprm2.y = this eye's own image (afw_mv_object_range_m), tprm2.z = how much nearer the other eye's warp may be beyond tprm2.y and the temporal source still wins (afw_mv_far_depth_ratio, 0 = any) */ const D3D12_GPU_VIRTUAL_ADDRESS cba = cbuf->GetGPUVirtualAddress() + cbo;
@@ -793,7 +926,9 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
         c->SetComputeRootSignature(rs); c->SetComputeRootConstantBufferView(0, cba); c->SetComputeRoot32BitConstant(1, 0, 0);
         c->SetComputeRootDescriptorTable(2, gpuAt(2 * a.tex)); c->SetComputeRootDescriptorTable(3, gpuAt(2 * a.tex + 1)); c->SetComputeRootDescriptorTable(4, gpuAt(2 * a.tex));
         c->SetComputeRootDescriptorTable(5, gpuAt(kMapSrv)); c->SetComputeRootDescriptorTable(6, gpuAt(kMapUav)); c->SetComputeRootDescriptorTable(7, gpuAt(kCnt)); c->SetComputeRootDescriptorTable(8, gpuAt(2 * a.tex + 1));
-        c->SetPipelineState(psoClr); c->Dispatch((mapW + 7) / 8, (mapH + 7) / 8, 1); if (qh && tsPtr[slot]) c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0 + 1);
+        // Without the native hero layer R3 consumes only the 24 counters,
+        // never the legacy splat map. All 24 occupy the first row of 3 groups.
+        c->SetPipelineState(psoClr); c->Dispatch(r3lean ? 3u : (mapW + 7) / 8, r3lean ? 1u : (mapH + 7) / 8, 1); if (qh && tsPtr[slot]) c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0 + 1);
         c->SetComputeRootDescriptorTable(10, gpuAt(kEUav));   // 0.18.34: always - the splat reads the edge mask (u1) even when the mask is reused; root tables start undefined in every command list (a reused mask across lists left table 10 unset: undefined reads, a crash on vkd3d)
         { EmKey ek; ek.tex = a.tex; ek.fence = a.fence; ek.k[0] = fabsf(k[74]); ek.k[1] = k[76]; ek.k[2] = k[77]; ek.k[3] = k[78];
           if (r3lean) nEmSkip++;   // 0.18.65 audit 0121 note 9c: lean resolve 3 reads no edge mask
@@ -827,9 +962,9 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
         D3D12_VIEWPORT vp{0, 0, (float)W, (float)H, 0, 1}; D3D12_RECT sc{0, 0, (LONG)W, (LONG)H}; c->RSSetViewports(1, &vp); c->RSSetScissorRects(1, &sc);
         const bool pyr = !self && g_afwHolePyr && (mode & 1) == 0 && afwpy::ready(W, H);   /* 0.18.45 tint mode (afwdebug 1): the pyramid off, the hole reasons shown */   // 0.18.36 the hole pyramid after this resolve (its holes marked alpha 0)
         if (qh && tsPtr[slot]) c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0 + 4);   // 0.18.54 R3-1: the temporal source ends here; 4 -> 5 = resolve 3's seed draws (+ the resolve's setup)
-        bool r3on = false; if (!self && g_afwResolve == 3) {   // 0.18.53 resolve 3 - every refusal counted for the beat line
-            if (r3::rebase < 0) r3::rebase = g_afwRebaseH;
-            if (!psoR3 || !psoS3) r3::nNoPso++; else if (!hasB) r3::nNoB++; else if (!r3::rebase) r3::nNoRebase++; else if (!r3::targets(W, H)) r3::nNoTargets++; else r3on = true; }
+        const bool r3on=r3will; // One decision for preparation and resolve, even on allocation failure.
+        if (!self && g_afwResolve==3 && !r3on) {
+            if (!psoR3 || !psoS3) r3::nNoPso++; else if (!hasB) r3::nNoB++; else if (!r3::rebase) r3::nNoRebase++; else r3::nNoTargets++; }
         if (r3on) {   // the two seed passes: A then B forward into the half-size maps (tables 3 / 8 = B's / A's depth are set below the same way)
             r3::nDraw++; if (!(a.cam.heroBit && b.cam.heroBit)) r3::nMaskUnknown++;   /* 0.18.62 R3-5 (guide 4.9 / 14.1): a source without the drawn mask - the 0.6 m band stands in */ c->SetGraphicsRootSignature(rs); c->SetPipelineState(psoS3); c->SetGraphicsRootConstantBufferView(0, cba);
             c->SetGraphicsRootDescriptorTable(2, gpuAt(2 * a.tex)); c->SetGraphicsRootDescriptorTable(3, gpuAt(2 * b.tex + 1)); c->SetGraphicsRootDescriptorTable(4, gpuAt(2 * b.tex)); c->SetGraphicsRootDescriptorTable(5, gpuAt(kMapSrv)); c->SetGraphicsRootDescriptorTable(6, gpuAt(kMapUav));
@@ -837,26 +972,53 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
             c->SetGraphicsRootDescriptorTable(12, gpuAt(kMTSrv)); c->SetGraphicsRootDescriptorTable(13, gpuAt(kMISrv)); c->SetGraphicsRootDescriptorTable(14, gpuAt(kMTUav)); c->SetGraphicsRootDescriptorTable(15, gpuAt(kMIUav)); c->SetGraphicsRootDescriptorTable(16, gpuAt(kS3A)); c->SetGraphicsRootDescriptorTable(17, gpuAt(kS3B));
             D3D12_VIEWPORT svp{0, 0, (float)r3::sW, (float)r3::sH, 0, 1}; D3D12_RECT ssc{0, 0, (LONG)r3::sW, (LONG)r3::sH}; c->RSSetViewports(1, &svp); c->RSSetScissorRects(1, &ssc); c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             const D3D12_CPU_DESCRIPTOR_HANDLE dsh = r3::dsv->GetCPUDescriptorHandleForHeapStart(); const float z4[4] = {0, 0, 0, 0};
+            const bool indexed=r3::seedRows.indexedShader && r3::seedRows.resource &&
+                afw_seed_row::fits((a.cam.dW+1u)/2u) && afw_seed_row::fits((b.cam.dW+1u)/2u);
+            if(indexed)c->IASetIndexBuffer(&r3::seedRows.view);
+            auto drawRows=[&](u32 columns,u32 rows) {
+                if(indexed)c->DrawIndexedInstanced(6*columns,rows,0,0,0);
+                else c->DrawInstanced(6*columns,rows,0,0);
+            };
             const bool r3b = r3BenchReq && r3BenchReady(); if (r3b) { r3BenchReq = false; r3bHalf = true; c->EndQuery(r3bq, D3D12_QUERY_TYPE_TIMESTAMP, 0); }   // 0.18.65 the bench: each seed pass 16 x (idempotent: clear + draw), the real one is the 16th
             for (int si = 0; si < 2; si++) for (int rep = 0; rep < (r3b ? 16 : 1); rep++) { ID3D12Resource *st = r3::seed[si]; D3D12_RESOURCE_BARRIER sb = barrier(st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET); c->ResourceBarrier(1, &sb);
                 D3D12_CPU_DESCRIPTOR_HANDLE rh = r3::rtv->GetCPUDescriptorHandleForHeapStart(); rh.ptr += (SIZE_T)si * r3::rtvSz; c->ClearRenderTargetView(rh, z4, 0, nullptr); c->ClearDepthStencilView(dsh, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
-                c->OMSetRenderTargets(1, &rh, FALSE, &dsh); const u32 dw = si ? b.cam.dW : a.cam.dW, dh = si ? b.cam.dH : a.cam.dH; const u32 wb = g_r3Policy.disabled | (si ? 8192u : 0u) | (a.cam.heroBit ? 2048u : 0u) | (b.cam.heroBit ? 4096u : 0u);
+                c->OMSetRenderTargets(1, &rh, FALSE, &dsh); const u32 dw = si ? b.cam.dW : a.cam.dW, dh = si ? b.cam.dH : a.cam.dH; const u32 wb = g_r3Policy.disabled | (indexed?0u:afw_seed_row::linear) | (si ? 8192u : 0u) | (a.cam.heroBit ? 2048u : 0u) | (b.cam.heroBit ? 4096u : 0u);
                 if (g_afwR3Grid == 3) {   // 0.18.74 owner B: the mixed mesh - the coarse pass (4) without the foreground's cells, then the fine pass (2) inside them
-                    const u32 gw4 = (dw + 3) / 4 + 1, gh4 = (dh + 3) / 4 + 1, gw2 = (dw + 1) / 2 + 1, gh2 = (dh + 1) / 2 + 1;
-                    c->SetGraphicsRoot32BitConstant(1, wb | 16384u | 32768u, 0); c->DrawInstanced(6 * (gw4 - 1) * (gh4 - 1), 1, 0, 0);
-                    c->SetGraphicsRoot32BitConstant(1, wb | 65536u, 0); c->DrawInstanced(6 * (gw2 - 1) * (gh2 - 1), 1, 0, 0); }
+                    const u32 gw4 = (dw + 3) / 4, gh4 = (dh + 3) / 4, gw2 = (dw + 1) / 2, gh2 = (dh + 1) / 2;
+                    c->SetGraphicsRoot32BitConstant(1, wb | 16384u | 32768u, 0); drawRows(gw4,gh4);
+                    c->SetGraphicsRoot32BitConstant(1, wb | 65536u, 0); drawRows(gw2,gh2); }
                 else { c->SetGraphicsRoot32BitConstant(1, wb | (g_afwR3Grid == 4 ? 16384u : 0u), 0);
-                const u32 G3 = g_afwR3Grid == 4 ? 4u : 2u; const u32 gw = (dw + G3 - 1) / G3 + 1, gh = (dh + G3 - 1) / G3 + 1; c->DrawInstanced(6 * (gw - 1) * (gh - 1), 1, 0, 0); }
+                    const u32 G3 = g_afwR3Grid == 4 ? 4u : 2u;
+                    const u32 gw = (dw + G3 - 1) / G3, gh = (dh + G3 - 1) / G3;
+                    drawRows(gw,gh); }
                 std::swap(sb.Transition.StateBefore, sb.Transition.StateAfter); c->ResourceBarrier(1, &sb); if (r3b && rep == 15) c->EndQuery(r3bq, D3D12_QUERY_TYPE_TIMESTAMP, (UINT)(1 + si)); }
             c->OMSetRenderTargets(2, rtv, FALSE, nullptr); c->RSSetViewports(1, &vp); c->RSSetScissorRects(1, &sc); }
         const bool r2 = !r3on && !self && g_afwResolve == 2 && psoR2 != nullptr; if (r2) { nResolve2++; static bool told = false; if (!told) { told = true; logf("AFW: resolve 2 (afw_resolve 2) - the gather resolve draws the warped eye (no hole pyramid, no edge AA)"); } } else if (!self && g_afwResolve == 2 && !psoR2) { static bool told2 = false; if (!told2) { told2 = true; logf("AFW: afw_resolve 2 asked but its pipeline is missing - resolve 1"); } }   /* 0.18.49 resolve 2 (afw_resolve 2): the gather resolve instead of resolve 1 - same inputs, the splat map as its march hint */
         key.resolved=r3on?3:r2?2:1;trace[e].actual=key.resolved;
-        c->SetGraphicsRootSignature(rs); c->SetPipelineState(r3on ? psoR3 : r2 ? psoR2 : psoR); c->SetGraphicsRootConstantBufferView(0, cba); c->SetGraphicsRoot32BitConstant(1, (srgbTarget(psoFmt) ? 1u : 0u) | (r3on ? g_r3Policy.disabled : 0u) | (r3on && a.cam.heroBit ? 2048u : 0u) | (r3on && b.cam.heroBit ? 4096u : 0u) | (pyr && !r2 && !r3on ? 2u : 0u)   /* audit 0619 note 5: no hole marks for a pyramid that does not run */ | (!self && g_afwOwnStatic ? 4u : 0u) | (g_afwTransGateOwn ? 8u : 0u) | (g_afwTransComp ? 16u : 0u) | (g_afwTransOcc ? 32u : 0u) | (g_afwTStaticOnly ? 64u : 0u) | (g_afwFringeFill ? 384u : 0u) | (g_afwTSubTex ? 512u : 0u) | (g_afwHoleStill ? 1024u : 0u), 0);   // 0.18.38 bit 3: afw_trans_gate_own
+        const bool fastR3=r3on && psoR3Default && afw_live::useDefaultShader(g_r3Policy.disabled,a.cam.heroBit,b.cam.heroBit,hOn);
+        const bool useCommon=fastR3 && psoR3Common && !(capOwnership[e]&3u);
+        if(fastR3)++r3::nDefault;
+        if(useCommon)++r3::nCommon;
+        c->SetGraphicsRootSignature(rs); c->SetPipelineState(useCommon ? psoR3Common : fastR3 ? psoR3Default : r3on ? psoR3 : r2 ? psoR2 : psoR); c->SetGraphicsRootConstantBufferView(0, cba); c->SetGraphicsRoot32BitConstant(1, (srgbTarget(psoFmt) ? 1u : 0u) | (r3on ? g_r3Policy.disabled : 0u) | (r3on && a.cam.heroBit ? 2048u : 0u) | (r3on && b.cam.heroBit ? 4096u : 0u) | (pyr && !r2 && !r3on ? 2u : 0u)   /* audit 0619 note 5: no hole marks for a pyramid that does not run */ | (!self && g_afwOwnStatic ? 4u : 0u) | (g_afwTransGateOwn ? 8u : 0u) | (g_afwTransComp ? 16u : 0u) | (g_afwTransOcc ? 32u : 0u) | (g_afwTStaticOnly ? 64u : 0u) | (g_afwFringeFill ? 384u : 0u) | (g_afwTSubTex ? 512u : 0u) | (g_afwHoleStill ? 1024u : 0u), 0);   // 0.18.38 bit 3: afw_trans_gate_own
         c->SetGraphicsRootDescriptorTable(2, gpuAt(2 * a.tex)); c->SetGraphicsRootDescriptorTable(3, gpuAt(2 * (hasB ? b.tex : a.tex) + 1)); c->SetGraphicsRootDescriptorTable(4, gpuAt(2 * (hasB ? b.tex : a.tex)));
         c->SetGraphicsRootDescriptorTable(5, gpuAt(kMapSrv)); c->SetGraphicsRootDescriptorTable(7, gpuAt(kCnt)); c->SetGraphicsRootDescriptorTable(8, gpuAt(2 * a.tex + 1));   /* 0.18.8 A's depth (the fringe test) */ c->SetGraphicsRootDescriptorTable(9, gpuAt(kESrv));   /* 0.18.12 the edge mask */ c->SetGraphicsRootDescriptorTable(12, gpuAt(kMTSrv)); c->SetGraphicsRootDescriptorTable(13, gpuAt(kMISrv));   /* 0.18.32 the temporal map / index */
         c->SetGraphicsRootDescriptorTable(6, gpuAt(kMapUav)); c->SetGraphicsRootDescriptorTable(10, gpuAt(kEUav)); c->SetGraphicsRootDescriptorTable(11, gpuAt(kMvSrv + (u32)(hasB ? b.tex : a.tex))); c->SetGraphicsRootDescriptorTable(14, gpuAt(kMTUav)); c->SetGraphicsRootDescriptorTable(15, gpuAt(kMIUav)); if (r3::seed[0] && r3::seed[1]) { c->SetGraphicsRootDescriptorTable(16, gpuAt(kS3A)); c->SetGraphicsRootDescriptorTable(17, gpuAt(kS3B)); }   // 0.18.37 every table valid; t6 = B's vectors (the own-static rule); 0.18.53 t9 / t10 resolve 3's seed maps
         if (qh && tsPtr[slot]) c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0 + 5);
-        c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); c->DrawInstanced(3, 1, 0, 0);
+        c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        // Topology, full-size viewport, color, depth and source grids are
+        // unchanged. Two adjacent half-open scissors cover exactly [0,W).
+        const LONG edge=nasal<0 ? -nasal : nasal;
+        if (fastR3 && psoR3Guard && !r3bHalf && edge>0 && edge<(LONG)W) {
+            const D3D12_RECT left{0,0,edge,(LONG)H},right{edge,0,(LONG)W,(LONG)H};
+            const bool skipLeft=nasal<0;
+            c->RSSetScissorRects(1,skipLeft?&right:&left);
+            c->DrawInstanced(3,1,0,0);
+            c->SetPipelineState(psoR3Guard);
+            c->RSSetScissorRects(1,skipLeft?&left:&right);
+            c->DrawInstanced(3,1,0,0);
+            c->RSSetScissorRects(1,&sc);
+            key.guarded=nasal; ++guardDraws; guardColumns+=skipLeft ? edge : W-edge; fullColumns+=W;
+        } else c->DrawInstanced(3,1,0,0);
         if (r3on && r3bHalf && r3bq) { r3bHalf = false; c->EndQuery(r3bq, D3D12_QUERY_TYPE_TIMESTAMP, 3); for (int i = 0; i < 16; i++) c->DrawInstanced(3, 1, 0, 0); c->EndQuery(r3bq, D3D12_QUERY_TYPE_TIMESTAMP, 4);   // 0.18.65 the compose 16 x more (same output; the class counters of this one warp x17)
             c->ResolveQueryData(r3bq, D3D12_QUERY_TYPE_TIMESTAMP, 0, 5, r3bRb, 0); r3bUsed = true; }
         if (pyr && !r2 && !r3on) afwpy::run(c, e, cba, W, H, a.tex);   /* 0.18.49 resolve 2 answers its own holes (no pyramid, no edge AA) */   // 0.18.36 inside the resolve's time
@@ -871,7 +1033,7 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
         mb[0] = barrier(mapT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); mb[1] = barrier(emT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); { int n2 = 2; if (mtT && miT) { mb[n2++] = barrier(mtT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); mb[n2++] = barrier(miT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); } c->ResourceBarrier(n2, mb); }
         // the counters to this slot's readback buffer (read when the slot comes round again)
         D3D12_RESOURCE_BARRIER cb2 = barrier(cnt, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE); c->ResourceBarrier(1, &cb2);
-        c->CopyBufferRegion(rb[slot], (UINT64)wk * 32, cnt, 0, 32); if (wk == 0) c->CopyBufferRegion(rb[slot], 64, cnt, 32, 64); rbUsed[slot][wk] = true;   /* 0.18.53 CNT[8..15] resolve 3's classes (other eye's warp only) */
+        c->CopyBufferRegion(rb[slot], countOffset(wk), cnt, 0, 32); if (wk == 0) c->CopyBufferRegion(rb[slot], 64, cnt, 32, 64); rbUsed[slot][wk] = true;   /* 0.18.53 CNT[8..15] resolve 3's classes (other eye's warp only) */
         cb2 = barrier(cnt, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); c->ResourceBarrier(1, &cb2);
         for (int i = 0; i < nb; i++) std::swap(br[i].Transition.StateBefore, br[i].Transition.StateAfter); c->ResourceBarrier(nb, br);
         std::swap(ob.Transition.StateBefore, ob.Transition.StateAfter); std::swap(odb.Transition.StateBefore, odb.Transition.StateAfter); D3D12_RESOURCE_BARRIER bk[2] = {ob, odb}; c->ResourceBarrier(2, bk);
@@ -883,7 +1045,7 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
     D3D12_RESOURCE_BARRIER ib = barrier(img, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST); c->ResourceBarrier(1, &ib);
     D3D12_TEXTURE_COPY_LOCATION dl{img, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}, sl{outT[e], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}; c->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
     std::swap(ib.Transition.StateBefore, ib.Transition.StateAfter); c->ResourceBarrier(1, &ib);
-    trace[e].success=true;return true; }
+    lastKey[e].displayDst=dst; trace[e].success=true;return true; }
 // 0.18.2 the depth layer in AFW: the depth the last warp of eye e wrote (its result's own) into that eye's depth swapchain image (DEPTH_WRITE state)
 static bool depthOut(ID3D12GraphicsCommandList *c, int e, ID3D12Resource *dimg) {
     if (!ready || e < 0 || e > 1 || !outD[e] || !dimg || !lastKey[e].ok) return false;
@@ -893,8 +1055,9 @@ static bool depthOut(ID3D12GraphicsCommandList *c, int e, ID3D12Resource *dimg) 
 // ... and the native eye's: its render-size depth scaled up to the picture (kept while the image is the same)
 static bool nativeDepth(ID3D12GraphicsCommandList *c, int slot, const Src &a, ID3D12Resource *dimg, u32 W, u32 H) {
     if (!ready || !psoDup || slot < 0 || slot > 2 || !dimg || a.tex < 0 || a.tex >= GV_TEXCOUNT || !a.depth || !a.cam.dW || !a.cam.dH || !targets(a.cam.dW, a.cam.dH, W, H)) return false;
-    if (outNTex != a.tex || outNFence != a.fence) {
+    if (outNTex != a.tex || outNFence != a.fence || outNUV[0]!=a.rasterUV[0] || outNUV[1]!=a.rasterUV[1] || outNBarRows!=a.barRows) {
         float k[kConsts]; constants(k, a.cam, nullptr, a.cam.pose, a.cam.fov, W, H, 0.03f, 0, 0);
+        k[11]=a.rasterUV[0]; k[15]=a.rasterUV[1]; k[47]=float(a.barRows);
         memcpy(cbPtr + cbDupOff(slot), k, sizeof k); const D3D12_GPU_VIRTUAL_ADDRESS cba = cbuf->GetGPUVirtualAddress() + cbDupOff(slot);   // 0.18.3: its own block - at +256 its 288 bytes overwrote the warp's sz2 / prm (the splat then saw a depth size of 0: an empty map, a black eye)
         D3D12_RESOURCE_BARRIER br[2] = {barrier(a.depth, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE), barrier(outN, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET)}; c->ResourceBarrier(2, br);
         ID3D12DescriptorHeap *hs[1] = {srv}; c->SetDescriptorHeaps(1, hs);
@@ -904,7 +1067,7 @@ static bool nativeDepth(ID3D12GraphicsCommandList *c, int slot, const Src &a, ID
         c->SetGraphicsRootDescriptorTable(3, gpuAt(2 * a.tex + 1));
         c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); c->DrawInstanced(3, 1, 0, 0);
         std::swap(br[0].Transition.StateBefore, br[0].Transition.StateAfter); std::swap(br[1].Transition.StateBefore, br[1].Transition.StateAfter); c->ResourceBarrier(2, br);
-        outNTex = a.tex; outNFence = a.fence; }
+        outNTex = a.tex; outNFence = a.fence; outNBarRows = a.barRows; memcpy(outNUV,a.rasterUV,sizeof outNUV); }
     D3D12_RESOURCE_BARRIER b = barrier(dimg, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_DEST); c->ResourceBarrier(1, &b);
     c->CopyResource(dimg, outN);
     std::swap(b.Transition.StateBefore, b.Transition.StateAfter); c->ResourceBarrier(1, &b); nDepthOut++; return true; }
@@ -998,7 +1161,18 @@ static const char kPairSrc[] =
     "int2 hzS(int l) { int2 z = int2(sz2.xy); return (z + (1 << l) - 1) >> l; }\n"
     "int2 hzO(int l) { return l == 2 ? int2(0, 0) : l == 3 ? int2(hzS(2).x, 0) : l == 4 ? int2(hzS(2).x, hzS(3).y) : int2(hzS(2).x, hzS(3).y + hzS(4).y); }\n"
     "[numthreads(8, 8, 1)] void tmax(uint3 gid : SV_GroupID, uint3 gt : SV_GroupThreadID) { int2 b = int2(gid.xy) * 32 + int2(gt.xy) * 4, mx = int2(sz2.xy) - 1; float m = 0.0;\n"
+    // The active guide can occupy a subrect of the colour-sized depth
+    // allocation. Use the *allocation* for normalisation and repeat the last
+    // valid texel at subrect edges, never sample uninitialised padding.
+    "  uint aw,ah; DS.GetDimensions(aw,ah);\n"
+    "  if (all(b + 3 <= mx)) {\n"
+    "    float2 inv = 1.0 / float2(aw,ah), p = float2(b + 1) * inv;\n"
+    "    float4 a = max(DS.GatherRed(S0,p),DS.GatherRed(S0,p,int2(2,0)));\n"
+    "    float4 c = max(DS.GatherRed(S0,p,int2(0,2)),DS.GatherRed(S0,p,int2(2,2)));\n"
+    "    float4 h = max(a,c); m = max(0.0,max(max(h.x,h.y),max(h.z,h.w)));\n"
+    "  } else {\n"
     "  [unroll] for (int y = 0; y < 4; y++) [unroll] for (int x = 0; x < 4; x++) m = max(m, DS.Load(int3(min(b + int2(x, y), mx), 0)));\n"
+    "  }\n"
     "  int2 c2 = int2(gid.xy) * 8 + int2(gt.xy); if (all(c2 < hzS(2))) TW[c2] = m;\n"
     "  uint i = gt.y * 8 + gt.x; gm[i] = m; GroupMemoryBarrierWithGroupSync();\n"
     "  if (gt.x < 4 && gt.y < 4) { uint j = gt.y * 16 + gt.x * 2; float m3 = max(max(gm[j], gm[j + 1]), max(gm[j + 8], gm[j + 9])); int2 c3 = int2(gid.xy) * 4 + int2(gt.xy); if (all(c3 < hzS(3))) TW[hzO(3) + c3] = m3; g3[gt.y * 4 + gt.x] = m3; }\n"
@@ -1017,11 +1191,19 @@ static const char kPairSrc[] =
     "float4 vs(uint id : SV_VertexID) : SV_Position { float2 p = float2((id << 1) & 2, id & 2); return float4(p * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
     "float dAt(float2 u) { return DS.Load(int3(clamp(int2(u * sz2.xy), int2(0, 0), int2(sz2.xy) - 1), 0)); }\n"
     "float2 at(float3 o3, float3 wa, float rz) { float z = 1.0 / max(rz, 1e-6); float t = max((-z - o3.z) / wa.z, 0.0); return proj(aT, o3 + wa * t); }\n"   // the display ray's point at A-depth 1 / rz, in A
-    "float hzL(int l, int2 c) { return TS.Load(int3(hzO(l) + clamp(c, int2(0, 0), hzS(l) - 1), 0)); }\n"
-    "float qmax(float2 u0, float2 u1) { float2 a = min(u0, u1) * sz2.xy, b = max(u0, u1) * sz2.xy; if (!(a.x > -1e6 && a.y > -1e6 && b.x < 1e6 && b.y < 1e6)) return -1.0;\n"   // 0.18.35 the nearest depth over the box of u0 .. u1 (+ 1 texel); -1 = too big
+    "float qmax(float2 u0, float2 u1) { float2 a = min(u0, u1) * sz2.xy, b = max(u0, u1) * sz2.xy; if (!(a.x > -1e6 && a.y > -1e6 && b.x < 1e6 && b.y < 1e6)) return -1.0;\n"
     "  int2 z = int2(sz2.xy) - 1; int2 p0 = clamp(int2(floor(a)) - 1, int2(0, 0), z), p1 = clamp(int2(floor(b)) + 1, int2(0, 0), z);\n"
-    "  [unroll] for (int l = 2; l <= 5; l++) { int2 ca = p0 >> l, cb = p1 >> l; if (cb.x - ca.x <= 1 && cb.y - ca.y <= 1) { float m = hzL(l, ca); if (cb.x != ca.x) m = max(m, hzL(l, int2(cb.x, ca.y))); if (cb.y != ca.y) { m = max(m, hzL(l, int2(ca.x, cb.y))); if (cb.x != ca.x) m = max(m, hzL(l, cb)); } return m; } }\n"
-    "  return -1.0; }\n"
+    "  int l=2;\n"
+    "  [unroll] for(int s=2;s<=5;++s) l+=any((p1>>s)-(p0>>s)>1)?1:0;\n"
+    "  if(l>5)return -1.0;\n"
+    "  int2 lo=p0>>l, hi=p1>>l, diff=hi-lo;\n"
+    "  uint tw,th;TS.GetDimensions(tw,th);\n"
+    "  float2 p = float2(hzO(l)+lo+1) / float2(tw,th);\n"
+    // Gather components are lower left, lower right, upper right, upper left.
+    // Mask the unused row/column so adjacent atlas levels never contribute.
+    "  float4 v=TS.GatherRed(S0,p);\n"
+    "  float m = diff.x!=0 ? max(v.w,v.z) : v.w;\n"
+    "  return diff.y!=0 ? max(m, diff.x!=0 ? max(v.x,v.y) : v.x) : m; }\n"
     "bool behindAt(float3 o3, float3 wa, float2 inf, float rz, out float sRz) { float d = dAt(rz > 0.0 ? at(o3, wa, rz) : inf); sRz = d > 1e-7 ? d / aP.w : 0.0; return d > 1e-7 && rz <= sRz; }\n"
     // The root word remains 0/1 for ordinary targets. HDR supplies the bit pattern of paper white in nits.
     "float4 pairColor(float4 value) { [branch] if (which > 1u) return eyeHDR(value, asfloat(which));\n"
@@ -1046,12 +1228,30 @@ static const char kPairSrc[] =
     "    else {\n"
     "    float2 ul = rzLow > 0.0 ? at(o3, wa, rzLow) : inf; int n = min(32, max(1, (int)ceil(length((un - ul) * sz2.xy) / 2.0))); float span = rzn - rzLow;\n"
     "    bool hit = false, behind = false; float lo = rzn, hi = rzn, fbF = rzn, fbB = rzn, prevS = 0.0;\n"
-    "    [loop] for (int i = 0; i <= n && !hit; i++) { float rz = rzn - span * (float)i / n, sRz; bool bh = behindAt(o3, wa, inf, rz, sRz);\n"
+    // For larger head translations, do not start 32 steps away on every
+    // background pixel. Only skip a prefix proved empty by the existing
+    // 5x5 maximum-depth tiles. With the ray in front of the source camera
+    // throughout, its screen coordinates stay between the two projections.
+    // Expand that box for rounding, and fall back to tap 0 if it won't fit.
+    // Use the original step grid and start one sample before a crossing, so
+    // the previous-depth edge check and refinement see the same samples.
+    "    int firstTap=0;\n"
+    "    [branch] if(!small && n>=6 && span>0.01 && (rzn+1e-3)*o3.z > -0.999) {\n"
+    "      int2 z=int2(sz2.xy)-1; float2 a=min(un,ul)*sz2.xy, b=max(un,ul)*sz2.xy;\n"
+    "      int2 p0=clamp(int2(floor(a))-2,0,z), p1=clamp(int2(floor(b))+2,0,z);\n"
+    "      int2 tile=(p0+p1)>>6;\n"
+    "      if(all((p1>>5)-tile<=2) && all(tile-(p0>>5)<=2) && all(a > -1e6) && all(b < 1e6)) {\n"
+    "        float ceiling=DD.Load(int3(tile,0))/aP.w;\n"
+    "        firstTap=max(firstTap,clamp((int)((rzn-ceiling*1.001-0.001)*n/span),0,n-1));\n"
+    "      }\n"
+    "    }\n"
+    "    [loop] for (int i = firstTap; i <= n && !hit; i++) { float rz = rzn - span * (float)i / n, sRz; bool bh = behindAt(o3, wa, inf, rz, sRz);\n"
     "      if (!bh && i > 0 && rz < prevS) { float r0 = lo; [loop] for (int j = 1; j < 4 && !bh; j++) { float rj = r0 + (rz - r0) * (float)j / 4.0; float sj; if (behindAt(o3, wa, inf, rj, sj)) { bh = true; rz = rj; sRz = sj; } else lo = rj; } }\n"   // past the depth the last step saw: four sub-steps (a near edge between)
     "      float sNow = sRz; if (!bh) { if (i == n && sNow == 0.0 && rzLow == 0.0) { hi = 0.0; hit = true; } else lo = rz; prevS = sNow; continue; }\n"
     "      if (small && i == n && conv && rzLow > 0.0 && bh && prevS <= rzLow * 1.05) { hi = rzLow; hit = true; break; }\n"   // reached the fixed point's own surface on a smooth last step: its answer, no halvings
-    "      hi = rz; if (i > 0) { [unroll] for (int j = 0; j < 4; j++) { float m = 0.5 * (lo + hi); float sm; if (behindAt(o3, wa, inf, m, sm)) hi = m; else lo = m; } }\n"   // four halvings to the crossing
-    "      float ds; behindAt(o3, wa, inf, hi, ds); if (i == 0 || ds - hi <= span / n * 0.125 + 0.01 * ds) hit = true;\n"   // on a surface = the hit
+    // Keep the depth fetched at hi instead of reading that texel again.
+    "      float crossDepth=sRz; hi = rz; if (i > 0) { [unroll] for (int j = 0; j < 4; j++) { float m = 0.5 * (lo + hi); float sm; if (behindAt(o3, wa, inf, m, sm)) {hi = m;crossDepth=sm;} else lo = m; } }\n"   // four halvings to the crossing
+    "      float ds=crossDepth; if (i == 0 || ds - hi <= span / n * 0.125 + 0.01 * ds) hit = true;\n"   // on a surface = the hit
     "      else { if (!behind) { fbF = lo; fbB = hi; } behind = true; lo = rz; prevS = sNow; } }\n"   // passed behind a near thing: march on
     "    if (hit && conv && rzLow > 0.0 && hi == rzLow) uv = uf;\n"
     "    else if (hit) { uv = hi > 0.0 ? at(o3, wa, hi) : inf; float d = dAt(uv); if (d > 1e-7) { float t = (-(aP.w / d) - o3.z) / wa.z; if (t > 0.0) { float2 u2 = proj(aT, o3 + wa * t); if (dAt(u2) >= 0.98 * d) uv = u2; } } }\n"
@@ -1121,12 +1321,14 @@ static bool init() {
     if (!rtv) { D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = 2; if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&rtv)))) { rtv = nullptr; pso->Release(); pso = nullptr; return false; } rtvSz = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV); }
     logf("PAIRWARP: the cheap pair warp ready (one pass into the swapchain image, target format %d)", (int)psoFmt); return true; }
 // eye e's native image a (its colour / depth in COMMON) reprojected to dst into img (RENDER_TARGET, W x H); the views must be current (afw::views)
-static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, const GvPose &dst, const float *dfov, ID3D12Resource *img, u32 W, u32 H, float hdrPaperWhite = 0.0f) {
+static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, const GvPose &dst, const float *dfov, ID3D12Resource *img, u32 W, u32 H, float hdrPaperWhite = 0.0f, bool repeat = false) {
     const bool hdr = hdrPaperWhite != 0.0f;
     if (hdr && (!(hdrPaperWhite >= 40.0f && hdrPaperWhite <= 1000.0f) || psoFmt != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)) return false;
     if (!ready || slot < 0 || slot > 2 || e < 0 || e > 1 || !img || a.tex < 0 || a.tex >= GV_TEXCOUNT || !a.colour || !a.depth || !a.cam.dW || !a.cam.dH || !init() || !tiles(a.cam.dW, a.cam.dH)) return false;
     const bool proof = !hdr && g_pairAb && psoId && (++tick & 15u) == 0u && targets(a.cam.dW, a.cam.dH, W, H);   // the identity proof: through the kept result, the full warp's check
-    const UINT q0 = (UINT)((slot * 2 + 1) * kTs); collect(slot, 1); phBucket[slot][1] = 1;
+    const int wk=1+e;
+    const UINT q0=(slot*kWarpKinds+wk)*kTs;
+    collect(slot,wk); phBucket[slot][wk]=repeat?1:2;
     float k[kConsts]; constants(k, a.cam, nullptr, dst, dfov, W, H, 0.03f, dbg, 0); const UINT64 cbo = cbPairOff(slot, e); memcpy(cbPtr + cbo, k, sizeof k); const D3D12_GPU_VIRTUAL_ADDRESS cba = cbuf->GetGPUVirtualAddress() + cbo;
     if (qh && tsPtr[slot]) c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0);
     D3D12_RESOURCE_BARRIER br[2] = {barrier(a.colour, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE), barrier(a.depth, D3D12_RESOURCE_STATE_COMMON, (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE))}; c->ResourceBarrier(2, br);
@@ -1136,9 +1338,16 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
     auto tab = [&](int t) { return gpuAt(t == 2 || t == 4 ? 2 * (u32)a.tex : t == 3 || t == 8 ? 2 * (u32)a.tex + 1 : t == 11 ? kMvSrv + (u32)a.tex : dfl[t]); };
     {   // 0.18.34 the nearest depth per 32 x 32 tile of A, dilated by 2 tiles: the march starts just before the nearest thing near the pixel (the background: no march)
         c->SetComputeRootSignature(rs); c->SetComputeRootConstantBufferView(0, cba); c->SetComputeRoot32BitConstant(1, 0, 0); for (int t = 2; t <= 15; t++) c->SetComputeRootDescriptorTable(t, tab(t));
-        D3D12_RESOURCE_BARRIER ub{}; ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        c->SetPipelineState(psoTMax); c->Dispatch(tileW, tileH, 1); D3D12_RESOURCE_BARRIER t1[2] = {ub, barrier(tileT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))}; c->ResourceBarrier(2, t1);
-        c->SetPipelineState(psoTDil); c->Dispatch((tileW + 7) / 8, (tileH + 7) / 8, 1); D3D12_RESOURCE_BARRIER t2[2] = {ub, barrier(dilT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)}; c->ResourceBarrier(2, t2); }
+        // Each dispatch writes exactly one UAV and immediately transitions
+        // it to the next reader's state. No global UAV dependency is required.
+        c->SetPipelineState(psoTMax); c->Dispatch(tileW, tileH, 1);
+        auto tilesReady = barrier(tileT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                                  D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        c->ResourceBarrier(1, &tilesReady);
+        c->SetPipelineState(psoTDil); c->Dispatch((tileW + 7) / 8, (tileH + 7) / 8, 1);
+        auto dilatedReady = barrier(dilT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        c->ResourceBarrier(1, &dilatedReady);
+    }
     if (qh && tsPtr[slot]) c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0 + 2);
     c->SetGraphicsRootSignature(rs); c->SetPipelineState(pso);
     u32 colorMode = srgbTarget(psoFmt) ? 1u : 0u;
@@ -1167,14 +1376,17 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
         c->SetPipelineState(psoId); c->Dispatch((W + 7) / 8, (H + 7) / 8, 1); c->ResourceBarrier(1, &ub);
         std::swap(ca.Transition.StateBefore, ca.Transition.StateAfter); c->ResourceBarrier(1, &ca);
         D3D12_RESOURCE_BARRIER b3[2] = {barrier(outT[e], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE), barrier(cnt, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)}; c->ResourceBarrier(2, b3);
-        c->CopyBufferRegion(rb[slot], 32, cnt, 0, 32); rbUsed[slot][1] = true; std::swap(b3[1].Transition.StateBefore, b3[1].Transition.StateAfter); c->ResourceBarrier(1, &b3[1]);
+        c->CopyBufferRegion(rb[slot], countOffset(wk), cnt, 0, 32); rbUsed[slot][wk] = true; std::swap(b3[1].Transition.StateBefore, b3[1].Transition.StateAfter); c->ResourceBarrier(1, &b3[1]);
         D3D12_RESOURCE_BARRIER ib = barrier(img, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST); c->ResourceBarrier(1, &ib);
         D3D12_TEXTURE_COPY_LOCATION dl{img, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}, sl{outT[e], D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}; c->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
         std::swap(ib.Transition.StateBefore, ib.Transition.StateAfter); c->ResourceBarrier(1, &ib); nProof++; lastKey[e].ok = false; }
     else nDirect++;
-    { D3D12_RESOURCE_BARRIER t3[2] = {barrier(tileT, (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE), D3D12_RESOURCE_STATE_UNORDERED_ACCESS), barrier(dilT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS)}; c->ResourceBarrier(2, t3); }
-    std::swap(br[0].Transition.StateBefore, br[0].Transition.StateAfter); std::swap(br[1].Transition.StateBefore, br[1].Transition.StateAfter); c->ResourceBarrier(2, br);
-    if (qh && tsPtr[slot]) { c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0 + kTs - 1); c->ResolveQueryData(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0, kTs, tsRb[slot], (UINT64)kTs * 8); tsUsed[slot][1] = true; }
+    D3D12_RESOURCE_BARRIER restore[]={
+        barrier(tileT,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+        barrier(dilT,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS), br[0], br[1]};
+    for(int i=2;i<4;++i)std::swap(restore[i].Transition.StateBefore,restore[i].Transition.StateAfter);
+    c->ResourceBarrier(4,restore);
+    if (qh && tsPtr[slot]) { c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0 + kTs - 1); c->ResolveQueryData(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0, kTs, tsRb[slot], (UINT64)wk * kTs * 8); tsUsed[slot][wk] = true; }
     return true; }
 } // namespace afwp
 }

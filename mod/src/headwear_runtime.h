@@ -96,6 +96,9 @@ struct Scope {
     uintptr_t current=0,previous=0;int currentDescriptor=-1,previousDescriptor=-1;
     bool headsetHistory=false;
     mutable bool currentRead=false;mutable unsigned previousRead=0;
+    static constexpr bool paletteCaller(uintptr_t returnRva) {
+        return returnRva==GV_RVA(0xaad536) || returnRva==GV_RVA(0xaad57c);
+    }
     int select(uintptr_t handle,uintptr_t returnRva)const {
         if(returnRva==GV_RVA(0xaad536)&&handle==current){currentRead=currentDescriptor>=0;return currentDescriptor;}
         if(returnRva==GV_RVA(0xaad57c)){

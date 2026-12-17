@@ -43,6 +43,10 @@ static Page content(){
     };
     auto bind=[&](Binding b){if(b.hand<0){p.disabled=true;return;}mark(b.hand,b.button);};
     auto both=[&](Control c){mark(0,c);mark(1,c);};
+    const bool customHilt=room.gear.katana.hiltZone.enabled();
+    const auto bowGrab=room.gear.bowConfig.zone[0].enabled()
+        ? L"Press your left grip at the bow's custom location."
+        : L"Reach behind your left shoulder and grip the bow.";
     auto drawHands=[&](){mark(1,Control::Grip);if(room.gear.katana.needSheathHand)mark(0,Control::Grip);};
     p.section=lesson<=Lesson::CombatHud?L"Movement & controls":lesson<=Lesson::BloodWipe?L"Katana":
         lesson<=Lesson::Ammo?L"Archery":lesson<=Lesson::BackPouch?L"Equipment":
@@ -70,7 +74,12 @@ static Page content(){
     case Lesson::Draw:
         p.title=L"Draw your katana";drawHands();
         p.description=room.phase?L"Keep holding the hilt and draw forward along the sheath.":L"With your right hand, grip the hilt at your left hip.";
-        if(!room.phase&&room.gear.katana.needSheathHand)p.note=L"Hold the sheath with your left hand.";break;
+        if(!room.phase&&customHilt){
+            p.description=L"Press your right grip at the cross marking your custom grab location.";
+            p.note=L"The sheath stays at your left hip.";
+        }
+        if(!room.phase&&room.gear.katana.needSheathHand)p.note=customHilt?
+            L"Hold the sheath at your left hip with your left hand.":L"Hold the sheath with your left hand.";break;
     case Lesson::Scabbard:
         p.title=L"Grab the sheath";mark(0,Control::Grip);
         if(room.phase==0){
@@ -99,7 +108,7 @@ static Page content(){
         else{p.cue=true;p.description=stab?L"Point the tip where you want to strike, then thrust along the blade.":L"Cut across or down now.";p.note=L"One charged strike uses the charge."; }
         break;}
     case Lesson::Bow:
-        p.title=L"Take the bow";p.description=L"Reach behind your left shoulder and grip the bow.";mark(0,Control::Grip);off=!cfg.bow;break;
+        p.title=L"Take the bow";p.description=bowGrab;mark(0,Control::Grip);off=!cfg.bow;break;
     case Lesson::Defense:
         if(room.phase==0){
             p.title=L"Block";p.description=L"Hold your katana across the upright practice marker.";
@@ -113,10 +122,11 @@ static Page content(){
         }break;
     case Lesson::Arrow:case Lesson::Ammo:
         p.title=lesson==Lesson::Arrow?L"Nock and shoot":L"Change ammunition";off=!cfg.bow;
-        if(room.gear.archery.bowSt!=bow::B_HELD){p.description=L"Reach behind your left shoulder and grip the bow.";p.note=L"Keep the bow in your left hand.";mark(0,Control::Grip);break;}
+        if(room.gear.archery.bowSt!=bow::B_HELD){p.description=bowGrab;p.note=L"Keep the bow in your left hand.";mark(0,Control::Grip);break;}
         if(lesson==Lesson::Ammo){p.description=L"Use your right thumb to select the ammunition you want.";mark(1,Control::Stick);break;}
         mark(1,Control::Grip);
-        if(!room.phase)p.description=L"Reach behind your right shoulder and grip an arrow.";
+        if(!room.phase)p.description=room.gear.bowConfig.zone[1].enabled()?
+            L"Press your right grip at the arrow's custom location.":L"Reach behind your right shoulder and grip an arrow.";
         else if(room.phase==1)p.description=L"Bring the nock of the arrow to your bow hand.";
         else if(room.phase==2)p.description=L"Extend the bow and pull the string back.";
         else{p.cue=true;p.description=L"Release the highlighted control to loose the arrow.";}break;
@@ -125,12 +135,17 @@ static Page content(){
         const bool left=room.gear.pouch.h[0].held!=thr::NONE,right=room.gear.pouch.h[1].held!=thr::NONE;
         if(left||right){p.description=L"Swing forward and release your grip to throw.";mark(right?1:0,Control::Grip);}
         else{p.description=side?L"Reach to your right hip and grip the quick-fire weapon.":L"Reach behind your lower back and grip the throwable.";
+            if((side?room.gear.throwing.hipZone:room.gear.throwing.pouchZone).enabled())
+                p.description=L"Reach your custom location and press grip to take the item.";
             p.note=L"Either free hand can reach the pouch.";both(Control::Grip);}break;}
     case Lesson::Heavenly:case Lesson::Dance:{
         const bool dance=lesson==Lesson::Dance;p.title=dance?L"Dance of Wrath":L"Heavenly Strike";off=dance?!cfg.dance:!cfg.heaven;
         mark(1,Control::Trigger);if(dance)mark(0,Control::Trigger);
         p.description=room.phase?L"Keep it held as you draw the katana.":L"Hold the highlighted control and grip the hilt at your left hip.";
         if(dance)p.description=room.phase?L"Keep both controls held as you draw the katana.":L"Hold both highlighted controls and grip the hilt at your left hip.";
+        if(customHilt&&!room.phase)p.description=dance?
+            L"Hold both controls and press your right grip at the cross.":
+            L"Hold the highlighted control and press your right grip at the cross.";
         p.note=dance?L"In the game, this technique uses three Resolve.":L"In the game, this technique uses one Resolve.";break;}
     case Lesson::Flame:
         p.title=L"Way of the Flame";off=!cfg.flame;mark(0,Control::Grip);
@@ -144,7 +159,8 @@ static Page content(){
         case 0:
             if(!room.challengeVisible){p.description=L"Keep your left hand empty. Wait for the Standoff prompt.";break;}
             p.cue=true;p.description=L"The Standoff prompt is up. Tap the left trigger with your empty left hand.";mark(0,Control::Trigger);break;
-        case 1:p.description=L"Hold the katana hilt at your left hip with your right grip.";
+        case 1:p.description=customHilt?L"Press and hold your right grip at the cross.":
+            L"Hold the katana hilt at your left hip with your right grip.";
             p.note=room.gear.katana.needSheathHand?L"Hold the sheath with your left hand.":L"Keep your katana sheathed.";drawHands();break;
         case 2:p.description=L"Keep holding the hilt. Watch the opponent's sword.";p.note=L"Wait through the feint.";mark(1,Control::Grip);break;
         default:p.cue=true;p.description=L"The opponent is attacking. Draw and strike now!";

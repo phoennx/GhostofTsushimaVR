@@ -54,6 +54,10 @@ static void check(bool ok,const char*why){if(!ok){std::printf("FAIL %s\n",why);s
 static bool close(float a,float b){return std::abs(a-b)<.001f;}
 #include "combat_contact_identity.h"
 struct {float unitsPerM=100;int xr=4;}g_cfg;
+#include "strike_motion.h"
+static atk::Cfg acfg;
+static std::atomic<bool> g_ghOn{false};
+namespace eg { static bool guardedFollowUp(int,u64){return true;} }
 static atk::Intent intent;
 static combat_contact::BladePass physicalPass;
 static std::atomic<u64>g_lastSwingAt{1000};
@@ -109,12 +113,28 @@ namespace gtr { static u64 incoming=0;static int phase(u8*,u64* =nullptr,float* 
 namespace gtr::r6 { static bool guardedWeaponPass(int,u64){return false;} }
 static float hitHandMin=1.2f;static unsigned nHandDrops=0;
 ''' + cross_pulse + prefix + r'''
+namespace wounded_contact {
+static unsigned scans=0;
+static melee::V3 captured{};
+static void scan(u64,melee::V3,melee::V3,melee::V3 tip,bool,const melee::Cfg& rules,const melee::Edge *edge){
+    check(rules.rigidArc && !edge && !game::generation() && fp::rigKind.load()!=634,
+          "only an unstaged adult contact can take the fallback path");
+    captured=tip;++scans;
+}
+}
 static int sampleBlade(const float*guardW,const float*tipW,int strikeKind,bool woodenDefenseOnly,melee::V3 &delivered){
+    const unsigned scansBefore=wounded_contact::scans;
     const bool woodenLesson=fp::rigKind.load()==634;
     const bool heavy=strikeKind!=0;const u64 targetingLesson=game::generation();
     melee::Target tg[1];tg[0].id=1;tg[0].a=melee::v3(0,300,25);tg[0].b=melee::v3(0,300,170);tg[0].r=26;
     int idx[1]={0},nt=1,owner=-1;int *guardOwner=&owner;float guardLeadMs=60;melee::V3 sv;float hp3[3]{};
 ''' + geometry + r'''
+    check(wounded_contact::scans==scansBefore+unsigned(contactRules.rigidArc),"one physical fallback check per eligible sample");
+    if(wounded_contact::scans!=scansBefore)
+        check(!std::memcmp(&wounded_contact::captured,&tip,sizeof tip),
+              "fallback follows the ordinary adult contact segment before lesson extension");
+    if(targetingLesson || heavy || woodenLesson || g_mythStandoff.load() || g_flatRender.load())
+        check(!tg[0].awaitMotion,"follow-up timing cannot enter scripted or charged samples");
     if(targetingLesson || heavy || woodenLesson || g_mythStandoff.load() || g_flatRender.load() || !intent.n)
         check(!contactRules.measuredPass,"extra travel cannot enter training, scripted or untracked samples");
     check(core.hn>0&&close(core.ht[core.hn-1].x,contactTip.x)&&close(core.ht[core.hn-1].y,contactTip.y),"actual core.step consumes offensive tip");
@@ -128,6 +148,8 @@ static bool contactSpeed(float candidate,float physical,float &result){
     const u64 targetingLesson=game::generation();physicalSpeed=physical;
     melee::Hit h[1];h[0].speed=candidate;float guardW[3]{};int j=0;
     for(int k=0;k<1;++k){
+        // This fixture samples scripted lessons, which cannot opt into adult motion retries.
+        const auto rejectSlow=[&](){core.rejectStroke(h[k].target,h[k].stroke,now);};
 ''' + cap + r'''
         result=h[k].speed;return true;
     }
@@ -145,6 +167,7 @@ int main(){
     core.hn=7;check(admit()==1&&core.hn==7,"ordinary adult light retains existing admission");
     const unsigned assist0=assistCalls;
     auto ordinary=offense(guard,tip);check(close(ordinary.y,135),"ordinary adult tip keeps only existing extension");
+    check(wounded_contact::scans==1 && close(wounded_contact::captured.y,135),"crawler fallback uses existing adult reach");
     check(assistCalls==assist0,"offense never invokes physical assists again");
     check(close(bladeHist.guard.y,-30)&&close(bladeHist.tip.y,112),"physical parry history uses original whole sword");
     check(!std::memcmp(assistGuard,guard,12)&&!std::memcmp(assistTip,tip,12),"all parry assists receive original geometry");

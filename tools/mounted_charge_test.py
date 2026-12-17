@@ -15,7 +15,7 @@ start = source.index("    if (ridingNow) {\n        // Use the bow's exact calib
 end = source.index("\n    }", start)+len("\n    }")
 assert "horseCharge.step(" in source[start:end] and "g.wButtons|=XB_LB" in source[start:end]
 assert source.index("bowSys.step(bi, bowCfg, bo)") < start < source.index("finishActionStick(g,now,earlyRight);", start)
-assert "!ridingNow || !live || ctxFlat || childCinematic || activityBody()" in source
+assert "if (!ridingNow || !live || ctxFlat || childCinematic || choiceActive || activityBody()) horseCharge={};" in source
 assert "ridingNow ? leftGripMask & ~(u32)XB_LB : leftGripMask" in source
 test = r'''
 #include <atomic>

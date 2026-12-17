@@ -11,6 +11,13 @@ static ComPtr<ID3D12Resource> gaugeTexture;
 static uint64_t gaugeSignature=0;static bool gaugeCopied=false;
 static host_pipeline_startup::Once warm;
 static bool preparePipeline(unsigned fmt,bool){return pipeline.prepare(dev,(DXGI_FORMAT)fmt);}
+// Only AFW can pair a native PQ source with an XR-tonemapped sRGB result.
+// Prepare this optional desktop pipeline off the XR thread on first use.
+static host_pipeline_startup::Once warmAfwPq;
+static ComPtr<ID3D12PipelineState> afwPq;
+static bool prepareAfwPq(unsigned fmt,bool){
+    return fmt==DXGI_FORMAT_R10G10B10A2_UNORM && pipeline.createAfwPq(dev,&afwPq);
+}
 static uint32_t nextSerial=1;static uint64_t nextFence=1,lastScene[2]{},lastUI=0,lastMade=0;
 static ViewStamp lastStereo{},lastPreferred[2]{};
 static Request req{},lastRequest{};static LONG lastConsumer=0;static uint64_t retryAfter=0;
@@ -103,6 +110,14 @@ static CaptureAllocator captureAllocator;
 // Resample only the eyes the headset has already acquired for this normal
 // submission. After xrEndFrame the optional desktop pass reads these private
 // resources and never holds a game buffer in the headset's three-image ring.
+static bool afwPreferred(const Shown& view,const Shown& fresh){
+    return view.valid && fresh.valid && !view.afwSyntheticOnly && view.fence && view.fence<=fresh.fence &&
+        view.epoch==fresh.epoch && view.localOrigin==fresh.localOrigin &&
+        view.guideCutSerial==fresh.guideCutSerial &&
+        !((view.imgFlags|fresh.imgFlags)&(GV_SLOT_THEATER|GV_SLOT_FLAT|GV_SLOT_NATIVE)) &&
+        uint32_t(afw_frame::actual(fresh.imgFrame,fresh.imgFlags)-
+                 afw_frame::actual(view.imgFrame,view.imgFlags))<=3;
+}
 static void captureEyes(ID3D12GraphicsCommandList* c,const Shown pick[2],const bool acquired[2],
                         int afwA,bool flat,bool active,uint32_t origin){
     if(!active || !connection.view || !writtenFence || !ownFence || !gameFence || !warm.available())return;
@@ -119,7 +134,17 @@ static void captureEyes(ID3D12GraphicsCommandList* c,const Shown pick[2],const b
     if(!space)return;
     for(int e=0;e<2;++e){
         const auto &s=pick[e];
-        if(!acquired[e] || (flat&&e!=newestEye(live.eye(),pick[0].valid,pick[1].valid,pick[0].fence,pick[1].fence)) || (afwA>=0&&!flat&&e!=afwA) || !s.valid || s.source.eye!=uint32_t(e) ||
+        // A single-eye recording uses only the requested eye. The flat
+        // and AFW paths independently decide which source is current.
+        if(!flat && afwA<0 && !S->afwOn && live.single() && e!=live.eye())continue;
+        if(!flat && afwA>=0){
+            // A 30 Hz recording request can always land on the opposite
+            // phase. Stage only the requested native eye, or keep demand
+            // pending if that image was not available to the headset.
+            const int wanted=live.single() ? ((S->afwDebug&16)?0:live.eye()) : afwA;
+            if(e!=wanted || !afwPreferred(s,pick[afwA]))continue;
+        }
+        if(!acquired[e] || (flat&&e!=newestEye(live.eye(),pick[0].valid,pick[1].valid,pick[0].fence,pick[1].fence)) || !s.valid || s.source.eye!=uint32_t(e) ||
            s.epoch!=live.epoch || (!flat&&s.localOrigin!=origin))continue;
         auto &dst=captures[e];EyeImage eyes[2]={sourceEye(s),{}};
         if(!eyes[0].color.tex || (!flat&&!sane(eyes[0].camera)))continue;
@@ -134,12 +159,12 @@ static void captureEyes(ID3D12GraphicsCommandList* c,const Shown pick[2],const b
         cb.eye[0].depth[3]=srgb(desc.Format)&&!srgb(pipeline.format);
         // The game sources allow simultaneous access and implicit read promotion.
         // The headset is already reading them on this exact command list.
-        trans(c,dst.color.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_RENDER_TARGET);
-        trans(c,dst.depth.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_RENDER_TARGET);
+        transPair(c,dst.color.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_RENDER_TARGET,
+                    dst.depth.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_RENDER_TARGET);
         ID3D12Resource* noLayers[3]{};Cuts noCuts{};
         pipeline.begin(dev,c,Pipeline::screenSlots+ring*2+e,dst.color.Get(),cb,noCuts,eyes,noLayers,dst.depth.Get());
-        trans(c,dst.color.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COMMON);
-        trans(c,dst.depth.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COMMON);
+        transPair(c,dst.color.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COMMON,
+                    dst.depth.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COMMON);
         dst.source=s.source;dst.camera=eyes[0].camera;
         if(eyes[0].depth.tex){dst.camera.dw=shape.w;dst.camera.dh=shape.h;}
         dst.hmdFence=ownNext;dst.submitted=false; // Confirm after this headset command list is queued.
@@ -156,7 +181,10 @@ static bool readyExchange(LONG& sequence){
 }
 static bool targetFor(unsigned i){
     Target& t=targets[i];const DXGI_FORMAT f=(DXGI_FORMAT)req.format;
-    if(t.screen&&t.screen->GetDesc().Width==req.w&&t.screen->GetDesc().Height==req.h&&t.screen->GetDesc().Format==f)return true;
+    if(t.screen){
+        const auto desc=t.screen->GetDesc();
+        if(desc.Width==req.w&&desc.Height==req.h&&desc.Format==f)return true;
+    }
     ComPtr<ID3D12Resource> image;if(!texture(image,req.w,req.h,f,true))return false;
     const auto generation=nextSerial++;wchar_t path[96];name(path,g_pid,GetCurrentProcessId(),generation,int(i));
     HANDLE h=nullptr;if(FAILED(dev->CreateSharedHandle(image.Get(),nullptr,GENERIC_ALL,path,&h)))return false;
@@ -165,7 +193,7 @@ static bool targetFor(unsigned i){
 // Render the normal UI key shader once, using a private target while a recorder is consuming
 // frames. The headset receives an identical GPU copy. The mirror never rereads the game's
 // rotating UI ring after xrEndFrame and never reads an OpenXR swapchain.
-struct UiTarget {ID3D12Resource* image=nullptr;D3D12_CPU_DESCRIPTOR_HANDLE rtv{};bool captured=false;};
+struct UiTarget {ID3D12Resource* image=nullptr;D3D12_CPU_DESCRIPTOR_HANDLE rtv{};bool captured=false, deferred=false;};
 static ComPtr<ID3D12Resource> hudAtlas,wristArt;
 static ComPtr<ID3D12DescriptorHeap> hudRtv;
 static uint64_t hudTag=0,wristTag=0,atlasRetire=0;
@@ -175,11 +203,39 @@ static bool sized(ComPtr<ID3D12Resource>& image,unsigned w,unsigned h,DXGI_FORMA
     if(ownFence&&ownFence->GetCompletedValue()<atlasRetire)return false;
     return texture(image,w,h,fmt,false);
 }
-static UiTarget hudBegin(ID3D12GraphicsCommandList* c,Chain& chain,unsigned index){
+// A mixed/odd request must get a redraw, just like an outstanding one.
+static bool hudIdle(bool afw=false){
+    if(!connection.view || !writtenFence)return true;
+    Request live{};LONG sequence=0;bool expired=false;
+    // A minimized consumer can leave its last coherent request mapped.
+    // Never let an odd, changed or invalid request authorize a repeat.
+    if(readRequest(connection.view,live,&sequence,afw?&expired:nullptr))return sequence==lastConsumer;
+    return expired;
+}
+static UiTarget hudBegin(ID3D12GraphicsCommandList* c,Chain& chain,unsigned index,bool onDemand){
     UiTarget result{chain.img[index],{},false};
     if(chain.rtv){result.rtv=chain.rtv->GetCPUDescriptorHandleForHeapStart();result.rtv.ptr+=size_t(index)*chain.step;}
-    Request live{};if(!result.rtv.ptr||!connection.view||!readRequest(connection.view,live)||!writtenFence||
-        writtenFence->GetCompletedValue()+1<nextFence||!ownFence||ownFence->GetCompletedValue()<ownVal[(ring+2)%3])return result;
+    LONG sequence=0; Request live{};
+    if(!result.rtv.ptr||!connection.view||!writtenFence)return result;
+    // A request is a seqlock. If demand changes during the read, keep it
+    // pending until we have a coherent frame instead of consuming it without UI.
+    if(!readRequest(connection.view,live,&sequence)){
+        result.deferred=onDemand;
+        return result;
+    }
+    // No new desktop sample needed. Key directly into the acquired XR image.
+    // Also defer eye capture and publish together, so a request arriving after
+    // this point can never consume the previous atlas with the new eyes. Leave
+    // the request pending. FG can reuse a released HUD and needs its atlas.
+    if(onDemand && sequence==lastConsumer){result.deferred=true;return result;}
+    // Both lists execute in order on the same direct queue. A prior HUD
+    // transfer may still be in flight. sized() retires its resources before
+    // replacing them. Reusing the existing atlas needs no extra CPU wait.
+    if(!ownFence||writtenFence->GetCompletedValue()+1<nextFence||
+       (!onDemand&&ownFence->GetCompletedValue()<ownVal[(ring+2)%3])){
+        result.deferred=onDemand;
+        return result;
+    }
     if(!hudRtv){D3D12_DESCRIPTOR_HEAP_DESC d{};d.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;d.NumDescriptors=1;
         if(FAILED(dev->CreateDescriptorHeap(&d,IID_PPV_ARGS(&hudRtv))))return result;}
     auto previous=hudAtlas.Get();if(!sized(hudAtlas,chain.w,chain.h,chain.fmt))return result;
@@ -204,7 +260,7 @@ static bool wristCopy(ID3D12GraphicsCommandList* c,const UiTarget& target,const 
 struct Ui {
     const XrCompositionLayerBaseHeader*const* layers=nullptr;unsigned n=0;
     const XrCompositionLayerQuad *panel=nullptr,*secondPanel=nullptr,*wrist=nullptr,*gaugeQuad=nullptr;
-    const GvShared::Wui* pieces=nullptr;unsigned count=0,flags=0;bool cutting=false,cutWrist=false,haveUi=false,flat=false;
+    const GvShared::Wui* pieces=nullptr;unsigned count=0,flags=0;bool cutting=false,cutWrist=false,haveUi=false,flat=false,afw=false;
     XrSpace localSpace=XR_NULL_HANDLE;const Shown* image=nullptr;bool hurt=false,looking=false;
 };
 static ID3D12Resource* gaugeImage(ID3D12GraphicsCommandList* c,Target& t,const Ui& ui){
@@ -234,7 +290,10 @@ static unsigned makeCuts(Cuts& cuts,const Ui& u){
 static void paintUi(ID3D12GraphicsCommandList* c,unsigned slot,const View& camera,const Ui& u,unsigned cuts,ID3D12Resource*const textures[3]){
     if(!u.image)return;
     const unsigned fullAtlas=0;
-    const bool fullscreenPanel=u.flat||(u.flags&(GV_UI_HEAD|GV_UI_FULL));
+    // With a hidden AFW panel the actual submitted world pieces are the
+    // only visible HUD. A fullscreen branch would discard every one.
+    const bool fullscreenPanel=u.flat || ((u.flags&(GV_UI_HEAD|GV_UI_FULL)) &&
+        !(u.afw && (u.flags&GV_UI_NOPANEL)));
     auto paint=[&](const XrCompositionLayerQuad* quad,unsigned atlas,bool flat,int cutCount,int color){
         if(!textures[atlas]||(!flat&&(!quad||quad->space!=u.localSpace)))return;
         QuadCB q{};
@@ -273,7 +332,44 @@ static void paintUi(ID3D12GraphicsCommandList* c,unsigned slot,const View& camer
         }
     });
 }
-static void publish(const Shown pick[2],int afwA,const bool transparent[2],bool flat,bool active,uint32_t origin,const Ui& u){
+// A stable recording needs the two cameras from the same presentation.
+// In image-space AFW the shader target stays in the original local frame
+// while displayDst follows the published world anchor. Late AFW moves BOTH
+// eyes to display time, so never pair its result with a game-time capture.
+static bool afwViews(EyeImage (&images)[2],int source,const Shown& fresh,const bool transparent[2]){
+    if(source<0 || source>1 || !fresh.valid || !fresh.fence || !(fresh.dNear>0))return false;
+    EyeImage pair[2]{};
+    for(int e=0;e<2;++e){
+        const auto& view=shown[e];
+        if(!view.valid || view.localOrigin!=fresh.localOrigin || view.epoch!=fresh.epoch ||
+           view.frame!=fresh.frame || view.ticket!=fresh.ticket || (view.flags&(GV_SLOT_FLAT|GV_SLOT_THEATER)))return false;
+        const auto& trace=afw::trace[e];
+        if(e==source && !trace.called){
+            if(!images[e].color.tex || !images[e].depth.tex ||
+               memcmp(&fresh.imgPose,&view.pose,sizeof(GvPose)) || memcmp(fresh.imgFov,view.fov,sizeof view.fov))return false;
+            pair[e]=images[e];
+            continue;
+        }
+        const auto& k=afw::lastKey[e];
+        // A pair requested after the warp may expose its extra nasal
+        // margin. Never publish that as stereo; use the existing native
+        // fallback until a complete full-quality pair is available.
+        if(k.guarded)return false;
+        if(!(k.ok&&k.fa==fresh.fence) || !trace.success || trace.a.fence!=fresh.fence ||
+           trace.a.tex!=int(fresh.tex) || memcmp(&trace.dst,&k.dst,sizeof(GvPose)) ||
+           memcmp(&k.displayDst,&view.pose,sizeof(GvPose)) || memcmp(trace.dfov,view.fov,sizeof view.fov) ||
+           !afw::outT[e] || !afw::outD[e] || !afw::outW || !afw::outH)return false;
+        auto& out=pair[e];
+        out.camera.q=quat(view.pose);out.camera.p=pos(view.pose);
+        memcpy(out.camera.side,view.fov,sizeof view.fov);
+        out.camera.dw=afw::outW;out.camera.dh=afw::outH;out.camera.nearM=fresh.dNear;
+        out.color={transparent[e]&&afw::compT[e]?afw::compT[e]:afw::outT[e],D3D12_RESOURCE_STATE_COPY_SOURCE};
+        out.depth={afw::outD[e],D3D12_RESOURCE_STATE_COPY_SOURCE};
+    }
+    if(!sane(pair[0].camera)||!sane(pair[1].camera))return false;
+    images[0]=pair[0];images[1]=pair[1];return true;
+}
+static void publish(const Shown pick[2],int afwA,const bool transparent[2],bool flat,bool active,uint32_t origin,const Ui& u,bool afwProjection){
     LONG consumer=0;
     if(!active||!readyExchange(consumer)||!gameFence||consumer==lastConsumer)return;
     const uint64_t completed=writtenFence->GetCompletedValue(),readDone=gameFence->GetCompletedValue();
@@ -288,24 +384,19 @@ static void publish(const Shown pick[2],int afwA,const bool transparent[2],bool 
         for(auto& eye:captures)if(eye.hmdFence>headsetDone)return;
         if(!pipeline.prepare(dev,(DXGI_FORMAT)req.format)){retryAfter=GetTickCount64()+2000;return;}
     }
-    const DWORD host=GetCurrentProcessId();const bool fixed=S->afwOn && (g_afwFixedEye || (S->afwDebug&16));
+    const DWORD host=GetCurrentProcessId();const bool fixed=S->afwOn && (S->afwDebug&16);
     const int pref=fixed?0:req.eye();
     int anchor=afwA>=0?afwA:spectator::newestEye(pref,pick[0].valid,pick[1].valid,pick[0].fence,pick[1].fence);
     if(!pick[anchor].valid||req.epoch!=pick[anchor].epoch||(!flat&&req.origin!=origin))return;
     const auto& fresh=pick[anchor];EyeImage im[2]={native(pick[0]),native(pick[1])};
     bool pair=!flat&&!S->afwOn&&im[0].color.tex&&im[1].color.tex&&pick[0].ticket==pick[1].ticket&&pick[0].imgFrame==pick[1].imgFrame&&pick[0].epoch==pick[1].epoch&&
         pick[0].localOrigin==pick[1].localOrigin&&pick[0].guideCutSerial==pick[1].guideCutSerial&&!(pick[0].imgFlags&(GV_SLOT_FLAT|GV_SLOT_THEATER))&&!(pick[1].imgFlags&(GV_SLOT_FLAT|GV_SLOT_THEATER));
-    if(afwA>=0&&!flat){
-        int other=1-afwA;const auto& k=afw::lastKey[other];
-        pair=false;
-        if(k.ok&&k.fa==fresh.fence&&afw::outT[other]&&afw::outD[other]&&shown[other].valid&&
-           !memcmp(&k.dst,&shown[other].pose,sizeof(GvPose))&&shown[other].localOrigin==fresh.localOrigin&&shown[other].epoch==fresh.epoch){
-            auto& derived=im[other];derived={};derived.camera.q=quat(shown[other].pose);derived.camera.p=pos(shown[other].pose);
-            memcpy(derived.camera.side,shown[other].fov,16);derived.camera.dw=afw::outW;derived.camera.dh=afw::outH;derived.camera.nearM=fresh.dNear;
-            derived.color={transparent[other]&&afw::compT[other]?afw::compT[other]:afw::outT[other],D3D12_RESOURCE_STATE_COPY_SOURCE};derived.depth={afw::outD[other],D3D12_RESOURCE_STATE_COPY_SOURCE};
-            pair=im[afwA].color.tex&&im[afwA].depth.tex;
-        }
-    }
+    const bool needPq=afwA>=0 && !flat && afwProjection && !req.single() && g_eyeBlit;
+    const bool pqReady=!needPq || (pipeline.format==DXGI_FORMAT_R10G10B10A2_UNORM &&
+        eyeblit::paperWhite>=40 && eyeblit::paperWhite<=1000 &&
+        !warmAfwPq.begin(req.format,false,prepareAfwPq) && warmAfwPq.available() && afwPq);
+    if(afwA>=0&&!flat)
+        pair=pqReady && afwProjection && !req.single() && afwViews(im,afwA,fresh,transparent);
     pair=pair&&!req.single()&&sane(im[0].camera)&&sane(im[1].camera);
     if(pair&&(!im[0].depth.tex||!im[1].depth.tex)){
         // Apply the same rotation-only projection on both sides of the seam.
@@ -317,7 +408,9 @@ static void publish(const Shown pick[2],int afwA,const bool transparent[2],bool 
         if(!flat){
             // Leave an already-completed midpoint on screen through one missed
             // pair. Never alternate a right-only image with a recent left fallback.
-            const bool readyPreferred=pick[pref].valid&&pick[pref].epoch==fresh.epoch&&pick[pref].localOrigin==fresh.localOrigin&&pick[pref].guideCutSerial==fresh.guideCutSerial&&unsigned(fresh.imgFrame-pick[pref].imgFrame)<=3&&native(pick[pref]).color.tex;
+            const bool readyPreferred=afwA>=0 ? afwPreferred(pick[pref],fresh) && im[pref].color.tex :
+                pick[pref].valid&&pick[pref].epoch==fresh.epoch&&pick[pref].localOrigin==fresh.localOrigin&&
+                pick[pref].guideCutSerial==fresh.guideCutSerial&&unsigned(fresh.imgFrame-pick[pref].imgFrame)<=3&&native(pick[pref]).color.tex;
             anchor=req.single()?(readyPreferred?pref:-1):singleEye(anchor,pref,readyPreferred,lastStereo.recent(fresh.epoch,origin,fresh.imgFrame,fresh.guideCutSerial,now,2,50),lastPreferred[pref].recent(fresh.epoch,origin,fresh.imgFrame,fresh.guideCutSerial,now,12,160));
             if(anchor<0||anchor!=pref)return;
         }
@@ -354,6 +447,12 @@ static void publish(const Shown pick[2],int afwA,const bool transparent[2],bool 
         cb.eye[0]=pack(center,im[0].camera);if(pair)cb.eye[1]=pack(center,im[1].camera);}
     framePicture(cb,req.bars,flat?nullptr:&center,flat?nullptr:&im[pair?pref:0].camera);
     for(int e=0;e<2;e++)if(im[e].color.tex)cb.eye[e].depth[3]=srgb(im[e].color.tex->GetDesc().Format)&&!srgb(pipeline.format);
+    const bool hdrPair=needPq && pair;
+    // The AFW target already carries the XR grade, either as sRGB (which
+    // the SRV linearizes) or as linear UNORM on runtimes without that view.
+    // Only the native ten-bit capture still needs to be decoded from PQ.
+    if(hdrPair)for(int e=0;e<2;++e)
+        cb.eye[e].depth[3]=eyeblit::tenBit(im[e].color.tex->GetDesc().Format)?-eyeblit::paperWhite:eyeblit::paperWhite;
     const bool hudMatches=u.haveUi&&u.image&&u.image->fence==hudTag&&hudGeneration==uiGenOpen;
     ID3D12Resource* layers[3]={hudMatches?hudAtlas.Get():nullptr,hudMatches&&wristTag==hudTag?wristArt.Get():nullptr,gaugeImage(cmd,t,u)};
     for(int e=0;e<2;e++){t.held[2*e]=im[e].color.tex;t.held[2*e+1]=im[e].depth.tex;}
@@ -364,7 +463,7 @@ static void publish(const Shown pick[2],int afwA,const bool transparent[2],bool 
     };
     Cuts cuts{};const unsigned cutCount=makeCuts(cuts,u);
     states(true);trans(cmd,t.screen.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_RENDER_TARGET);
-    pipeline.begin(dev,cmd,i,t.screen.Get(),cb,cuts,im,layers);paintUi(cmd,i,center,u,cutCount,layers);
+    pipeline.begin(dev,cmd,i,t.screen.Get(),cb,cuts,im,layers,nullptr,hdrPair?afwPq.Get():nullptr);paintUi(cmd,i,center,u,cutCount,layers);
     trans(cmd,t.screen.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COMMON);states(false);
     if(FAILED(cmd->Close())){retryAfter=now+2000;return;}
     ID3D12CommandList* lists[]={cmd};queue->ExecuteCommandLists(1,lists);

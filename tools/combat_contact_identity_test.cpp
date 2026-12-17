@@ -99,7 +99,120 @@ static void shortHistory() {
     }
 }
 
+#include "strike_motion.h"
+static void followUp(int hz,bool two,int jitter) {
+    using strike_motion::measure;
+    using Tick=strike_motion::Tick;
+    atk::Cfg cfg{};
+    cfg.minSpeed=1.8f;cfg.minTravelCm=14.f;
+    atk::Intent m{};
+    combat_contact::BladePass passes;
+    melee::Core blade;
+    melee::Cfg hit{};hit.minSpeed=cfg.minSpeed;hit.minTravelCm=cfg.minTravelCm;hit.sweepMs=1;
+    hit.contactCm=10;hit.rigidArc=true;hit.reevalInside=true;
+    melee::Target t{};t.id=t.owner=7;t.a={0,0,0};t.b={0,0,172};t.r=26;
+    melee::Hit out[1]{};
+    int third=0, clocks=0;
+    bool measured=false;
+    for(int frame=0;;++frame) {
+        const int ms=(frame*1000+(frame%2?jitter:0))/hz;
+        if(ms>1450)break;
+        const Tick n=910000+ms;
+        // Two strokes, a small adjustment toward the body and a third real cut.
+        float x=ms<150?-88.f:ms<380?-88.f+(ms-150)*(176.f/230.f):
+                ms<560?88.f:ms<790?88.f-(ms-560)*(176.f/230.f):
+                ms<980?-88.f:ms<1020?-88.f+(ms-980)*.14f:ms<1150?-82.4f:
+                fminf(88.f,-82.4f+(ms-1150)*.98f);
+        const atk::V3 hands[2]={{x,-59,90},{x,-52,90}};
+        const bool swing=m.step(n,{x,48,90},hands,two,0,cfg,true)&atk::E_SWING;
+        t.stroke=passes.sample(n,m.motionAt,m.swingBeganAt,swing,m.armed,m.lastSpeed<cfg.rearmSpeed,m.turns,40);
+        const auto e=measure(m,n,t.stroke);
+        if(ms>910&&ms<1150)check(!e.assist(cfg)&&!e.contact(cfg),"short adjustment never starts guard or step");
+        if(ms>=1150 && e.assist(cfg))measured=true;
+        if(swing)t.swingAt=n-2533;
+        t.swingClockNow=n-2533;t.reeval=t.reevalPass=t.swingClockNow-t.swingAt<400;
+        t.awaitMotion=clocks>=2&&!e.contact(cfg);
+        const int hits=blade.step(n,{x,-52,90},{x,48,90},&t,1,hit,out,1);
+        clocks+=hits;
+        if(ms>910 && hits){
+            check(ms>=1150,"no block on adjustment");
+            ++third;
+        }
+    }
+    check(clocks==3 && third==1 && measured,"two cuts and exactly one follow-up after a slight movement");
+    // Replay the source of stale recognition, a short reversal within
+    // the original 150 ms window, with the previous direction still fast.
+    const atk::V3 h[2]={{},{}};
+    m={};m.step(2000,{0,0,0},h,two,0,cfg);
+    m.step(2020,{38,0,0},h,two,0,cfg);
+    m.step(2035,{60,0,0},h,two,0,cfg);
+    m.step(2055,{56,0,0},h,two,0,cfg);
+    check(!measure(m,2055,2000).contact(cfg),"reversal cannot use the previous motion");
+    m.step(2075,{56,0,0},h,two,0,cfg);
+    m.step(2085,{61,0,0},h,two,0,cfg);
+    check(!measure(m,2085,2000).assist(cfg),"a short restart cannot borrow its previous travel");
+    m.step(2100,{90,0,0},h,two,0,cfg);
+    check(measure(m,2100,2075).assist(cfg),"deliberate wrist stroke retains assistance");
+    check(!measure(m,2300,2075).assist(cfg) && !measure(m,2100,0).assist(cfg),"no stale or unowned assisted swing");
+}
+static void pendingContact() {
+    melee::Core b;melee::Cfg cfg{};
+    melee::Target t{};t.id=t.owner=4;t.a={0,0,0};t.b={0,0,170};t.r=26.f;
+    t.stroke=910000;t.reeval=t.reevalPass=true;t.swingAt=11100;t.swingClockNow=11100;
+    melee::Hit out[1]{};
+    t.awaitMotion=true;
+    b.step(910000,{-60,-60,80},{-60,60,80},&t,1,cfg,out,1);
+    check(!b.step(910060,{-12,-60,80},{-12,60,80},&t,1,cfg,out,1)&&!b.lastHit,
+          "target movement without controller evidence cannot spend contact");
+    t.awaitMotion=false;
+    check(b.step(910080,{8,-60,80},{8,60,80},&t,1,cfg,out,1)==1,"still inside, fresh controller movement can strike immediately");
+    check(!b.step(910095,{14,-60,80},{14,60,80},&t,1,cfg,out,1),"same stroke is only one contact");
+    using strike_motion::planMatches;
+    check(!planMatches(299905045,299905153,7,7,&b,&b,2,2,1,1),"E007 old helper cannot settle next blade");
+    check(planMatches(299908112,299908112,7,7,&b,&b,2,2,1,1),"same swing may still use the native guard");
+    check(!planMatches(5,5,7,7,&b,&b,2,3,1,1) && !planMatches(5,5,7,7,&b,&b,2,2,1,2) &&
+          !planMatches(5,5,7,8,&b,&b,2,2,1,1) && !planMatches(5,5,7,7,&b,&t,2,2,1,1),
+          "helper is bound to actor, generation, slot and scene");
+}
+
+static void acceptedDefensePass(){
+    using namespace combat_contact;
+    int actor{},other{};
+    constexpr Time first=381007312, key=0xf6aebc2dfcb7f457ULL, recognized=381007656, touch=381007843, stroke=381012272;
+    EnemyAttack a{};a.actor=&actor;a.query(key,first);
+    for(Time n:{381007671,381007687,381007703,381007718,381007750,381007765,381007781,381007796,381007812,381007843}){
+        a.query(key,n);a.offer(10,n);
+    }
+    BladePass pass{};pass.id=stroke;pass.recognizedPass=true;
+    const auto p=LateIntercept::overlap(a,&actor,key,first,touch,touch,stroke);
+    auto paired=[&](Time r=recognized){return p.sameDefensivePass(a,pass,stroke,r,touch,245);};
+    check(paired(),"same ordinary defense, before first blue wind-up state");
+    check(!paired(recognized+40),"later swing remains free");
+    check(!paired(recognized-100),"old stroke remains free");
+    for(int hz:{20,24,30,36,40,45,50,60,72,80,90,100,110,120,144,165,180,240}){
+        auto different=a;
+        different.plain=recognized+(1000+hz-1)/hz;
+        check(p.sameDefensivePass(different,pass,stroke,recognized,touch,245),"next sample ordinary defense");
+    }
+    pass.id++;check(!paired(),"second pass");--pass.id;
+    pass.rearmed=true;check(!paired(),"released stroke");pass.rearmed=false;
+    pass.recognizedPass=false;check(!paired(),"unrecognized tap");pass.recognizedPass=true;
+    const auto saved=a;
+    a.offer(11,touch);check(!paired(),"perfect left intact");
+    a=saved;a.offer(9,touch);check(!paired(),"held block is separate");
+    a=saved;a.nativePerfect=touch;check(!paired(),"confirmed perfect counter");
+    a=saved;a.last=touch+1;check(!paired(),"new query arrived");
+    a=saved;a.latestPlain=touch-64;a.last=a.latestPlain;check(!paired(),"stale defense");
+    a=saved;a.actor=&other;check(!paired(),"other target");
+    a=saved;a.attack++;check(!paired(),"different attack");
+    a=saved;a.first++;check(!paired(),"same attack used again");
+    a=saved;a.nextWindup=true;check(!paired(),"next wind-up");
+}
 int main() {
+    acceptedDefensePass();
+    for (int hz : {24,30,36,40,45,48,50,60,64,72,75,80,85,90,96,100,110,120,144,165,180,200,216,240})
+        for(bool two : {false,true})for(int jitter : {0,210})followUp(hz,two,jitter);
+    pendingContact();
     shortHistory();
     using combat_contact::swingGate;
     for(int hz:{18,19,20,21,23,24,30,36,45,60,72,80,90,100,120,144})for(bool two:{false,true})for(int offset:{-262,0,262}){
@@ -148,6 +261,55 @@ int main() {
             check(brush(3.2f,t-3859,9,row.last),"defensive touch across frame rates");
             motion.recognizedPass=true;
             check(!brush(3.2f,t-1000/hz,9,row.last),"deliberate light attack across frame rates");
+        }
+    }
+    {
+        using namespace combat_contact;
+        // Dec 15. The 1281 ms prediction plus 200 ms grace expired,
+        // then an ordinary parry was committed 46 ms after a body touch.
+        // The raw pass id runs on a different clock than the timings.
+        constexpr Time start=371455984, touch=371457875, receipt=371457921;
+        constexpr Time key=0x5aaff71d1cecac23ull, stroke=371462466;
+        using Decision=LateIntercept::Decision;
+        for(int hz:{24,30,36,40,45,60,72,80,90,100,120,144,165}) {
+            EnemyAttack a{};a.actor=enemy;
+            const Time frame=(1000+hz-1)/hz;
+            for(Time t=start;t<touch;t+=frame)a.query(key,t);
+            a.query(key,touch);a.plain=touch-150;
+            BladePass pass{};pass.id=stroke;pass.recognizedPass=true;
+            auto replay=[&](float tracked=3.4f,float closing=8.4f,int outcome=10,Time last=touch,
+                            Time recognized=touch-32){
+                return LateIntercept::candidate(a,enemy,key,start,last,outcome,touch,
+                                                 pass,stroke,recognized,tracked,closing,4.f);
+            };
+            const auto hit=replay();
+            check(hit.overdue(touch,1281,200) && !combat_policy::blowDue(touch,start,1281,200,4),
+                  "Dec 15: overlapping ordinary intercept beyond the recorded prediction");
+            check(!hit.overdue(touch,1937,200) && !hit.overdue(start+1481,1281,200) &&
+                  !hit.overdue(touch,0,200),"do not change owner wind-up protection");
+            check(hit.decide(&a,touch,touch+15)==Decision::Pending,"before receipt leave defense pending");
+            check(!replay(4).actor && !replay(-1).actor && !replay(3.4f,6.f).actor,
+                  "clear swing, missing velocity, or own motion dominant: normal path");
+            check(!replay(3.4f,8.4f,11).actor && !replay(3.4f,8.4f,9).actor,
+                  "do not borrow perfect or pure block handling");
+            check(!replay(3.4f,8.4f,10,touch-110).actor && !replay(3.4f,8.4f,10,touch,touch-150).actor,
+                  "old parry or old recognition cannot stall a fresh attack");
+            pass.id=stroke-1;check(!replay().actor,"other stroke");pass.id=stroke;
+            pass.rearmed=true;check(!replay().actor,"different motion");pass.rearmed=false;
+            const Time observed=touch+((receipt-touch+frame-1)/frame)*frame;
+            a.nativeParry=receipt;
+            check(hit.decide(&a,touch,observed)==Decision::Defended,
+                  "receipt within budget is protected even when observed on a later tick");
+            check(!replay().actor,"no existing parry can be delayed twice");
+            a.nativeParry=0;
+            check(hit.decide(&a,touch,touch+LateIntercept::waitMs)==Decision::Deliver,
+                  "unconfirmed intercept releases the original hit");
+            a.nativeParry=touch+LateIntercept::waitMs+1;
+            check(hit.decide(&a,touch,touch+100)==Decision::Deliver,"no endlessly renewed window");
+            a.nativeParry=receipt;
+            a.first+=1;check(hit.decide(&a,touch,observed)==Decision::Deliver,"new attack on same enemy");
+            a.first=start;a.actor=enemy+1;check(hit.decide(&a,touch,observed)==Decision::Deliver,"another attacker");
+            a.actor=enemy;a.attack++;check(hit.decide(&a,touch,observed)==Decision::Deliver,"different attack key");
         }
     }
     {

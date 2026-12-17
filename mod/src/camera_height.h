@@ -20,6 +20,15 @@ inline bool nativePoseHeight(const float *head, const float *root, float unitsPe
     cm=value;
     return true;
 }
+// Authored centimetres above the same root, before tracking scale.
+// The adult armed idle sits at 145-155 cm. A genuine crouch is much
+// lower and can still be held against a matching crouched reference.
+inline bool stanceMatches(float raw,float saved,bool fromFoot) {
+    if(!std::isfinite(raw) || !std::isfinite(saved))return false;
+    if(raw>=143.f && raw<=185.f)
+        return fromFoot && saved>=160.f && saved<=185.f && std::fabs(raw-saved)<=26.f;
+    return std::fabs(raw-saved)<=20.f && (raw>=143.f || saved<143.f);
+}
 // Jin's standing head joint is about 169 authored centimetres above his root.
 // Manual height shifts the normal view by the difference from that reference.
 // Zero leaves the current camera, headset tracking and calibration alone.

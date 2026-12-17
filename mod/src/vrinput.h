@@ -15,6 +15,7 @@
 #include "input_context.h"
 #include "world_ui_pieces.h"
 #include "bow.h"
+#include "ranged_slot.h"
 #include "throw.h"
 #include "sheath_own_hip.h"
 #include "duel_pouch.h"
@@ -25,6 +26,9 @@
 #include "vive_wand_input.h"
 namespace vrin {
 static bool manualThird();
+static bool springChoiceInput();
+static bool haikuChoiceInput();
+static bool haikuGazeInput();
 static bool canSwitchCamera();
 static void switchCamera();
 bool trainingCinematic(); // Child native scene owns input, independently of UI presentation.
@@ -79,11 +83,16 @@ static std::atomic<int> ghostLock{0}; static int ghostChordMs = 250;   // 0.22.6
 static sheath_own_hip::MovingOffer movingSheath;
 static std::atomic<int> thrAllowed{0}, thrKatanaFree{0}, thrRightOnHilt{0}, thrLeftFree{0}; static std::atomic<float> thrBodyOff{0.0f}; static std::atomic<u64> thrBodyOffAt{0};   // 0.22.58 thrLeftFree: the left hand not on the sheath / the hilt
 static std::atomic<float> simSt[4] = {0.0f, 0.0f, 0.0f, 0.0f}; static std::atomic<u64> simStUntil{0}; static std::atomic<float> simTrig[2] = {0.0f, 0.0f}; static std::atomic<u64> simTrigUntil{0};   /* 0.22.236 near.txt trig */   // 0.22.165 near.txt stick
+static float itemBodyOffset(u64 now) {
+    const u64 at=thrBodyOffAt.load();
+    return at && now>=at && now-at<500 ? thrBodyOff.load() : 0.f;
+}
 static std::atomic<int> simWgH{-1}; static std::atomic<float> simWgCm{0.0f}, simWgHz{1.0f}; static std::atomic<u64> simWgUntil{0}, simWgT0{0};   // 0.22.114 near.txt wiggle (simulator research)
 static std::atomic<int> simSwH{-1}, simSwMs{200}; static std::atomic<u64> simSwT0{0}; static std::atomic<float> simSw[3] = {};   // 0.22.111 near.txt swing (simulator research)
 static std::atomic<float> simSqz[2] = {-1.0f, -1.0f}; static std::atomic<int> simXyBtn{0}; static std::atomic<u64> simXyUntil{0};   // 0.22.110 near.txt sqz / xyb (simulator research)
 static std::atomic<int> thrHeld[2] = {};   // the kind held in each hand (the katana / sheath logic leaves a busy hand alone)
 struct ThrEnemy { float p[3]; int attacking; int id; u32 gen; }; static ThrEnemy thrEn[16]; static int thrEnN = 0; static SRWLOCK thrEnLock = SRWLOCK_INIT; static std::atomic<u64> thrEnAt{0};
+static thr::RoomFloor thrFloor; // same snapshot and lock as thrEn, even with no enemies
 static std::atomic<int> thrTestStock{-1}; static std::atomic<int> thrInHandBlur{0}; static std::atomic<int> thrDirectMode{0}; static std::atomic<int> thrKStock{-1}; static std::atomic<u64> thrKStockAt{0};   // 0.22.58 throw_kunai_mode (0 game, 1 direct: gotvr.cpp thrk::); 0.22.59 the kunai in stock (inventory item 15; thrk::stock, the game thread)
 static std::atomic<int> thrDirectReady{0}; static std::atomic<u64> thrDSeq{0}, thrDAt{0}, thrRbReq{0}; static std::atomic<int> thrDHand{-1}, thrInHand{1}; static std::atomic<int> thrHeldFlip{0}; static std::atomic<float> thrHeldFwdCm{0.0f}, thrWeight{0.3f}, thrRollDeg{0.0f}; static std::atomic<int> thrKFrame{1}, thrNoStreak{0}; static std::atomic<int> thrInHandDraw{1};   // 0.22.60 the throwing hand; the kunai in the hand (throw_kunai_in_hand, throw_kunai_in_hand_fwd_cm)   // 0.22.59 direct: ready (thrk::directTick, the game thread); a direct release (thrk:: launches it); the game thread asks for the quick-fire instead
 static std::atomic<u64> thrKAt{0}, thrKSeq{0}; static std::atomic<float> thrKDir[3] = {}, thrKFrom[3] = {}; static std::atomic<float> thrKFactor{1.0f}; static std::atomic<int> thrKTarget{-1}; static std::atomic<u32> thrKTargetGen{0};
@@ -116,6 +125,7 @@ struct GwRelease {
     u32 gen;
     float from[3], dir[3], land[3], speed;
     bool assisted;
+    bool preview; // a mod arc, including its exact snap point
     bool fresh(u64 now) const { return at && now >= at && now - at < 1500; }
 };
 static SRWLOCK gwReleaseLock = SRWLOCK_INIT;
@@ -146,16 +156,26 @@ static u64 gwL2Until = 0, gwQfRestoreAt = 0; static int gwQfPrev = -1, gwQfMine 
 // 0.22.99 (owner, headset: "it keeps switching to the bow briefly whenever I let go of throwables - stop this animation"; "stop Jin's body animation
 // (crouching, the item moving) from playing when holding the throwables"): the game's THROW slot is no longer put back to the bow after each throw /
 // put-back (that was L2 held 450 ms + the bow's D-pad: the bow drawn for a moment). gwGameSel remembers which ghost weapon the slot holds (0 = the bow /
-// blowgun); the bow / blowgun is selected back only when you next raise it (gwBowFixAt: R2 kept off 450 ms, its D-pad 150-300 ms - L2 is the bow's own).
+// blowgun); the bow / blowgun is selected back only when you next raise it (rangedRestore checks the hero's actual slot on the game thread).
 // L2 is not held while one is in your hand (throw_aim_hold 0 - the simulator showed the THROW gadget stays in the fist without it): only for the
 // selection (500 ms at the take, 300 ms on X / Y, none when the slot already holds it) and for the throw itself
-static int gwGameSel = 0; static u64 gwBowFixAt = 0; static std::atomic<int> gwFreezeView{0};   /* 0.22.101 the view's height / offset held while the game aims a ghost weapon (fp::anchorFrom) */
+static int gwGameSel = 0; static std::atomic<int> gwFreezeView{0};   /* 0.22.101 the view's height / offset held while the game aims a ghost weapon (fp::anchorFrom) */
 static std::atomic<u64> nGwBowFix{0}, nGwSelSkipped{0};
 // 0.22.111 (owner, simulator 0.22.110 follow-up: "The bomb doesn't seem to land where the arc shows"): a throw made while the GAME's arc showed went the game's
 // own way only when it also fell within thr's arc gate - the mod's own (unseen) arc line from your hand's forward. A throw any other way was re-aimed at
 // the landing of your swing, nowhere near the arc you were looking at. Now with throw_arc_game on, any throw of an aimed ghost weapon while the game's arc
 // shows (your free hand up at the release) goes the game's own way - onto the arc you saw
 static inline bool gwGameAimAt(bool usedArc, bool gameArcUp, bool gameArcMode) { return gameArcMode ? (usedArc || gameArcUp) : usedArc; }
+// Once the player sees an arc, preserve that aim exactly. For a free
+// pouch toss, keep the same release throughout the game's wind-up.
+static inline void preparePouch(thr::Out &o, const thr::Cfg &cfg, float gravity, int kind, bool nativeAim) {
+    if (!o.threw || o.kind!=thr::GADGET || nativeAim || o.usedArc || o.targetId>=0 ||
+        kind< GW_POWDER || kind>=GW_N || !gwInfo[kind].aimed) return;
+    thr::pouchLift(o.dir);
+    float v[3];
+    for(int k=0;k<3;++k) v[k]=o.dir[k]*o.speed;
+    thr::landingG(cfg,gravity,o.from,v,o.landing);
+}
 static bool gwReadingBusy(u64 now);   // 0.22.101 below: the game's ranged weapon reading is the THROW slot's now - not followed
 struct GwPlan { int dLeftAt = -1, faceAt = -1, l2Ms = 0; };
 static inline GwPlan gwSelPlan(int inSlot, int kind) { GwPlan p; if (kind <= 0 || inSlot == kind) return p;   // already there: nothing pressed
@@ -321,6 +341,13 @@ static void loadCfg(const wchar_t *ini) {
     }
     str("turn", "snap", b, 128); cfg.turnSmooth = !_stricmp(b, "smooth");
     cfg.snapDeg = flt("snap_turn_deg", 30.0f, 5.0f, 90.0f); cfg.smoothGain = flt("smooth_turn_speed", 1.0f, 0.1f, 1.0f); cfg.dead = flt("stick_deadzone", 0.2f, 0.0f, 0.6f);
+    const auto zone=[&](const wchar_t* item) {
+        return grab_zone::load(item,[&](const wchar_t* key,wchar_t* text,int capacity) {
+            return GetPrivateProfileStringW(L"controls",key,L"",text,capacity,ini);
+        });
+    };
+    bowCfg.zone[0]=zone(L"bow"); bowCfg.zone[1]=zone(L"arrow");
+    thrCfg.hipZone=zone(L"hip"); thrCfg.pouchZone=zone(L"pouch");
     cfg.headM = flt("hand_at_head_m", 0.22f, 0.08f, 0.5f); cfg.rumble = flt("rumble_strength", 1.0f, 0.0f, 1.0f);
     str("enabled", "1", b, 128); cfg.enabled = atoi(b) != 0;
     // 0.18.74 (owner: "make it so left trigger and right trigger only have their respective, no item held button inputs when grip is not
@@ -777,11 +804,22 @@ static std::atomic<int> assnX{1}; static bool assnXHeld = false, assnYTri = fals
 // Keep cue and candidate under the same lock, rechecking at input time.
 struct AssnOffers {
     u64 first=0, chain=0, held=0;
-    bool following=false, selecting=false;
+    bool following=false, selecting=false, elevated=false;
+    bool xLabel=false,yLabel=false,markedBelow=false;
 };
 static SRWLOCK assnOfferLock=SRWLOCK_INIT;
 static chain_prompt::Selection assnSelection;
 static std::atomic<bool> trackingChain{false};
+// The Dec 15 selector was still live 3.67 s after the opener. A fixed
+// 2.5 s hold gave VR control back in slow motion. Once a labelled chain
+// has a native kill AND a live selector, follow that exact action sequence
+// through the last recovery. Do not claim the arms on a marker or mode alone.
+static bool chainPoseConfirmed=false; // under assnOfferLock
+static std::atomic<u64> chainPoseSample{0};
+static bool chainOwnsPose(u64 now) {
+    const u64 at=chainPoseSample.load(std::memory_order_relaxed);
+    return at && now>=at && now-at<150 && g_jinMode.load()==16 && !bowHeld.load() && !manualThird();
+}
 static bool chainXHeld=false;
 static void chainKilled(u64 victim,u64 now,u64 action,u64 launched) {
     AcquireSRWLockExclusive(&assnOfferLock);
@@ -794,6 +832,9 @@ static void tickChainSelection(u64 now,u64 modeSince,float scale,bool hidden,boo
     const bool was=assnSelection.live;
     assnSelection.tick(now,g_jinMode.load(),modeSince,scale,hidden,reset);
     const bool active=assnSelection.live;
+    if(!assnSelection.opener)chainPoseConfirmed=false;
+    else if(active)chainPoseConfirmed=true;
+    chainPoseSample=chainPoseConfirmed && assnSelection.entered && !hidden ? now : 0;
     trackingChain=assnSelection.opener!=0;
     ReleaseSRWLockExclusive(&assnOfferLock);
     if(was!=active)logf("CHAIN: game selection %s (scale %.3f)",active?"open":"closed",scale);
@@ -806,18 +847,15 @@ static bool pressChainSelection(u64 now) {
     return ok;
 }
 static u64 assnOfferFrom=0;
+static bool assnAnchorOnly=false; // protected by assnOfferLock, like the cue and its candidate
 // A camera handoff can temporarily suspend the per-tick katana quiet flag.
 // Keep the user's explicit chain-only choice at the button edge as well.
 static std::atomic<bool> chainOnlyY{true};
-static chain_prompt::Cue assnCue;
-static void observeChainPrompt(u64 now,u64 frame,int mode) {
-    AcquireSRWLockExclusive(&assnOfferLock);
-    if(now>=assnCue.at) assnCue={now,frame,mode};
-    ReleaseSRWLockExclusive(&assnOfferLock);
-}
+static chain_prompt::Cue assnCue,ordinaryCue;
+static u64 lowerTarget=0,lowerUntil=0;
 static void clearChainPrompt() {
     AcquireSRWLockExclusive(&assnOfferLock);
-    assnCue={};
+    assnCue={};ordinaryCue={};lowerTarget=lowerUntil=0;
     ReleaseSRWLockExclusive(&assnOfferLock);
 }
 static std::atomic<u64> assnChosenTarget{0};
@@ -828,27 +866,54 @@ static std::atomic<u64> cancelledGuardEnd{0};
 static bool guardCancelled(u64 end) {
     return end && cancelledGuardEnd.load()==end && guardButtonReadUntil.load()!=end;
 }
+static void cancelAutomaticGuardLocked(){
+    const u64 end=guardButtonUntil.exchange(0);
+    if(end && guardButtonReadUntil.load()!=end)cancelledGuardEnd=end;
+}
+static bool lowerActionLocked(u64 now){
+    if(!lowerTarget || !chainOpen(now,lowerUntil))return false;
+    const u64 frame=c_present.load(std::memory_order_relaxed);
+    const int mode=g_jinMode.load(std::memory_order_relaxed);
+    return ordinaryCue.current(now,frame,mode) || assnCue.current(now,frame,mode);
+}
+static void observeActions(u64 now,u64 frame,int mode,bool ordinary,bool chain){
+    AcquireSRWLockExclusive(&assnOfferLock);
+    if(chain && now>=assnCue.at)assnCue={now,frame,mode};
+    if(ordinary && now>=ordinaryCue.at)ordinaryCue={now,frame,mode};
+    if(lowerActionLocked(now))cancelAutomaticGuardLocked();
+    ReleaseSRWLockExclusive(&assnOfferLock);
+}
+static void observeChainPrompt(u64 now,u64 frame,int mode) {
+    observeActions(now,frame,mode,false,true);
+}
+static bool guardReservedLocked(u64 now) {
+    return now<assnOfferUntil.load() || now<assnChainUntil.load() || lowerActionLocked(now);
+}
 static bool guardInputReserved(u64 now) {
-    return now<assnOfferUntil.load() || now<assnChainUntil.load();
+    AcquireSRWLockShared(&assnOfferLock);
+    const bool reserved=guardReservedLocked(now);
+    ReleaseSRWLockShared(&assnOfferLock);
+    return reserved;
 }
 static bool armGuardButton(u64 now,u64 end) {
     // Serialize the offer check AND publication with the UI producer.
     AcquireSRWLockShared(&assnOfferLock);
-    const bool allowed=!guardInputReserved(now);
+    const bool allowed=!guardReservedLocked(now);
     if(allowed) guardButtonUntil=end;
     else cancelledGuardEnd=end;
     ReleaseSRWLockShared(&assnOfferLock);
     return allowed;
 }
-static void publishAssnOffers(u64 first,u64 next,u64 from,u64 firstUntil,u64 nextUntil) {
+static void publishAssnOffers(u64 first,u64 next,u64 from,u64 firstUntil,u64 nextUntil,
+                              u64 lower=0,u64 until=0,bool anchorOnly=false) {
     AcquireSRWLockExclusive(&assnOfferLock);
-    assnTarget=first; assnOfferUntil=firstUntil;
+    assnTarget=first; assnOfferUntil=firstUntil; assnAnchorOnly=anchorOnly;
     assnChainTarget=next; assnChainUntil=nextUntil; assnOfferFrom=from;
-    if(first || next){
+    lowerTarget=lower;lowerUntil=until;
+    if(first || next || (lower && lowerActionLocked(GetTickCount64()))){
         // Stop an unconsumed press, including when an offer first appears
         // between swing detection and the next input poll. Never resurrect it.
-        const u64 end=guardButtonUntil.exchange(0);
-        if(end && guardButtonReadUntil.load()!=end)cancelledGuardEnd=end;
+        cancelAutomaticGuardLocked();
     }
     ReleaseSRWLockExclusive(&assnOfferLock);
 }
@@ -856,11 +921,28 @@ static AssnOffers readAssnOffers(u64 now) {
     AcquireSRWLockShared(&assnOfferLock);
     const u64 pressed=assnPressAt.load(), last=assnPressTarget.load();
     AssnOffers result;
-    result.selecting=assnSelection.current(now,g_jinMode.load());
+    const u64 frame=c_present.load(std::memory_order_relaxed);
+    const int mode=g_jinMode.load(std::memory_order_relaxed);
+    result.selecting=assnSelection.current(now,mode);
+    result.markedBelow=lowerTarget && chainOpen(now,lowerUntil);
+    result.xLabel=ordinaryCue.current(now,frame,mode);
+    result.yLabel=assnCue.current(now,frame,mode);
     result.following=result.selecting || (pressed && now>=pressed && (now-pressed<4000 || chainOpen(now,chainUntil.load())));
-    if (chainOpen(now,assnOfferUntil.load())) result.first=assnTarget.load();
-    if (!result.selecting && assnCue.current(now,c_present.load(std::memory_order_relaxed),g_jinMode.load(std::memory_order_relaxed))) {
-        const u64 other=chainOpen(now,assnChainUntil.load()) ? assnChainTarget.load() : 0;
+    // A prompt on an unrelated interaction can happen to be near a hostile.
+    // A nearest-neighbour guess needs a live native label before it may take
+    // the player's X. It still reserves automatic guard X conservatively.
+    if (chainOpen(now,assnOfferUntil.load()) && (!assnAnchorOnly || result.xLabel || result.yLabel))
+        result.first=assnTarget.load();
+    // The native air offer can have ONE marker more than 8 m below Jin.
+    // Both producers run independently. Join them at the actual button edge,
+    // never manufacture a Y from a target, a proximity check or a timeout.
+    if(!result.first && !result.selecting && result.markedBelow && (result.xLabel || result.yLabel)){
+        result.first=lowerTarget;result.elevated=true;
+    }
+    if (!result.selecting && result.yLabel) {
+        u64 other=chainOpen(now,assnChainUntil.load()) ? assnChainTarget.load() : 0;
+        if(!other && result.elevated && last!=result.first && lowerUntil>=300 &&
+           lowerUntil-300>=pressed)other=result.first;
         // A press can be sampled repeatedly. Never continue it from an
         // ordinary marker once the game's specific action disappears.
         if (pressed && pressed==assnChainPressAt.load() && now>=pressed && now-pressed<100 &&
@@ -876,13 +958,46 @@ static AssnOffers readAssnOffers(u64 now) {
     ReleaseSRWLockShared(&assnOfferLock);
     return result;
 }
-static void beginAssn(u64 target,u64 now,bool chain) {
+static std::atomic<u64> assnArmsRequested{0};
+static void beginAssn(u64 target,u64 now,bool chain,bool requestArms=false) {
     AcquireSRWLockExclusive(&assnOfferLock);
     assnPressTarget=target; assnPressAt=now; lSecAt=now;
+    chainPoseConfirmed=false;chainPoseSample=0;
     assnSelection.begin(chain ? target : 0,now);
     trackingChain=assnSelection.opener!=0;
     if (chain) { assnChosenTarget=target; assnChainPressAt=now; }
+    assnArmsRequested=target && requestArms ? now : 0;
     ReleaseSRWLockExclusive(&assnOfferLock);
+}
+// Dec 15: a rejected X during a dodge previously suppressed VR arms for
+// 2.5 s. Mode 16 also covers dodges, parries and draws. Only a *new* native
+// hero launch can consume the pending opener. Ordinary launches in the
+// traces started 0-109 ms after X. The 9d48 variant also opens chains.
+// Require an actual chain press for the Dec 15 Y-only e132 variant.
+static constexpr u64 kAssassinationAction=0xA2B5F396F68702C2ull;
+static void assassinationLaunch(u64 id,u64 now) {
+    u64 at=assnArmsRequested.load();
+    if(!at || now<at)return;
+    if(now-at>500){
+        if(assnArmsRequested.compare_exchange_strong(at,0))
+            logf("ASSN: no takedown launch for press %llu, VR arms retained",(unsigned long long)at);
+        return;
+    }
+    const bool chainStart=at==assnChainPressAt.load() && chain_prompt::openerAction(id);
+    if(!chainStart && id!=kAssassinationAction && id!=0x08d8c77cee5bda6fULL && id!=0x9d4803325e4956beULL)return;
+    if(!assnArmsRequested.compare_exchange_strong(at,0))return;
+    if(bowHeld.load() || manualThird())return;
+    if(chainStart) {
+        // This is an action-scoped hold. A fixed timeout would relinquish
+        // a slow selector too soon or keep VR arms disabled after a cancel.
+        AcquireSRWLockExclusive(&assnOfferLock);
+        const bool current=assnSelection.opener==at;
+        if(current) { chainPoseConfirmed=true;chainPoseSample=now; }
+        ReleaseSRWLockExclusive(&assnOfferLock);
+        if(!current)return;
+    } else animHold(1);
+    logf("ASSN: native action %016llx after %llu ms, animation owns arms",
+         (unsigned long long)id,(unsigned long long)(now-at));
 }
 struct AssnY { u64 lastAssn = 0, wantUntil = 0, pulseUntil = 0, nextPulse = 0; int pulses = 0, cur = 0; bool dbl = false, pulsed = false;
     // one pad build: down / edge = the left Y; offer / chain = what the game offers now. Returns 0 nothing of its own, 1 the assassination (the button's usual output), 2 Triangle
@@ -969,10 +1084,74 @@ static manual_third_person::MenuChord padMenu;
 static menu_gesture::Cinematic cinematicMenu;
 static input_context::HorseCharge horseCharge;
 static menu_gesture::Hold mg;
+// A camera cut may own the rendered view while a native question owns input.
+// These predicates exclude real menus, paused frames and manual third person.
+struct ChoicePad {
+    enum Kind { Other, Haiku, Spring };
+    static Kind current(){
+        if(haikuChoiceInput())return Haiku;
+        return springChoiceInput()?Spring:Other;
+    }
+    Kind previous=Other;
+    bool interrupted=false,centered=false;
+    u32 origin=0;
+    float head[2]{},camera[2]{};
+    bool turned[2]{};
+    void interrupt(){interrupted=true;centered=false;}
+    bool transition(Kind next){
+        const bool changed=next!=previous || (interrupted && next!=Other);
+        interrupted=false;previous=next;
+        if(changed)centered=false;
+        return changed;
+    }
+    // Compatibility path for builds without the direct haiku picker. Keep
+    // each axis neutral through the entrance shot until the player turns.
+    void fallback(XINPUT_GAMEPAD &g,const float q[4],bool tracked,u32 recenter){
+        // The composed gaze includes camera motion. Take OpenXR LOCAL
+        // forward from this input sample so catch-up can reach neutral.
+        const float c[2]={gameYaw.load(),gamePitch.load()};
+        const float x=q[0],y=q[1],z=q[2],w=q[3],norm=x*x+y*y+z*z+w*w;
+        if(!tracked || !gameYawOk.load() || !(norm>.98f && norm<1.02f) ||
+           !std::isfinite(c[0]+c[1])){
+            centered=false;return;
+        }
+        const float left=2.f*(x*z+w*y),up=2.f*(w*x-y*z),forward=norm-2.f*(x*x+y*y);
+        const float horizontal=sqrtf(left*left+forward*forward);
+        if(horizontal<.1f){centered=false;return;}
+        const float h[2]={atan2f(left,forward)*57.2957795f,atan2f(up,horizontal)*57.2957795f};
+        if(!centered || origin!=recenter){
+            centered=true;origin=recenter;
+            for(int i=0;i<2;++i){head[i]=h[i];camera[i]=c[i];turned[i]=false;}
+            return;
+        }
+        auto steer=[&](int i){
+            const float delta=wrap180(h[i]-head[i]);
+            if(!turned[i] && fabsf(delta)<1.5f){camera[i]=c[i];return 0.f;}
+            turned[i]=true;
+            const float output=scripted_activity::gazeAxis(wrap180(delta-(c[i]-camera[i])));
+            // The game ignores the middle 20 of its 127 stick units.
+            return output==0.f?0.f:copysignf(fmaxf(.22f,fabsf(output)),output);
+        };
+        g.sThumbRX=axis(-steer(0));
+        g.sThumbRY=axis(steer(1)*bowPitchSign);
+    }
+};
+static ChoicePad choicePad;
+// Applied after the stronger-stick merge so a connected pad cannot steer a
+// gaze choice. Preserve all face keys, triggers and ordinary pad semantics.
+static inline void filterChoiceSticks(XINPUT_GAMEPAD &g,const XINPUT_GAMEPAD &v){
+    const auto choice=ChoicePad::current();
+    if(choice==ChoicePad::Other)return;
+    const bool fallback=choice==ChoicePad::Haiku && choicePad.previous==choice && choicePad.centered && !haikuGazeInput();
+    g.sThumbLX=g.sThumbLY=0;
+    g.sThumbRX=fallback?v.sThumbRX:0;
+    g.sThumbRY=fallback?v.sThumbRY:0;
+}
 // Both the regular mapper and an already-connected native replacement must
 // retire the same holds and overlays. Never synthesize a live controller
 // poll to do so: the host may regain focus between the check and cleanup.
 static void inactiveController(){
+    choicePad.interrupt();
     standoffTrigger.interrupt(true);cameraHold.interrupt();padMenu={};horseCharge={};
     cinematicMenu.reset();mg={};lessonKunaiUntil=0;
     S->padPollMs=0;
@@ -983,21 +1162,139 @@ static void inactiveController(){
     for(int h=0;h<2;++h){trigWas[h]=trigFist[h]=atHeadWas[h]=false;trigFrom[h]=0;}
     ovPublish(atHeadWas,false);
 }
+static grab_zone::Pad itemGrips;
 static void inactiveRecoveredController(){
+    itemGrips.interrupt();
     inactiveController();
     const bool allowed[2]={false,false};
     contactFeedbackTick(nowMs(),allowed);
 }
+// Pad-thread state. A scene, a load or the stock selector can replace the bow
+// even when the last input we sent was for a bow. Use the live, hero-owned
+// attachment only while the player is actually asking for a shoulder item.
+static ranged_slot::Channel rangedChannel;
+static ranged_slot::Restore rangedRestore;
+// A load can leave a different bow or blowgun selected even though both
+// qualify as OtherHand. Preserve the explicit one-shot load selection.
+static bool rangedLoadPending=false;
+enum class ArmedRange {None,Bow,Tube};
+static ArmedRange drawnInput=ArmedRange::None;
+struct ShoulderPoll {
+    bool reached=false;
+    ~ShoulderPoll() {
+        if(!reached){rangedRestore.stop(rangedChannel);drawnInput=ArmedRange::None;}
+    }
+};
+static bool aimedReleaseBusy(u64 now){
+    return gwAt.load() && pendingThrow(0).fresh(now);
+}
+static bool pouchOwnsSelection(u64 now){
+    return thrHeld[0].load()||thrHeld[1].load()||gwTestKind.load()>0||
+           now<gwL2Until||aimedReleaseBusy(now);
+}
+// A quick release can arrive while the initial slot selection is still
+// animating. Complete that selection and any last cycle BEFORE sending RT.
+// Never reissue the press for a throw whose selection already finished.
+static void finishAimedSelection(u64 now,int kind) {
+    const bool l2=gwAimHold&&gwThrowSel;
+    u64 r2=l2?now:now+gwR2LeadMs;
+    if(gwSelBusy>r2)r2=gwSelBusy;
+    if(gwGameSel!=kind){
+        if(l2){
+            const u64 face=gwSelBusy>now?gwSelBusy:now;
+            thrPress(gwInfo[kind].face,face,120);
+            gwSelBusy=r2=face+170;
+        }else{
+            const auto pl=gwSelPlan(gwGameSel,kind);
+            const u64 from=gwSelBusy>now?gwSelBusy:now;
+            if(pl.dLeftAt>=0)thrPress(XB_LEFT,from+u64(pl.dLeftAt),120);
+            if(pl.faceAt>=0)thrPress(gwInfo[kind].face,from+u64(pl.faceAt),120);
+            r2=from+560;
+        }
+        gwGameSel=kind;
+    }
+    gwSelPend=0;
+    thrPress(OX_RT,r2,150);
+    gwL2Until=r2+600;gwThrowSel=false;
+}
+static void cancelPouchSelection(u64 now){
+    // Leave kunai-wheel presses and any committed release untouched.
+    if(aimedReleaseBusy(now))return;
+    for(auto &p:thrPr)if(!p.kunaiWheel && (p.m==XB_LEFT || p.m==XB_B ||
+            p.m==XB_X || p.m==XB_Y))p={};
+    gwSelBusy=gwL2Until=0;
+    gwSelPend=0;
+    gwThrowSel=false;
+    gwGameSel=-1;
+}
+static bool restoreShoulder(ShoulderPoll &scope,u64 now,bool lt,bool manual,bool tube,
+                            XINPUT_GAMEPAD &g,bool &earlyRight){
+    if(pouchOwnsSelection(now)){
+        g.bRightTrigger=0;
+        return true;
+    }
+    auto &r=rangedRestore;
+    if(!r.active)r.startGrip();
+    scope.reached=true;
+    rangedChannel.request.store(ranged_slot::Channel::pack(now,r.id));
+    const auto seen=rangedChannel.read(now,r.id);
+    const bool mismatch=ranged_slot::wrong(seen);
+    if(mismatch)gwGameSel=-1;
+    if(manual)rangedLoadPending=false;
+    const auto out=r.poll(now,seen,gwGameSel!=0,lt,manual,rangedLoadPending);
+    if(out.completed)rangedLoadPending=false;
+    if(out.confirmed || seen==ranged_slot::Seen::OtherHand)gwGameSel=0;
+    const u32 dir=tube?(u32)XB_DOWN:bowLong.load()?bowLongDir:bowHalfDir;
+    if(out.dpad){
+        earlyRight=false;
+        g.wButtons=(WORD)((g.wButtons & ~(XB_UP|XB_RIGHT|XB_DOWN|XB_LEFT))|dir);
+    }
+    if(out.inhibit)g.bRightTrigger=0;
+    if(out.pressed){
+        const u64 n=++nGwBowFix;
+        if(n<=30 || n%50==0 || r.tries>1)
+            logf("RANGED: shoulder %u request %u dir %x, native %s",r.id,r.tries,dir,
+                 mismatch?"THROW":"unknown after load or pouch");
+    }
+    // The button went through, not necessarily the switch. The game may
+    // replace its attachment one frame later or ignore a press entirely.
+    if(out.completed && !ranged_slot::wrong(r.last))gwGameSel=0;
+    if(out.confirmed)logf("RANGED: shoulder %u observed non-THROW ranged item in hand",r.id);
+    if(out.exhausted)logf("RANGED: shoulder %u still has THROW, retries ended, release and re-grip",r.id);
+    return out.inhibit;
+}
+
 static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
+    ShoulderPoll shoulderScope;
     static manual_third_person::CarriedHand carried[2];
     memset(&g, 0, sizeof g); nPolls++;
-    if (!cfg.enabled) { standoffTrigger.interrupt(true);cameraHold.interrupt();padMenu={};horseCharge={};cinematicMenu.reset();return false; }
-    if (!S) { standoffTrigger.interrupt(true);cameraHold.interrupt();padMenu={};horseCharge={};cinematicMenu.reset();return padPresent(); }
+    if (!cfg.enabled) { choicePad.interrupt();standoffTrigger.interrupt(true);cameraHold.interrupt();padMenu={};horseCharge={};cinematicMenu.reset();return false; }
+    if (!S) { choicePad.interrupt();standoffTrigger.interrupt(true);cameraHold.interrupt();padMenu={};horseCharge={};cinematicMenu.reset();return padPresent(); }
     GvHand hd[2]; GvPose head{}; u32 act = 0, hv = 0; LONG64 smp = 0; int64_t handTime=0,headTime=0;
-    if (!gvRead(&S->inSeq, [&] { act = S->inActive; hd[0] = S->hand[0]; hd[1] = S->hand[1]; smp = S->inSamples; handTime=S->inTime; })) { horseCharge={};cinematicMenu.reset();return padPresent(); }
+    // The host publishes inSeq inside poseSeq. Retry the entire snapshot if
+    // it advances between copies, before any filter or grip latch sees it.
+    bool gotHands=false;
+    u32 throwRoom=0;
+    const bool gotPose=gvRead(&S->poseSeq,[&] {
+        gotHands=false;
+        if (!gvRead(&S->inSeq,[&] {
+            act=S->inActive; hd[0]=S->hand[0]; hd[1]=S->hand[1];
+            smp=S->inSamples; handTime=S->inTime;
+        })) return;
+        head=S->head; hv=S->poseValid; headTime=S->displayTime;
+        throwRoom=(u32)S->hostRecenterSeq;
+        gotHands=true;
+    });
+    if (!gotPose || !gotHands) { choicePad.interrupt();horseCharge={};cinematicMenu.reset();return padPresent(); }
+    // An older host may still publish separately. Never grant a pickup
+    // using a head from another sample or replay that squeeze on a later one.
+    const bool gotHead=headTime==handTime;
     if(tutorial_trace::active()){auto &r=tutorial_trace::raw;r.valid=true;r.active=act;r.samples=(uint64_t)smp;r.readAt=GetTickCount64();
         for(int h=0;h<2;++h){r.axes[h*2]=hd[h].stick[0];r.axes[h*2+1]=hd[h].stick[1];r.buttons[h]=hd[h].buttons;}}
     GvHand physical[2]={hd[0],hd[1]};
+    const auto choice=ChoicePad::current();
+    const bool choiceActive=choice!=ChoicePad::Other;
+    if(choiceActive)ctxFlat=false;
     static input_context::MenuRelease menuRelease;
     if(menuReleaseEnabled)for(unsigned h=0;h<2;++h)hd[h].buttons=menuRelease.filter(h,hd[h].buttons,ctxFlat,
         !ctxFlat&&wasFlat,GV_BTN_PRIMARY|GV_BTN_SECONDARY|GV_BTN_MENU|GV_BTN_STICK);
@@ -1016,7 +1313,6 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
     { const int h = simWgH.load(); const u64 tn = nowMs(); if ((h == 0 || h == 1) && tn < simWgUntil.load()) { const float t = (float)(tn - simWgT0.load()) * 0.001f, w = 6.2831853f * simWgHz.load(), a = simWgCm.load() * 0.01f;
         const float dx = a * sinf(w * t), dy = 0.5f * a * sinf(2.0f * w * t); hd[h].grip.p[0] += dx; hd[h].grip.p[1] += dy; hd[h].aim.p[0] += dx; hd[h].aim.p[1] += dy; } }
     { const u64 tn = nowMs(); if (tn < simXyUntil.load()) hd[0].buttons |= simXyBtn.load() == 2 ? GV_BTN_SECONDARY : GV_BTN_PRIMARY; }
-    const bool gotHead=gvRead(&S->poseSeq, [&] { head = S->head; hv = S->poseValid; headTime=S->displayTime; });
     hapHoldTick(nowMs());   // 0.22.112 a held pulse's end: the hand back to the game's rumble
     static LONG64 lastSmp = -1; static u64 lastSmpT = 0; const u64 now = nowMs();
     const bool freshInput=smp!=lastSmp;
@@ -1025,12 +1321,16 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
     if(live && freshInput)promptHandActivity(physical,now);
     if(tutorial_trace::active()){tutorial_trace::raw.live=live;tutorial_trace::raw.age=now-lastSmpT;}
     const bool childCinematic=cinematicInput();
+    // Update before menus, scripted actions and button filters can turn a
+    // held squeeze into a reported zero. The same poll may reach multiple
+    // item machines, but no later poll can reuse a rejected edge.
+    const unsigned itemPress=itemGrips.read(hd,live,freshInput,now,bowCfg.gripOn,bowCfg.gripOff);
     const bool tracked=gotHead&&hv&&(physical[0].poseValid&5)==5&&(physical[1].poseValid&5)==5;
     const bool nearHead=tracked&&dist(physical[0].grip.p,head.p)<=cfg.headM&&dist(physical[1].grip.p,head.p)<=cfg.headM;
-    // A writer can momentarily own the pose block. Keep the existing hold
-    // across that read without counting a new sample; a 250 ms gap cancels it.
+    // Keep the camera hold across a split legacy publication without
+    // counting a new sample. A 250 ms gap cancels it.
     const auto camera=live&&!gotHead ? manual_third_person::HoldResult{cameraHold.timing||cameraHold.release,false,false}
-        : cameraHold.step(now,freshInput&&live,live&&tracked&&!ctxFlat&&!childCinematic&&canSwitchCamera(),
+        : cameraHold.step(now,freshInput&&live,live&&tracked&&!choiceActive&&!ctxFlat&&!childCinematic&&canSwitchCamera(),
         nearHead,physical[0].trigger,physical[1].trigger);
     if(camera.consume)for(auto &hand:hd){hand.trigger=0;hand.buttons&=~(u32)GV_BTN_TRIGGER;}
     if(camera.pulse)for(int h=0;h<2;++h)pulse(h,.55f,75);
@@ -1059,13 +1359,13 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
     }
     const bool padOnly=manualThird();
     const bool ridingNow = g_jinMode.load(std::memory_order_relaxed) == 15;
-    if (!live || ctxFlat || padOnly || childCinematic || activityBody() || camera.consume || !cfg.ltStandoff)
+    if (!live || ctxFlat || padOnly || childCinematic || choiceActive || activityBody() || camera.consume || !cfg.ltStandoff)
         standoffTrigger.interrupt(!live || physical[0].trigger > .6f);
-    if (!ridingNow || !live || ctxFlat || childCinematic || activityBody()) horseCharge={};
+    if (!ridingNow || !live || ctxFlat || childCinematic || choiceActive || activityBody()) horseCharge={};
     struct ScenePress { const XINPUT_GAMEPAD &g; u32 raw; bool on, flat, cine; ~ScenePress() { if (on) scenePressNote(raw, flat, cine, g.wButtons); } } scenePress{g, hd[0].buttons & (u32)(GV_BTN_PRIMARY | GV_BTN_SECONDARY), live, ctxFlat, childCinematic};   // 22 Nov
     cinematicMenu.context(live&&!ctxFlat&&childCinematic,now);
-    const bool contactAllowed[2]={live&&!padOnly&&!ctxFlat&&!childCinematic&&!activityBody()&&(hd[0].poseValid&5)==5,
-                                  live&&!padOnly&&!ctxFlat&&!childCinematic&&!activityBody()&&(hd[1].poseValid&5)==5};
+    const bool contactAllowed[2]={live&&!padOnly&&!ctxFlat&&!childCinematic&&!choiceActive&&!activityBody()&&(hd[0].poseValid&5)==5,
+                                  live&&!padOnly&&!ctxFlat&&!childCinematic&&!choiceActive&&!activityBody()&&(hd[1].poseValid&5)==5};
     contactFeedbackTick(now,contactAllowed);
     static vive_wand::Press wandPress[2];
     vive_wand::Click wandClick[2];
@@ -1079,6 +1379,7 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
     everActive = true; nActive++;
     S->padPollMs = static_cast<LONG64>(now);
     if(padOnly){
+        choicePad.interrupt();
         // Use the unmodified controller samples. Touch gestures and head-relative
         // locomotion have no ownership of the native gamepad in this view.
         float lx=physical[0].stick[0],ly=physical[0].stick[1];
@@ -1110,7 +1411,7 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
         wasFlat=ctxFlat;ovPublish(atHeadWas,false);
         return true;
     }
-    const bool nativeActivity=activityBody()&&!ctxFlat;
+    const bool nativeActivity=choiceActive||(activityBody()&&!ctxFlat);
     const bool nativeInput=nativeActivity||(childCinematic&&!ctxFlat);
     // These contexts return before turning. Remember a live neutral stick so
     // the first fresh gameplay deflection works; a carried hold stays disarmed.
@@ -1132,7 +1433,10 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
     }
     if(!ctxFlat&&!nativeInput&&sceneFacingPending.load()&&gameplayFacingReady()&&sceneFacingPending.exchange(false))alignViewToGame();
     wasFlat = ctxFlat; if (!ctxFlat && flatArmReset) *flatArmReset = false;   // 0.22.120 the next flat context starts its held-input check afresh
-    gvWriteBegin(&S->ovSeq);S->ovActivity=nativeActivity?(u32)g_activityMode.load():0;gvWriteEnd(&S->ovSeq);
+    u32 overlayActivity=nativeActivity?(u32)g_activityMode.load():0;
+    if(overlayActivity==scripted_activity::Bamboo&&g_standReadRight.load(std::memory_order_relaxed))
+        overlayActivity|=scripted_activity::readFromRight;
+    gvWriteBegin(&S->ovSeq);S->ovActivity=overlayActivity;gvWriteEnd(&S->ovSeq);
     // Wands have a single trackpad per hand. Use the same centre click and
     // left-grip menu chord as manual third person. Scripted prompts also
     // accept the existing outer-pad click with its native stick-click bit.
@@ -1148,7 +1452,15 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
         }else if(nativeInput)hand.buttons|=GV_BTN_PRIMARY;
     }
     static scripted_activity::InputGate activityGate;
-    const bool activityChanged=activityGate.transition(nativeInput);
+    // A cinematic and a question can both own native input. Quarantine
+    // held keys even when the old and new contexts are both native.
+    const bool choiceChanged=choicePad.transition(choice);
+    const bool activityChanged=activityGate.transition(nativeInput)||choiceChanged;
+    if(choiceChanged && nativeInput)activityGate.entering=true;
+    // Frame is a profile marker, never a press. The gate quarantines held
+    // action bits, so remember the profile before it filters this sample.
+    const bool frameLeft=(hd[0].buttons&GV_BTN_FRAME_PAD)!=0;
+    const bool frameRight=(hd[1].buttons&GV_BTN_FRAME_PAD)!=0;
     for(int h=0;h<2;h++)activityGate.filter(h,activityChanged,hd[h].buttons,hd[h].trigger,hd[h].squeeze);
     if(activityChanged){cinematicMenu.reset();cancelContextActions();forceUntil=0;forceMask=0;guardButtonUntil=0;prevBtn[0]=prevBtn[1]=0;trigWas[0]=trigWas[1]=false;headingReset=true;}
     if(nativeInput) {
@@ -1163,7 +1475,15 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
         }
         // Native activity prompts use gamepad A/B/X/Y, not combat shortcuts.
         const u32 b0=hd[0].buttons,b1=hd[1].buttons;
-        if(b1&GV_BTN_PRIMARY)g.wButtons|=XB_A;if(b1&GV_BTN_SECONDARY)g.wButtons|=XB_B;
+        // In native activities the host also supplies the real Frame buttons.
+        // B, X and Y share one Touch alias. Never OR that B alias into a
+        // native X/Y press. Use filtered per-button bits even on overlap.
+        if(nativeActivity && frameRight)
+            g.wButtons|=(b1>>16)&(XB_A|XB_B|XB_X|XB_Y|XB_RB|XB_START);
+        else {
+            if(b1&GV_BTN_PRIMARY)g.wButtons|=XB_A;if(b1&GV_BTN_SECONDARY)g.wButtons|=XB_B;
+        }
+        if(nativeActivity && frameLeft)g.wButtons|=(b0>>16)&XB_LB;
         if(b0&GV_BTN_PRIMARY)g.wButtons|=XB_X;if(b0&GV_BTN_SECONDARY)g.wButtons|=XB_Y;
         if((b0|b1)&GV_BTN_MENU)g.wButtons|=XB_START;
         g.bLeftTrigger=(BYTE)(255.f*fmaxf(0.f,fminf(1.f,hd[0].trigger)));
@@ -1179,17 +1499,22 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
         // CAnimLadder owns the body, but its native ascent/descent still needs
         // the left stick. This branch returns before ordinary locomotion; keep
         // ladder axes unrotated by headset/camera yaw and use the same deadzone.
-        if(ladderBody()){
+        if(!choiceActive && ladderBody()){
             float ls[2];radial(hd[0].stick,cfg.dead,ls);
             g.sThumbLX=axis(ls[0]);g.sThumbLY=axis(ls[1]);
         }
-        if(nativeActivity&&g_activityMode.load()==scripted_activity::Haiku){
-            float rs[2];radial(hd[1].stick,cfg.dead,rs);
-            if(fabsf(rs[0])+fabsf(rs[1])>.05f){g.sThumbRX=axis(rs[0]);g.sThumbRY=axis(rs[1]);}
-            else if(headYawOk.load()&&gameYawOk.load()){
-                // Drive native scenery selection, never overwrite the tracked view.
-                g.sThumbRX=axis(-scripted_activity::gazeAxis(wrap180(headYawNow.load()-gameYaw.load())));
-                g.sThumbRY=axis(scripted_activity::gazeAxis(headPitchNow.load()-gamePitch.load())*bowPitchSign);
+        if(choice==ChoicePad::Haiku && !haikuGazeInput())
+            choicePad.fallback(g,head.q,gotHead&&hv,throwRoom);
+        else choicePad.centered=false;
+        if(nativeActivity && g_activityMode.load()==scripted_activity::Bamboo){
+            static u32 prevL=0,prevR=0,prevMapped=0;static unsigned notes=0;
+            if(activityChanged)prevL=prevR=prevMapped=0;
+            const u32 left=b0&(0xffff0000u|GV_BTN_PRIMARY|GV_BTN_SECONDARY);
+            const u32 right=b1&(0xffff0000u|GV_BTN_PRIMARY|GV_BTN_SECONDARY);
+            if(notes<160 && (left!=prevL||right!=prevR||g.wButtons!=prevMapped)){
+                ++notes;prevL=left;prevR=right;prevMapped=g.wButtons;
+                logf("activity pad: Frame=%d/%d filtered L=%08x R=%08x mapped=%04x LT=%u RT=%u",frameLeft,frameRight,
+                    (unsigned)left,(unsigned)right,(unsigned)g.wButtons,(unsigned)g.bLeftTrigger,(unsigned)g.bRightTrigger);
             }
         }
         lastPoll=now;return true;
@@ -1336,8 +1661,9 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
     const bool quietLeftSecondary = quietY() && !ctxFlat; bool lsecAssn = false, consumedAssnY=false, selectionY=false;   /* 0.22.244 (owner, 16 Nov: "Y isn't working in menus now"): the quiet flag is set by the katana tick, which stands still in a menu - a flag left on from the gameplay before it silenced Y there. Never in the flat context */   /* 0.22.235 this pad build's left Y is an assassination press with the katana drawn */
     {   // 0.22.246 (owner, 16 Nov: "instead of Y triggering chain assassination, why not have X trigger regular assassination and Y trigger chain if available - thus,
         // when the assassination prompt is up, X doesn't heal or pull up the item wheel like it normally does"): an X press that begins while the game offers an
-        // assassination is the assassination - the game's X (Square), the arms to the game's animation - from its edge to its release; the wheel never sees it
+        // assassination is the assassination - the game's X (Square) from its edge to its release. Arm ownership waits for the native launch.
         const bool xNow = btn(0, GV_BTN_PRIMARY); static bool xW = false; const u64 tx = GetTickCount64(); const bool xMode = assnX.load() != 0 && assnOn.load() != 0 && !ctxFlat;
+        if(ctxFlat)assnArmsRequested=0;
         const auto offers=readAssnOffers(tx);
         // During native selection X is not a new opener. The Dec 13 X press
         // overwrote the chain target and also blocked later attempts at Y.
@@ -1345,7 +1671,13 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
             chainXHeld=xMode && offers.selecting && !bowHeld.load();
             assnXHeld=xMode && !chainXHeld && offers.first && (!offers.following || offers.first!=assnPressTarget.load());
             promptXHeld = !assnXHeld && useAnimNow(ctxFlat); if (promptXHeld) { const u64 n = ++nPromptXY; if (n <= 40) logf("controls: the left X button while Jin uses something in the world (mode 7) -> the game's X (no wheel, no heal) (%llu so far; use_prompt_xy)", (unsigned long long)n); }
-            if (assnXHeld) { beginAssn(offers.first,tx,false); if (!bowHeld.load()) animHold(1); const u64 n = ++nAssnX; if (n <= 40) logf("controls: the left X button while the game offers an assassination -> the assassination (the game's X; no heal, no wheel) (%llu so far)", (unsigned long long)n); } }
+            if (xMode && !assnXHeld && !chainXHeld && !promptXHeld && (offers.markedBelow || offers.xLabel || offers.yLabel)){
+                static unsigned misses=0;
+                if(++misses<=40)logf("ASSN: X no opener, lower marker %d labels X %d Y %d following %d mode %d",
+                    int(offers.markedBelow),int(offers.xLabel),int(offers.yLabel),int(offers.following),g_jinMode.load());
+            }
+            if (assnXHeld && offers.elevated)logf("ASSN: X via live native label and marked lower target %p",(void*)offers.first);
+            if (assnXHeld) { beginAssn(offers.first,tx,false,!bowHeld.load()); const u64 n = ++nAssnX; if (n <= 40) logf("controls: the left X button while the game offers an assassination -> requested (the game's X, no heal or wheel) (%llu so far)", (unsigned long long)n); } }
         if (!xNow || ctxFlat) { assnXHeld = false; promptXHeld = false; chainXHeld=false; } xW = xNow; if (assnXHeld || promptXHeld) g.wButtons |= XB_X; }
     if (btn(0, GV_BTN_PRIMARY) && !assnXHeld && !promptXHeld && !chainXHeld) apply(cfg.out[C_LPRIMARY].m, g); { const bool secNow = btn(0, GV_BTN_SECONDARY) && !stanceY() && !stSwHeld;   /* 30 Nov: a stance-switch press is nothing else */ static bool secW = false; const u64 tc = GetTickCount64(); const bool secEdge = secNow && !secW;
         static bool swallowed=false;
@@ -1376,12 +1708,12 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
             // Leave target choice to the native selector. No face request,
             // fabricated target, queued press or automatic retry.
             selectionPress=tc;
-            animHold(1); ++nChainY;
+            ++nChainY;   // ownership is already bound to the live selector
             logf("controls: Y -> native chain selection (marker %p, game selects target)",(void*)offers.first);
         }
         if (secEdge && xMode && chainNow && !promptYHeld && !bowHeld.load()) {
-            heldChain=offers.chain; beginAssn(heldChain,tc,true);
-            animHold(1);
+            if(offers.elevated)logf("ASSN: Y via live native chain label and marked lower target %p",(void*)offers.chain);
+            heldChain=offers.chain; beginAssn(heldChain,tc,true,true);
             ++nChainY; logf("controls: Y -> chain assassination on %p (native chain label and living target)",(void*)heldChain);
         }
         if(!selectNow || !secNow || tc<selectionPress || tc-selectionPress>=100) selectionPress=0;
@@ -1389,12 +1721,12 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
         assnYTri=selectionY || (aOn && xMode && secNow && heldChain && (secEdge ? offers.chain==heldChain : offers.held==heldChain));
         if (!assnYTri || selectionPress) heldChain=0;
         const int ar=aOn && !xMode && !selectNow ? ay.step(secNow,secEdge,offerNow,chainNow || continuingAlternate,tc,assnDoubleMs.load()) : 0;
-        if (ar==2 && chainNow && (secEdge || ay.pulsed)) { alternateChain=offers.chain; beginAssn(offers.chain,tc,true); }
-        lsecAssn=(ar==1 || (ar==2 && secNow)) && quietLeftSecondary;
+        if (ar==2 && chainNow && (secEdge || ay.pulsed)) { alternateChain=offers.chain; beginAssn(offers.chain,tc,true,!bowHeld.load()); }
+        lsecAssn=ar==1 || (ar==2 && secNow);
         consumedAssnY=swallowed;
-        if (secEdge && ar==1) { beginAssn(offers.first,tc,false); const u64 n = ++nAssnY; if (n <= 40) logf("controls: the left Y button while the game offers an assassination (%s) -> its usual output, the assassination (%llu so far)", quietLeftSecondary ? "Y otherwise quiet" : "Y not quiet", (unsigned long long)n); }
+        if (secEdge && ar==1) { beginAssn(offers.first,tc,false,!bowHeld.load() && (cfg.out[C_LSECONDARY].m & OX_ANIMS)); const u64 n = ++nAssnY; if (n <= 40) logf("controls: the left Y button while the game offers an assassination (%s) -> its usual output, the assassination (%llu so far)", quietLeftSecondary ? "Y otherwise quiet" : "Y not quiet", (unsigned long long)n); }
         if (aOn && ay.dbl) { const u64 n = ++nAssnDouble; if (n <= 40) logf("controls: the left Y button tapped twice - Triangle (the chain assassination) is sent as soon as the game offers the chain, for up to %llu ms (%llu so far)", (unsigned long long)(ay.wantUntil > tc ? ay.wantUntil - tc : 0), (unsigned long long)n); }
-        if (aOn && ay.pulsed) { if (!bowHeld.load()) animHold(1); const u64 n = ++nAssnChain; if (n <= 40) logf("controls: the double tap -> Triangle (the chain assassination, press %d of 3 at most; %s)", ay.pulses, "the game's prompt on another enemy"); }
+        if (aOn && ay.pulsed) { const u64 n = ++nAssnChain; if (n <= 40) logf("controls: the double tap -> Triangle (the chain assassination, press %d of 3 at most; %s)", ay.pulses, "the game's prompt on another enemy"); }
         if (assnYTri) g.wButtons |= XB_Y;
         else if (ar==2 && (chainNow || continuingAlternate)) { g.wButtons |= XB_Y; if (secEdge) { nChainY++; logf("controls: the assassinate button -> Triangle (the chain assassination, %s)", "the game's prompt on another enemy"); } }
         else if (secNow && ctxFlat) apply(cfg.menuLSecondary.m & ~(u32)(OX_WHEEL | OX_HUD | OX_RECENTER | OX_ANIM | OX_ANIMS), g);   // 0.22.244 a menu / the map: Quest Y = the game's Y
@@ -1404,8 +1736,8 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
             else if (secEdge) {
                 if (!consumedAssnY) assnWhy=1;
                 const u64 n=++nYQuiet;
-                if (n<=40 || offers.following) logf("controls: Y ignored (no live %s offer, marker %p, previous %p, mode %d)",
-                    xMode ? "chain" : "assassination", (void*)offers.first,(void*)assnPressTarget.load(),g_jinMode.load());
+                if (n<=40 || offers.following) logf("controls: Y ignored (no live %s offer, marker %p, previous %p, mode %d) lower marker %d labels X %d Y %d",
+                    xMode ? "chain" : "assassination", (void*)offers.first,(void*)assnPressTarget.load(),g_jinMode.load(),int(offers.markedBelow),int(offers.xLabel),int(offers.yLabel));
             }
         }
         secW = secNow; } if (btn(0, GV_BTN_MENU)) apply(cfg.out[C_LMENU].m, g);
@@ -1413,7 +1745,7 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
     { static bool dW = false; const bool dN = !ctxFlat && (g.wButtons & XB_B) != 0; if (dN && !dW) g_dodgeAt = GetTickCount64(); dW = dN; }   // 22 Nov: the dodge press in play (flank_rule.h: a dodge, then a blow not from the enemy's front)
     {   // 0.18.9: press edges of outputs that hand Jin's arms to the game's animation (anim / anim_short)
         static const struct { int h; u32 bit; int c; } eb[] = {{0, GV_BTN_PRIMARY, C_LPRIMARY}, {0, GV_BTN_SECONDARY, C_LSECONDARY}, {1, GV_BTN_PRIMARY, C_RPRIMARY}, {1, GV_BTN_SECONDARY, C_RSECONDARY}};
-        for (auto &x : eb) if ((hd[x.h].buttons & x.bit) && !(prevBtn[x.h] & x.bit) && !(x.c == C_LPRIMARY && (assnXHeld || promptXHeld || chainXHeld)) && !(x.c == C_LSECONDARY && (assnYTri || promptYHeld || stanceY() || stSwHeld || ((consumedAssnY || quietLeftSecondary) && !lsecAssn)))) { const u32 m = cfg.out[x.c].m; if (!bowHeld.load()) { if (m & OX_ANIM) animHold(0); if (m & OX_ANIMS) animHold(1); }   /* 0.19.63 (owner, v66: "when switching bows ... gets rid of VR arm control"): the bow switch (Y) is no takedown */ if (x.c == C_RSECONDARY) animMoved(); }
+        for (auto &x : eb) if ((hd[x.h].buttons & x.bit) && !(prevBtn[x.h] & x.bit) && !(x.c == C_LPRIMARY && (assnXHeld || promptXHeld || chainXHeld)) && !(x.c == C_LSECONDARY && (assnYTri || promptYHeld || stanceY() || stSwHeld || lsecAssn || consumedAssnY || quietLeftSecondary))) { const u32 m = cfg.out[x.c].m; if (!bowHeld.load()) { if (m & OX_ANIM) animHold(0); if (m & OX_ANIMS) animHold(1); }   /* 0.19.63 (owner, v66: "when switching bows ... gets rid of VR arm control"): the bow switch (Y) is no takedown */ if (x.c == C_RSECONDARY) animMoved(); }
         if (ls[0] * ls[0] + ls[1] * ls[1] > 0.25f) animMoved();
     }
     // 0.19.17 (owner: "make the heal button (B) work for getting the player revived when dead"): the game's Iron Will (a lethal blow survived for
@@ -1527,7 +1859,9 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
         bool &wPrev = wheelPrevious; u64 &wAt = wheelPressedAt; if (wheelHeld && !wPrev) wAt = now;
         if (!wheelHeld && wPrev && !wheel.open && !wheel.used && now - wAt < (u64)cfg.wheelHoldMs && cfg.wheelTap.m) {
             wheel.tapMask = cfg.wheelTap.m & ~(u32)(OX_RECENTER | OX_HUD | OX_WHEEL | OX_ANIM | OX_ANIMS); wheel.tapStart = now; wheel.tapUntil = now + 150; pulse(wheelHand < 0 ? 0 : wheelHand, 0.35f, 25);
-            if (bowHeld.load() && blowOnCfg) { blowSel.xPress(GetTickCount64()); blowgunOn = blowSel.on; logf("controls: quick press of the wheel button with the bow up -> the game's L2 + D-pad down: the BLOWGUN now"); }   /* 0.22.67 (blow::Sel): the game's D-pad down while aiming is always the blowgun */
+            if (bowHeld.load() && blowOnCfg && pouchOwnsSelection(now)) {
+                wheel.tapMask=0;wheel.tapUntil=0;
+            } else if (bowHeld.load() && blowOnCfg) { blowSel.xPress(GetTickCount64()); blowgunOn = blowSel.on; logf("controls: quick press of the wheel button with the bow up -> the game's L2 + D-pad down: the BLOWGUN now"); }   /* 0.22.67 (blow::Sel): the game's D-pad down while aiming is always the blowgun */
             else logf("controls: quick press of the wheel button -> heal"); }
         wPrev = wheelHeld; if (wheelHeld && now - wAt < (u64)cfg.wheelHoldMs) wheelHeld = false; else if (!wheelHeld) wPrev = false; }
     if (ghostLock.load() && wheelHeld) { wheelHeld = false; static u64 told = 0; if (now - told > 3000) { told = now; logf("controls: the item wheel stays shut - Ghost Stance (your katana only until it ends)"); } }   // 0.22.64 (owner: nothing else until it runs out)
@@ -1582,7 +1916,8 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
     if (gameCam) { snap.on = false; catching = false; turnArmed = fabsf(rs[0]) < 0.35f; if (!stickBusy && !actionStickBusy(now)) { g.sThumbRX = axis(rs[0]); g.sThumbRY = axis(rs[1]); } nGameCamPolls++; }
     else if (bowHeld.load() && !stickBusy) { static bool aArmed = true; const float m = fmaxf(fabsf(rs[0]), fabsf(rs[1]));
         if (m < 0.35f) aArmed = true;
-        else if (aArmed && m > 0.7f) { aArmed = false; bowArrowDir = bowStickButton(rs[0], rs[1]); bowArrowUntil = now + 90; nBowArrowType++; if (blowOnCfg && blowgunOn.load()) { dartL.forget(); dartItem = -1; blowEventAt = now; } else { arrowL.forget(); arrowItem = -1; }   /* 0.22.66 another ammo type: its item is not known until the next shot */
+        else if (aArmed && m > 0.7f && !pouchOwnsSelection(now) && !rangedLoadPending &&
+                (!rangedRestore.active||(!rangedRestore.start&&!ranged_slot::wrong(rangedRestore.last)))) { aArmed = false; bowArrowDir = bowStickButton(rs[0], rs[1]); bowArrowUntil = now + 90; nBowArrowType++; if (blowOnCfg && blowgunOn.load()) { dartL.forget(); dartItem = -1; blowEventAt = now; } else { arrowL.forget(); arrowItem = -1; }   /* 0.22.66 another ammo type: its item is not known until the next shot */
             logf("BOW: right stick %s -> the game's %s button (arrow type)", fabsf(rs[0]) >= fabsf(rs[1]) ? (rs[0] > 0 ? "right" : "left") : (rs[1] > 0 ? "up" : "down"), bowArrowDir == XB_B ? "B" : bowArrowDir == XB_X ? "X" : bowArrowDir == XB_Y ? "Y" : "A"); }
         turnArmed = false; }
     else if (!stickBusy) {
@@ -1658,10 +1993,14 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
       if ((bm & OX_RT) && g.bRightTrigger) { g.bRightTrigger = 0; nBlocked++; } if ((bm & OX_LT) && g.bLeftTrigger) { g.bLeftTrigger = 0; nBlocked++; } }
     // Separate the pre-equipment modifier from long-bow Right until
     // all selections have been resolved. Camera gating above sees both.
-    const bool earlyRight=(g.wButtons&XB_RIGHT)!=0;
+    bool earlyRight=(g.wButtons&XB_RIGHT)!=0;
     g.wButtons&=(WORD)~XB_RIGHT;
     bow::In bi{};
     if (bowOn || ridingNow) {
+        bi.bodyYawOffset=itemBodyOffset(now);
+        const bool freeForBow=thrLeftFree.load() && !thrHeld[0].load() && !thrHeld[1].load();
+        for (int h=0;h<2;++h)
+            bi.permitPress[h]=(itemPress&(1u<<h)) && freeForBow && gotHead;
         for (int k=0;k<3;++k) bi.head[k]=head.p[k];
         for (int k=0;k<4;++k) bi.headQ[k]=head.q[k];
         for (int h=0;h<2;++h) {
@@ -1689,9 +2028,12 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
             bowCtrlFwd[0] = -(2 * (x * z + w * y)); bowCtrlFwd[1] = -(2 * (y * z - w * x)); bowCtrlFwd[2] = -(1 - 2 * (x * x + y * y)); }   // 0.19.78 -Z: the bow is posed from it
         int invNow[ammo::N_ITEMS]; {   // 0.22.66 (docs/OPEN_ISSUES_0_22_6x.md §3; ammo.h): the bow's / blowgun's ammo item, learned from the game's payment after our shot; its count from the inventory
             static u64 seenSeq = 0; const u64 sq = paySeq.load(); if (sq != seenSeq) { seenSeq = sq; const int it = payItem.load(), am = payAmt.load(); const u64 at = payAt.load(); const bool bl = blowOnCfg && blowgunOn.load() != 0;
-                if ((bl ? dartL : arrowL).paid(it, am, at)) { (bl ? dartItem : arrowItem) = it; logf("AMMO: the %s shoots inventory item %d (%d left after this shot)", bl ? "blowgun" : "bow", it, invCnt[it].load()); } }
+                // Never learn the inventory cost of a pouch item as an arrow or dart.
+                bool pouchPayment=false;
+                for(int k=1;k<GW_N;++k)pouchPayment|=it==gwInfo[k].item;
+                if (!pouchPayment && (bl ? dartL : arrowL).paid(it, am, at)) { (bl ? dartItem : arrowItem) = it; logf("AMMO: the %s shoots inventory item %d (%d left after this shot)", bl ? "blowgun" : "bow", it, invCnt[it].load()); } }
             const bool fresh = invAt.load() && now - invAt.load() < 1000; for (int k = 0; k < ammo::N_ITEMS; k++) invNow[k] = fresh ? invCnt[k].load() : -1; }
-        bi.lTrig = hd[0].trigger; bi.yBtn = (hd[0].buttons & GV_BTN_SECONDARY) != 0; bi.allowed = !ctxFlat && hv && bowAllowed.load() != 0; bi.longbow = bowLong.load() != 0; bi.dt = dt; bi.haveBow = bowUnlocked.load() == 1; bi.arrows = arrowL.count(invNow) >= 0 ? arrowL.count(invNow) : bowArrows.load(); { static u64 seenGs = 0; const u64 gs = bowGameShotAt.load(); bi.gameShot = gs != seenGs; seenGs = gs; }
+        bi.lTrig = hd[0].trigger; bi.yBtn = (hd[0].buttons & GV_BTN_SECONDARY) != 0 && !pouchOwnsSelection(now); bi.allowed = !ctxFlat && hv && bowAllowed.load() != 0; bi.longbow = bowLong.load() != 0; bi.dt = dt; bi.haveBow = bowUnlocked.load() == 1; bi.arrows = arrowL.count(invNow) >= 0 ? arrowL.count(invNow) : bowArrows.load(); { static u64 seenGs = 0; const u64 gs = bowGameShotAt.load(); bi.gameShot = gs != seenGs; seenGs = gs; }
         { const int g = gameBlowgun.load(); if (!gwReadingBusy(now) && blowSel.gameRead(g, now)) logf("BLOWGUN: the game's ranged weapon reading changed to the %s - not followed (0.22.109: your last X / Y decides; the mod keeps the %s)", g ? "blowgun" : "bow", blowSel.on ? "blowgun" : "bow"); }   /* 0.22.67 only a change (Jin+0x2618 is the last aimed) */
         const bool blowNow = blowOnCfg && blowgunOn.load() != 0; if (blowNow) bi.arrows = 0;   // 0.22.65 the blowgun: no arrows over the right shoulder, no string, no draw - its own machine below
         bow::Out bo; const bool wasHeld = bowSys.bowSt == bow::B_HELD, wasDrawn = bowSys.arrow == bow::A_NOCKED && bowSys.draw >= bowCfg.fireMin; bowSys.step(bi, bowCfg, bo);
@@ -1701,6 +2043,9 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
             for (int k = 0; k < 3; k++) { wi.mouth[k] = bi.head[k] + fwd[k] * blowMouthFwdM - upv[k] * blowMouthDownM; wi.headFwd[k] = fwd[k]; wi.tubeAxis[k] = bi.bowFwd[k]; wi.mouthpiece[k] = bi.hand[0][k] - bi.bowFwd[k] * blowPieceM; }
             wi.rTrig = hd[1].trigger; wi.rStick[0] = rs[0]; wi.rStick[1] = rs[1]; wi.darts = dartL.count(invNow); wi.held = blowNow && bowSys.bowSt == bow::B_HELD && bi.fwdOk; wi.allowed = bi.allowed; wi.dt = dt; wi.t = now;
             blowSys.step(wi, blowCfg, blo);
+            if(blo.fire && drawnInput!=ArmedRange::Tube){
+                blo.fire=false;blo.pulseL=blo.pulseR=0;blo.ev="release while ranged input was waiting";
+            }
             if (blo.ev && *blo.ev) logf("BLOWGUN: %s (breath %.0f %%)", blo.ev, 100.0f * blo.breath);
             if (blo.fire) { blowKickAt = now; blowKickBreath = blo.breath; }   // 0.22.112 the shot's kick
             blowBreathing = blowSys.breathing ? 1 : 0; blowBreathNow = blowSys.breath; blowBreathAt = blowSys.breathAt;
@@ -1716,6 +2061,9 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
                   (unsigned long long)nBlowShots.load(), (unsigned long long)nBlowLetOut.load(), blowRollDeg.load(), blowFlip.load(), blowAlongCm.load(), blowUpCm.load(), blowAutoDeg.load(), blowHandDeg.load(), (unsigned long long)nBlowHandKept.load(), (unsigned long long)nBlowWristFixed.load(), blowWristCm.load(),
                   blowTubeDrawnOk.load() ? 57.2958f * acosf(fmaxf(-1.0f, fminf(1.0f, blowTubeDrawn[0].load() * wi.tubeAxis[0] + blowTubeDrawn[1].load() * wi.tubeAxis[1] + blowTubeDrawn[2].load() * wi.tubeAxis[2]))) : -1.0f,
                   57.2958f * asinf(fmaxf(-1.0f, fminf(1.0f, blowTubeDrawn[1].load()))), 57.2958f * asinf(fmaxf(-1.0f, fminf(1.0f, wi.tubeAxis[1])))); } } }
+        if(bo.fired && drawnInput!=ArmedRange::Bow){
+            bo.fired=false;bo.pulseHand=-1;bo.ev="draw released while ranged input was waiting";
+        }
         if (bo.ev) { logf("BOW: %s", bo.ev); if (bowSys.bowSt == bow::B_HELD && !wasHeld) nBowTaken++; if (bowSys.arrow == bow::A_HAND && bo.pulseHand == 1) bowArrowTakenAt = now; }   /* 0.22.27 the arrow-count scan's before-picture */
         if (bo.fired) { nBowShots++; logf("BOW: shot at %.0f %% of the draw (%s)", 100.0f * (bowDraw.load()), bowLong.load() ? "long bow" : "half bow"); }
         if (bo.pulseHand >= 0) { if (!wasHeld && bowSys.bowSt == bow::B_HELD) pulseGrab(bo.pulseHand, bo.pulseAmp, (u32)bo.pulseMs); else pulse(bo.pulseHand, bo.pulseAmp, (u32)bo.pulseMs); if (bo.pulseBoth) pulse(1 - bo.pulseHand, bo.pulseAmp, (u32)bo.pulseMs); }   /* 0.22.33 the draw's tension in both hands */
@@ -1749,8 +2097,7 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
             AcquireSRWLockExclusive(&bowUiLock);bowUi.valid=bowAimOk.load()!=0;
             memcpy(bowUi.direction,aS,sizeof bowUi.direction);ReleaseSRWLockExclusive(&bowUiLock);
  }
-        if (loadBowLazy.exchange(0)) { gwGameSel = -1; gwBowFixAt = 0; }   // 0.22.104 after a load the game's ranged slot is not known to hold your bow: fixed at the next raise
-        { static bool aimWas = false; if (bo.aimHold && !aimWas && gwGameSel) gwBowFixAt = now; if (!bo.aimHold && gwBowFixAt && gwGameSel) gwBowFixAt = 0; aimWas = bo.aimHold; }   // 0.22.99 a raise: put the bow back first (again next raise if let go early)
+        if(loadBowLazy.exchange(0)){rangedLoadPending=true;gwGameSel=-1;rangedRestore.stop(rangedChannel);}
         bowHeld = bo.aimHold ? 1 : 0; bowDraw = bo.draw; bowArrowSt = bowSys.arrow;
         if (bo.aimHold && S) S->bowHeldMs = (LONG)(u32)GetTickCount64();   // 0.22.27 (owner: "make sure the forearm HUD doesn't appear when holding the bow"; shared v23): the host keeps the forearm panel off
         static u64 bowHeldFrom = 0; if (!bo.aimHold) bowHeldFrom = 0;   /* 29 Nov when your bow came up (the aim re-press below) */
@@ -1775,15 +2122,18 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
               if (away && repAt && t - repAt < 130) { g.bLeftTrigger = 0; g.bRightTrigger = 0; } }
             if (blowNow) { g.bRightTrigger = blo.rtHold ? 255 : 0; if (now < blowL2DropUntil) g.bLeftTrigger = 0; }   // 0.22.65 the blowgun: R2 is the breath, an early let-out takes the game's aim again
             if (now < bowTapR3Until) g.wButtons |= XB_R3;
-            if (now < bowTapSwUntil) g.wButtons |= (WORD)bowSwitchDir;
-            if (now < bowArrowUntil) g.wButtons |= (WORD)bowArrowDir;   // 0.19.77 the right stick's arrow type (0.19.78 a face button)
-            if (gwBowFixAt) {   // 0.22.99 the game's THROW slot holds a ghost weapon: the bow / blowgun selected back now that you raised it (R2 off till done)
-                bool rOff = false, done = false; const u32 bt = bowFixButtons(gwBowFixAt, now, blowNow ? (u32)XB_DOWN : (u32)(bowLong.load() ? bowLongDir : bowHalfDir), rOff, done);
-                g.wButtons |= (WORD)bt; if (rOff) g.bRightTrigger = 0; if (done && gwGameSel) { gwGameSel = 0; nGwBowFix++; logf("THROW: the game's ranged weapon set back to your %s as you raised it (the THROW slot held a ghost weapon)", blowNow ? "blowgun" : bowLong.load() ? "long bow" : "half bow"); }
-                if (!rOff) gwBowFixAt = 0; } }
+            const bool selecting=now<bowTapSwUntil;
+            if(selecting)g.wButtons|=(WORD)bowSwitchDir;
+            const bool manual=selecting || (blowNow && now<wheel.tapUntil && (wheel.tapMask & XB_DOWN));
+            const bool inhibit=restoreShoulder(shoulderScope,now,g.bLeftTrigger>=128,manual,blowNow,g,earlyRight);
+            drawnInput=!inhibit && g.bRightTrigger>=128 && g.bLeftTrigger>=128?
+                (blowNow?ArmedRange::Tube:ArmedRange::Bow):ArmedRange::None;
+            if(!inhibit && now<bowArrowUntil)g.wButtons|=(WORD)bowArrowDir;
+            else if(inhibit)bowArrowUntil=0;
+        }
     }
     {   // 0.22.71 bow_select_on_load: after a load, the game's L2 held 450 ms with the mod's bow's D-pad tapped from 150 to 300 ms - the bow selected (not drawn: no R2)
-        const u64 lb = loadBowAt.load(); if (lb && now >= lb && now - lb < 450) { gwGameSel = 0; gwBowFixAt = 0; if (thrHudUntil.load() < lb + 1500) thrHudUntil = lb + 1500; g.bLeftTrigger = 255;   /* 0.22.101 (owner: "whenever I load into the game, the bow HUD pops up") the HUD off through it */ g.bRightTrigger = 0; if (now - lb >= 150 && now - lb < 300) g.wButtons |= (WORD)(bowLong.load() ? bowLongDir : bowHalfDir); } }
+        const u64 lb = loadBowAt.load(); if (lb && !bowHeld.load() && !thrHeld[0].load() && !thrHeld[1].load() && !aimedReleaseBusy(now) && now >= lb && now - lb < 450) { gwGameSel = 0; if (thrHudUntil.load() < lb + 1500) thrHudUntil = lb + 1500; g.bLeftTrigger = 255;   /* 0.22.101 (owner: "whenever I load into the game, the bow HUD pops up") the HUD off through it */ g.bRightTrigger = 0; if (now - lb >= 150 && now - lb < 300) g.wButtons |= (WORD)(bowLong.load() ? bowLongDir : bowHalfDir); } }
     static LONG64 bowGestureSample=-1;
     const bool newBowGestureSample=smp!=bowGestureSample;
     if(newBowGestureSample)bowGestureSample=smp;
@@ -1811,12 +2161,12 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
               100.0f * (ref[1] - gi.hand[0][1]), 100.0f * ((gi.hand[0][0] - ref[0]) * gi.fwd[0] + (gi.hand[0][2] - ref[2]) * gi.fwd[2]), 100.0f * (ref[1] - gi.hand[1][1]), 100.0f * ((gi.hand[1][0] - ref[0]) * gi.fwd[0] + (gi.hand[1][2] - ref[2]) * gi.fwd[2]), gi.handV[0], gi.handV[1],
               go.held ? "holding the bow" : go.why ? go.why : ""); } } } }
     if (thrOn) {   // 0.22.57 throwables (throw.h): stepped once per new pose snapshot, at the poses' own display time
-        static LONG64 thrSmp = -1; static int64_t t0 = 0; int64_t it = 0; gvRead(&S->inSeq, [&] { it = S->inTime; });
+        static LONG64 thrSmp = -1; static int64_t t0 = 0; const int64_t it=handTime;
         if (smp != thrSmp && it) { thrSmp = smp; if (!t0) t0 = it;
             thr::In ti{}; for (int k = 0; k < 3; k++) ti.head[k] = head.p[k]; for (int k = 0; k < 4; k++) ti.headQ[k] = head.q[k];
-            {   // the torso's facing in the room: the headset's level facing turned by the drawn body's yaw off the headset's (the game thread, fp::)
-                float f[3]; thr::headFwd(head.q, f); f[1] = 0; const float l = sqrtf(f[0] * f[0] + f[2] * f[2]); const u64 bt = thrBodyOffAt.load();
-                if (l > 1e-4f && bt && now - bt < 500) { const float a = thrBodyOff.load(), c = cosf(a), sn = sinf(a); const float x = f[0] / l, z = f[2] / l; ti.bodyFwd[0] = x * c + z * sn; ti.bodyFwd[2] = -x * sn + z * c; } }
+            grab_zone::bodyForward(head.q,itemBodyOffset(now),ti.bodyFwd);
+            for (int h=0;h<2;++h)
+                ti.permitPress[h]=(itemPress&(1u<<h)) && gotHead;
             for (int h = 0; h < 2; h++) { ti.valid[h] = (hd[h].poseValid & 1) != 0; for (int k = 0; k < 3; k++) ti.hand[h][k] = hd[h].grip.p[k]; ti.grip[h] = hd[h].squeeze; }
             ti.allowed = !pouchDuel && !ctxFlat && hv && thrAllowed.load() != 0 && !bowHeld.load(); ti.handFree[1] = thrKatanaFree.load() != 0; ti.handFree[0] = thrLeftFree.load() != 0;   // 0.22.58 either hand, either place, when that hand is free
             // Either poll order: an available sheath wins the overlap on
@@ -1845,13 +2195,31 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
                 ti.btnX = gwRawX; ti.btnY = gwRawY; ti.trig[0] = hd[0].trigger; ti.trig[1] = hd[1].trigger;
                 for (int h = 0; h < 2; h++) for (int k = 0; k < 4; k++) ti.handQ[h][k] = (hd[h].poseValid & 1) ? hd[h].grip.q[k] : 0.0f; }
             ti.t = (float)((double)(it - t0) * 1e-9);
-            thr::Enemy en[16]; int nEn = 0; if (now - thrEnAt.load() < 500) { AcquireSRWLockShared(&thrEnLock); for (int i = 0; i < thrEnN && i < 16; i++) { for (int k = 0; k < 3; k++) en[nEn].p[k] = thrEn[i].p[k]; en[nEn].attacking = thrEn[i].attacking != 0; en[nEn].id = i; nEn++; } ReleaseSRWLockShared(&thrEnLock); }
-            thr::Out to; thrSys.step(ti, thrCfg, en, nEn, to);
+            thr::Enemy en[16]; int nEn=0;
+            thr::RoomFloor floor{};
+            const u64 enAt=thrEnAt.load();
+            if (enAt && now>=enAt && now-enAt<500) {
+                AcquireSRWLockShared(&thrEnLock);
+                floor=thrFloor;
+                if (floor.origin==throwRoom) for (int i=0;i<thrEnN && i<16;++i) {
+                    memcpy(en[nEn].p,thrEn[i].p,sizeof en[nEn].p);
+                    en[nEn].attacking=thrEn[i].attacking!=0;
+                    en[nEn++].id=i;
+                }
+                ReleaseSRWLockShared(&thrEnLock);
+            }
+            // Use one plane for the preview and release, local to this poll.
+            auto throwCfg=thrCfg;
+            throwCfg.floorY=floor.resolve(ti.head[1],throwRoom,now);
+            const bool heldAimed=gwHeldKind.load()>=GW_POWDER;
+            thr::Out to; thrSys.step(ti, throwCfg, en, nEn, to);
             const bool heldDuringLesson=trackLessonKunai(to);
             for (int h = 0; h < 2; h++) { if (to.pulse[h]) { if (!thrHeld[h] && thrSys.h[h].held != thr::NONE) pulseGrab(h, to.pulseAmp[h], (u32)to.pulseMs[h]); else pulseHeld(h, to.pulseAmp[h], (u32)to.pulseMs[h]); }   /* 0.22.113 held through the game's rumble (the zone ticks were lost under it) */ thrHeld[h] = thrSys.h[h].held; }
             if (to.quickTo && to.quickTo != qkSel) { qkSel = to.quickTo; nGwCycle++; logf("THROW: X / Y at the hip - the %s now", qkSel == thr::QK_KUNAI ? "kunai" : gwInfo[qkSel].name); }   // 0.22.92
             auto kindOf = [&](int hand) { return thrQuickHip && hand >= 0 && thrSys.h[hand].src == 0 ? (qkSel == thr::QK_KUNAI ? 0 : qkSel) : (to.cycleTo ? to.cycleTo : gwSel); };   // 0.22.92 the gadget kind of what that hand holds / held
             { int gh = -1; for (int h = 0; h < 2 && gh < 0; h++) if (thrSys.h[h].held == thr::GADGET) gh = h; gwHeldKind = gh >= 0 ? kindOf(gh) : 0; }   // 0.22.81 the held model's kind
+            if(heldAimed && gwHeldKind.load()<GW_POWDER && !to.threw)
+                cancelPouchSelection(now);
             if (to.ev) logf("THROW: %s", to.ev);
             if (to.took == thr::KUNAI) { nThrTakes++; const int sel = thrSelected();
                 // 0.22.60 direct: the game's quick-fire is not used - its wheel is not opened (owner: "don't have the HUD activate when I grab / am holding kunai")
@@ -1889,29 +2257,33 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
                 else if (p == gwSel && gwInfo[p].aimed && !gwAimHold) { const GwPlan pl = gwSelPlan(gwGameSel, p); if (pl.l2Ms) { gwL2Until = now + (u64)pl.l2Ms; if (pl.dLeftAt >= 0) thrPress(XB_LEFT, now + (u64)pl.dLeftAt, 120); thrPress(gwInfo[p].face, now + (u64)pl.faceAt, 120); gwSelBusy = now + (u64)pl.l2Ms; gwGameSel = p; } } }
             if (to.took == thr::GADGET) { nGwTakes++; const int tk = kindOf(to.tookHand); const GwInfo &gi = gwInfo[tk > 0 && tk < GW_N ? tk : 0];
                 logf("THROW: the %s taken from %s (%s hand; %d left)%s", gi.name, thrSys.h[to.tookHand].src == 0 ? "your hip" : "behind your back", to.tookHand ? "right" : "left", gi.item >= 0 ? invCnt[gi.item].load() : 0, gi.aimed ? " - the game's THROW selected (L2 + D-pad left + its button)" : "");
-                if (gi.aimed && gwAimHold) { thrPress(XB_LEFT, now + 120, 120); thrPress(gi.face, now + 320, 120); gwThrowSel = true; gwGameSel = tk; gwBowFixAt = 0; }
-                else if (gi.aimed) { const GwPlan pl = gwSelPlan(gwGameSel, tk); gwBowFixAt = 0;   // 0.22.99 L2 only for the selection, and none when the slot already holds it
+                if (gi.aimed && gwAimHold) { thrPress(XB_LEFT, now + 120, 120); thrPress(gi.face, now + 320, 120); gwThrowSel = true; gwGameSel = tk; gwSelBusy=now+470; gwSelPend=0; }
+                else if (gi.aimed) { const GwPlan pl = gwSelPlan(gwGameSel, tk);   // 0.22.99 L2 only for the selection, and none when the slot already holds it
                     if (pl.l2Ms) { gwL2Until = now + (u64)pl.l2Ms; if (pl.dLeftAt >= 0) thrPress(XB_LEFT, now + (u64)pl.dLeftAt, 120); thrPress(gi.face, now + (u64)pl.faceAt, 120); gwSelBusy = now + (u64)pl.l2Ms; gwGameSel = tk; } else nGwSelSkipped++; } }
             const int evK = kindOf(to.hand);   // 0.22.92 the released gadget's kind (its hand's source: the hip's quick selection or the pouch's)
             if (to.kind == thr::GADGET && (to.dropped || to.cancelled)) { nGwPutBack++;
                 gwThrowSel = false; thrHudUntil = now + 1500; logf("THROW: the %s went back (%s%s) - nothing thrown", gwInfo[evK > 0 && evK < GW_N ? evK : 0].name, to.dropped ? "no swing" : "put away", to.dropped ? fmtSpeed(to.speedRaw) : ""); }
             if (to.kind == thr::GADGET && to.threw && evK > 0 && evK < GW_N) { nGwThrows++; if (to.usedArc) nGwArc++; const GwInfo &gi = gwInfo[evK];
-                for (int k = 0; k < 3; k++) { gwLand[k] = to.landing[k]; gwFrom[k] = to.from[k]; gwDir[k] = to.dir[k]; } gwSpeedOut = to.speed; gwKind = evK; gwThrowHand = to.hand; gwUsedArc = gwGameAimAt(to.usedArc, gwArcUp.load() != 0, gwGameArcMode.load() != 0) ? 1 : 0;
+                const bool nativeMode=gwGameArcMode.load()!=0;
+                const bool usedAim=gwGameAimAt(to.usedArc,gwArcUp.load()!=0,nativeMode);
+                preparePouch(to,throwCfg,ti.gadgetGravity,evK,nativeMode && usedAim);
+                for (int k = 0; k < 3; k++) { gwLand[k] = to.landing[k]; gwFrom[k] = to.from[k]; gwDir[k] = to.dir[k]; } gwSpeedOut = to.speed; gwKind = evK; gwThrowHand = to.hand; gwUsedArc = usedAim ? 1 : 0;
                 int tid = -1; u32 tg = 0; if (to.targetId >= 0) { AcquireSRWLockShared(&thrEnLock); if (to.targetId < thrEnN) { tid = thrEn[to.targetId].id; tg = thrEn[to.targetId].gen; } ReleaseSRWLockShared(&thrEnLock); }
                 gwTarget = tid; gwTargetGen = tg; gwAt = now;
                 GwRelease release{now, ++gwSeq, evK, to.hand, tid, tg};
                 for (int i=0;i<3;++i) { release.from[i]=to.from[i]; release.dir[i]=to.dir[i]; release.land[i]=to.landing[i]; }
-                release.speed=to.speed; release.assisted=gwGameArcMode.load() && gwUsedArc.load();
+                release.speed=to.speed; release.assisted=nativeMode && usedAim;
+                release.preview=to.usedArc;
                 rememberThrow(release);
                 if (gi.aimed) {   // R2 with the game's aim (L2) held: at once when it is held, else L2 first
-                    const bool l2 = gwAimHold && gwThrowSel; u64 r2 = l2 ? now : now + gwR2LeadMs;
-                    if (!l2 && gwGameSel != evK) { const GwPlan pl = gwSelPlan(gwGameSel, evK); if (pl.dLeftAt >= 0) thrPress(XB_LEFT, now + (u64)pl.dLeftAt, 120); if (pl.faceAt >= 0) thrPress(gi.face, now + (u64)pl.faceAt, 120); r2 = now + 560; gwGameSel = evK; }   // 0.22.99 not in the slot yet (a lost selection): first selected
-                    thrPress(OX_RT, r2, 150); gwL2Until = r2 + 600; gwThrowSel = false; }   // 0.22.99 nothing put back after: the slot keeps it (the bow comes back when you raise it)
+                    finishAimedSelection(now,evK); }   // 0.22.99 nothing put back after: the slot keeps it (the bow comes back when you raise it)
                 else { gwQfPrev = thrSelected(); gwQfMine = gi.qf; if (g_base) *(volatile int *)(g_base + GV_RVA(0x1CE2D44)) = gi.qf; thrPress(XB_RB, now, 120); gwQfRestoreAt = now + 1500;   // the quick-fire: its selection written, RB, put back after
                 }
                 const float dx = to.landing[0] - to.from[0], dz = to.landing[2] - to.from[2];
-                logf("THROW: the %s THROWN %s at %.1f m/s (you threw %.1f), along %.2f %.2f %.2f - lands %.1f m out%s", gi.name, to.usedArc ? "along the arc shown" : gwUsedArc.load() ? "onto the game's arc (shown at the release)" : "where you threw it", to.speed, to.speedRaw, to.dir[0], to.dir[1], to.dir[2],
-                     sqrtf(dx * dx + dz * dz), to.targetId >= 0 ? " - at the enemy you meant" : ""); }
+                logf("THROW: the %s THROWN %s at %.1f m/s (you threw %.1f), along %.2f %.2f %.2f - lands %.1f m out%s | %s hand, height %.2f m above %s, katana free=%d, raw up %+.2f", gi.name, to.usedArc ? "along the arc shown" : gwUsedArc.load() ? "onto the game's arc (shown at the release)" : "where you threw it", to.speed, to.speedRaw, to.dir[0], to.dir[1], to.dir[2],
+                     sqrtf(dx * dx + dz * dz), to.targetId >= 0 ? " - at the enemy you meant" : "",
+                     to.hand ? "right" : "left",to.from[1]-throwCfg.floorY,
+                     floor.usable(ti.head[1],throwRoom,now)?"mapped floor":"estimated floor",thrKatanaFree.load(),to.rawDir[1]); }
             if ((to.threw || to.dropped || to.cancelled) && to.kind != thr::NONE) { const u64 hu = (gwL2Until > now ? gwL2Until : now) + 1500; if (hu > thrHudUntil.load()) thrHudUntil = hu; }   // 0.22.99 the HUD stays off through the game's throw
             {   // the arc for drawing (and its count)
                 static bool was = false; if (to.arcShown && !was) nGwArcShown++; was = to.arcShown;

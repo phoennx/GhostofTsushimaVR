@@ -1,7 +1,7 @@
 {
   "source": "Approved alpha baseline; optional rendering, expensive research and cheats excluded",
   "capturedAt": "2026-12-03T15:29:44.541084+00:00",
-  "sha256": "f4c31decc4611f8347340da235ee1f3bc46782f5926608b94b54264b69fecda4",
+  "sha256": "4e517a3b8265dd26ee5f3d9b2388e4a4305db8d04a6c0f78f373fded91ddbe63",
   "policy": "Owner-authorized alpha defaults. Existing live INI wins; never applied automatically to an existing file.",
   "values": {
     "particle_upright_basis": "2",
@@ -309,6 +309,7 @@
     "parry_deflect_drop_ms": "200",
     "parry_touch_deflect": "0",
     "vr_combat_difficulty": "default",
+    "vr_dismemberment": "1",
     "parry_difficulty": "medium",
     "parry_riposte": "1",
     "parry_riposte_window_ms": "1500",

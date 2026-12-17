@@ -32,7 +32,16 @@ struct {int xr=4;} g_cfg;
 std::atomic<int> g_camEye{0},g_afw{0},g_zPhase{0};
 static bool g_playFlat=false;static int g_afwFixedEye=0;
 namespace ui { static bool raster=false; static bool menuRaster(){return raster;} }
-static u32 frameCtr(){return 11;}static std::atomic<u64> c_engineCuts{1};
+static u32 fixtureFrame=11;static u32 frameCtr(){return fixtureFrame;}static std::atomic<u64> c_engineCuts{1};
+static bool afwScene=true;
+namespace sl_fovea { static bool afwPacket(int e){return afwScene&&(e==0||e==1);} }
+static struct {
+    u64 previous=1;
+    bool read(u32 f,u32,int,u64& serial) {
+        serial=f==frameCtr()?c_engineCuts.load():previous;
+        return f==frameCtr()||f+1u==frameCtr();
+    }
+} g_afwCuts;
 static void resolveOptionsAfterDevice(){} static void forceStockFgOff(const void*){}
 static u64 now=10000;
 static u64 GetTickCount64(){return now;}
@@ -165,6 +174,34 @@ int main(){
         check(!memcmp(&before,&params,sizeof before)&&!memcmp(&expected,&seenConst,sizeof expected),"precise AER constants and caller immutability");
         check(seenViewport==7u+(e?OFF:0),"AER constants viewport");
     };
+    // The production hook forwards an accepted AFW engine cut on the
+    // exact opposite eye. No camera/parameter write and no AER jitter edit.
+    g_afw=1;
+    auto afwTick=[&](int e,bool cut,bool ask,bool expected,bool evaluate=true) {
+        g_afwCuts.previous=c_engineCuts.load();if(cut)++c_engineCuts;
+        ++fixtureFrame;g_camEye=e;params.reset=ask;
+        auto before=params,want=params;want.reset=expected;
+        hSetConst(&params,&want,&eyeVp);
+        check(!memcmp(&before,&params,sizeof before) && !memcmp(&want,&seenConst,sizeof want),
+            "only matching AFW reset copied, caller retained");
+        if(evaluate)run(e,0,7);
+    };
+    afwTick(0,true,true,true);afwTick(1,false,false,true);afwTick(0,false,false,false);
+    afwTick(1,true,true,true);afwTick(0,false,false,true);afwTick(1,false,false,false);
+    afwTick(0,false,true,true);afwTick(1,false,false,false); // not a camera cut
+    afwTick(0,true,true,true);afwTick(1,false,true,true);afwTick(0,false,false,false);
+    afwTick(1,true,true,true);afwTick(0,true,true,true);afwTick(1,false,false,true);
+    afwTick(0,true,true,true,false);afwTick(1,false,false,false); // no successful eval
+    afwTick(0,true,true,true);++fixtureFrame;afwTick(1,false,false,false); // skipped
+    afwTick(0,true,true,true);++g_renderEpoch;afwTick(1,false,false,false);
+    afwTick(0,true,true,true);g_afwFixedEye=1;afwTick(1,false,false,false);g_afwFixedEye=0;
+    afwTick(0,true,true,true);afwScene=false;afwTick(1,false,false,false);afwScene=true;
+    afwTick(0,true,true,true);params.version=3;afwTick(1,false,false,false);params.version=2;
+    afwTick(0,true,true,true);params.ortho=1;afwTick(1,false,false,false);params.ortho=0;
+    afwTick(0,true,true,true);afwTick(0,false,false,false);
+    afwTick(1,true,true,true);afwTick(0,true,false,false);
+    g_afw=0;
+    std::puts("AFW Streamline cut replay and exclusions: PASS");
     submit(0,980,false);submit(1,981,true);submit(1,984,false);
     submit(0,985,false);params.reset=1;submit(1,986,false);params.reset=0;
     submit(0,987,false);++c_engineCuts;submit(1,988,false);

@@ -26,13 +26,13 @@ static inline void ticketNote(TicketStats &t, uint32_t ticket, uint32_t nowFrame
 // 0.18.20 the constant blocks of one ring slot - see xrafw.h warp() (the other eye's warp and the late warp of one frame shared one block)
 // 0.18.34 (S6 GPU pass): the pair late warp runs for BOTH eyes in one frame - each eye has its own block (cbPairOff); before, both eyes' self warps
 // wrote cbWarpOff(slot, true) while recording and the GPU ran both with the second eye's constants (the identity proof sampled only that eye)
-enum : uint32_t { kCbSlot = 4096 };
+enum : uint32_t { kCbSlot = 4608 };
 static inline uint64_t cbWarpOff(int slot, bool self) { return (uint64_t)slot * kCbSlot + (self ? 1024u : 0u); }
-static inline uint64_t cbDupOff(int slot) { return (uint64_t)slot * kCbSlot + 512u; }
+static inline uint64_t cbDupOff(int slot) { return (uint64_t)slot * kCbSlot + 4096u; }
 static inline uint64_t cbPairOff(int slot, int e) { return (uint64_t)slot * kCbSlot + 2048u + (e ? 512u : 0u); }
 static inline uint64_t cbBenchOff(int slot, int k) { return (uint64_t)slot * kCbSlot + 3072u + (k ? 512u : 0u); }   // 0.18.35 research pair_late_bench: the plain pass's and the one-step variant's constants
 static inline bool selfTestCbBlocks() { bool ok = true; for (int s = 0; s < 3; s++) { const uint64_t w = cbWarpOff(s, false), l = cbWarpOff(s, true), d = cbDupOff(s), p0 = cbPairOff(s, 0), p1 = cbPairOff(s, 1);
-        ok &= w % 256 == 0 && l % 256 == 0 && d % 256 == 0 && w != l && w != d && l != d && w + 512 <= d && d + 512 <= l && l + 512 <= (uint64_t)s * kCbSlot + 1536u;
+        ok &= w % 256 == 0 && l % 256 == 0 && d % 256 == 0 && w != l && w != d && l != d && w + 1024 <= l && l + 512 <= (uint64_t)s * kCbSlot + 1536u && cbBenchOff(s,1)+512<=d && d+512<=(uint64_t)(s+1)*kCbSlot;
         ok &= p0 % 256 == 0 && p1 % 256 == 0 && p0 >= (uint64_t)s * kCbSlot + 1536u + 32u && p0 + 512 <= p1 && p1 + 512 <= (uint64_t)(s + 1) * kCbSlot; ok &= p1 + 512 <= cbBenchOff(s, 0) && cbBenchOff(s, 0) + 512 <= cbBenchOff(s, 1) && cbBenchOff(s, 1) + 512 <= (uint64_t)(s + 1) * kCbSlot && cbBenchOff(s, 0) % 256 == 0; } return ok; }
 enum : int { kConsts = 88 };   // 0.18.26: + prm5 (the transparent composite's gate: the least cover, the brightness margin, the lift, the ring radius in pixels)   // 0.18.22: + prm4 (the surface fill's widest span in pixels (0 = off, the 1 x 1 splat), its same-surface depth ratio, -, -)
    // 0.18.12: + prm3 (near-depth attach on, the katana in your hand, -, -)   // 0.18.5: + prm2 (history blend, -, -, -)

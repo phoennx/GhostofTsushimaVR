@@ -29,7 +29,7 @@ int main(int argc,char **argv){
   constants[axis]=constants[20+axis]=shift*(axis?-4.0f/H:4.0f/W);for(int i=60;i<68;i++)constants[i]=(i%2)?H:W;
   std::vector<u32> depth(W*H,asU(.01f));std::vector<float> rgb(W*H*3,.1f),rgba(W*H*4,.1f);
   for(int y=0;y<H;y++)for(int x=0;x<W;x++)if((axis?y:x)==16+phase){depth[y*W+x]=asU(.05f);rgb[(y*W+x)*3]=rgba[(y*W+x)*4]=1;}
-  Src src{};src.d={W,H,depth.data()};src.c={W,H,rgb.data()};afwseed::SCfg cfg;cfg.disabled=getenv("AFW_DISABLED")?(uint32_t)strtoul(getenv("AFW_DISABLED"),nullptr,0):0;cfg.grid=3;
+  Src src{};src.d={W,H,depth.data()};src.c={W,H,rgb.data()};afwseed::SCfg cfg;cfg.disabled=getenv("AFW_DISABLED")?(uint32_t)strtoul(getenv("AFW_DISABLED"),nullptr,0):0;cfg.grid=3;cfg.worldColorFootprint=cfg.enabled(afw_live::WorldColorFootprint);
   afwseed::SrcCam cam{&src,0,W,H,.1f,false,.6f};afwseed::SStats stats;std::vector<afwseed::Seed> seeds;
   afwseed::seedMap(K{constants},cam,W/2,H/2,cfg,seeds,stats,0);
   std::vector<float> packed(seeds.size()*4);for(size_t i=0;i<seeds.size();i++){auto &s=seeds[i];packed[4*i]=s.u;packed[4*i+1]=s.v;packed[4*i+2]=std::isfinite(s.z)?s.z:1e30f;packed[4*i+3]=s.ok?float(1|(s.sheet?2:0)|(s.fg?4:0))+s.key*.999f:0;}

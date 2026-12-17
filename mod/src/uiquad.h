@@ -30,4 +30,55 @@ static inline bool sharedFull(const float q[4], const float p[2][3], const float
     const float c[3] = {0.5f * (x0 + x1), 0.5f * (y0 + y1), -D}; float cw[3]; rot(q, c, cw);
     pos[0] = p[0][0] + cw[0]; pos[1] = p[0][1] + cw[1]; pos[2] = p[0][2] + cw[2];
     w = (x1 - x0) * margin; h = (y1 - y0) * margin; return std::isfinite(w) && std::isfinite(h) && w > 0 && h > 0; }
+
+// A canted headset reports different view rotations. Project all eight
+// lens corners onto one plane through the binocular midpoint, normal to
+// the mean gaze. On parallel views (also q and -q) keep sharedFull exact.
+// Failure leaves all outputs untouched for the ordinary shared fallback.
+static inline bool cantedFull(float left[4],const float right[4],const float p[2][3],
+                              const float fov[2][4],float distance,float margin,
+                              float pos[3],float& width,float& height){
+    float dot=0,a=0,b=0;
+    for(int i=0;i<4;++i){dot+=left[i]*right[i];a+=left[i]*left[i];b+=right[i]*right[i];}
+    if(!(distance>.05f && margin>=1 && a>.99f && a<1.01f && b>.99f && b<1.01f))return false;
+    const float sign=dot<0 ? -1.f : 1.f;
+    float mid[4],norm=0,diff=0;
+    for(int i=0;i<4;++i){
+        const float d=left[i]-sign*right[i];
+        mid[i]=left[i]+sign*right[i];norm+=mid[i]*mid[i];diff+=d*d;
+    }
+    if(!(diff>1e-10f && norm>1))return false;
+    const float inv=1.f/sqrtf(norm);
+    for(auto& v:mid)v*=inv;
+    float centre[3];
+    for(int i=0;i<3;++i)centre[i]=.5f*(p[0][i]+p[1][i]);
+    float x0=1e9f,x1=-1e9f,y0=1e9f,y1=-1e9f;
+    for(int e=0;e<2;++e){
+        float delta[3],off[3],edge[4];
+        for(int i=0;i<3;++i)delta[i]=p[e][i]-centre[i];
+        rotInv(mid,delta,off);
+        for(int i=0;i<4;++i){
+            if(!(fabsf(fov[e][i])<1.5707963f))return false;
+            edge[i]=tanf(fov[e][i]);
+        }
+        if(!(edge[1]>edge[0] && edge[2]>edge[3] && distance+off[2]>.01f))return false;
+        for(int i=0;i<4;++i){
+            const float corner[3]={edge[i&1],edge[2+(i>>1)],-1};
+            float world[3],ray[3];rot(e?right:left,corner,world);rotInv(mid,world,ray);
+            if(!(ray[2]<-.01f))return false;
+            const float t=-(distance+off[2])/ray[2];
+            const float x=off[0]+t*ray[0],y=off[1]+t*ray[1];
+            if(!std::isfinite(x+y))return false;
+            x0=fminf(x0,x);x1=fmaxf(x1,x);y0=fminf(y0,y);y1=fmaxf(y1,y);
+        }
+    }
+    const float w=(x1-x0)*margin,h=(y1-y0)*margin;
+    if(!(w>0 && h>0 && std::isfinite(w+h)))return false;
+    const float local[3]={.5f*(x0+x1),.5f*(y0+y1),-distance};
+    float offset[3];rot(mid,local,offset);
+    for(int i=0;i<3;++i)if(!std::isfinite(centre[i]+offset[i]))return false;
+    for(int i=0;i<4;++i)left[i]=mid[i];
+    for(int i=0;i<3;++i)pos[i]=centre[i]+offset[i];
+    width=w;height=h;return true;
+}
 }

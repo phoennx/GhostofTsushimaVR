@@ -11,6 +11,8 @@ def block(start):
         if depth==0:return s[start:i+1]
 ct=s[s.index('struct CtRec {'):s.index('// a queued touch at its release:')]
 adult=block(s.index('static bool adultDefenseBlocks(u8 *en, u64 now) {'))
+if "releasedTouch.early" in adult:
+    adult="static u64 deliveringStroke=0,deliveringTouch=0;static combat_contact::DeferredTouch releasedTouch;\n"+adult
 latches=s[s.index('struct Latch {'):s.index('static u64 childDefenseAt(') if 'static u64 childDefenseAt(' in s else s.index('static thread_local bool t_eoOn')]
 sample=block(s.index('static u64 childDefenseAt(')) if 'static u64 childDefenseAt(' in s else ''
 cts_start=s.index('struct CtS {');cts=s[cts_start:s.index('// 0.22.117 GUARD RESEARCH',cts_start)]

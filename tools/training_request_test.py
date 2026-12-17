@@ -9,7 +9,7 @@ ap.add_argument('--compiler',type=Path,required=True)
 args=ap.parse_args()
 source=args.source.read_text()
 start=source.index('static void request(int i, float mult, bool kill, int kind, const char *src, const float *ctc = nullptr')
-end=source.index('static void assistTick()',start)
+end=source.index('// The normal attack path never waits.',start)
 request=source[start:end]
 strike_start=source.index('static bool strike(int i, float mult, bool kill, int kind, const char *src, const float *ctc = nullptr) {')
 strike_end=source.index('    // The child route authorizes',strike_start)
@@ -37,7 +37,7 @@ static bool noDefDropFor(int){return false;}   // 22 Nov: the Khotun exemption f
 static int refunds=0;static void unhitAskFor(int,u64=0){++refunds;}
 static void deflectFeedback(u8*,const float*,u64){}   // 22 Nov: the swallowed touch's clang / rumble (game objects; not part of this check)
 static combat_contact::StrokeReceipts settledBlade[NR];static u64 activeStroke=0;
-struct BladeDelivery{u64 old;explicit BladeDelivery(u64 s):old(activeStroke){activeStroke=s;}~BladeDelivery(){activeStroke=old;}};
+struct BladeDelivery{u64 old;explicit BladeDelivery(u64 s,u64=0):old(activeStroke){activeStroke=s;}~BladeDelivery(){activeStroke=old;}};
 static u64 firstAttackQuery(u8*,u64,u64){return 0;}
 static u8 storage[0x9000]{};static u8 *reg[NR]={storage,storage+0x4400};static u32 regGen[NR]={1,11};
 static bool bladeClaimed(int i,u64 s){return i>=0 && i<NR && settledBlade[i].claimed(regGen[i],s);}
@@ -60,14 +60,15 @@ static combat_contact::AttackBook observedAttacks;
 static std::atomic<u64>g_mode16At{0},g_mythStandoff{0};static int ripMinMs=250;
 namespace vrin {static bool manualThird(){return false;}enum{XB_X=1,XB_Y=2};static void forcePress(int,u32){}static void pulseHeld(int,float,unsigned){}static void pulse(int,float,int){}}
 static int nativeCalls=0,adultCalls=0,refusedCalls=0;static const char*lastSource=nullptr;
-static bool strike(int,float,bool kill,int,const char*src,const float*){
+static bool strike(int,float,bool kill,int,const char*src,const float* = nullptr){
     lastSource=src;
     if(clash||combo||defended){++refusedCalls;return false;}
 '''+classifier+r'''
     if(trainingPhysical)++nativeCalls;else {++adultCalls;if(!strstr(src,"block record"))hp-=loss;}return true;
 }
+static combat_contact::DeferredTouch releasedTouch{};
 static bool assistOn=false;static int assistPressMs=90,assistDelayMs=100;
-static u64 assistUntil=0,swingUntil=0;struct Pending{bool countDelivery=false;int i=-1;float mult=0;u8 kill=0,kind=0;u64 at=0,stroke=0;u32 generation=0;const char*src=nullptr;}pend;
+static u64 assistUntil=0,swingUntil=0;struct Pend{bool countDelivery=false;int i=-1;float mult=0;u8 kill=0,kind=0;u64 at=0,stroke=0,touched=0;u32 generation=0;const char*src=nullptr;combat_contact::DeferredTouch deferred{};}pend;
 static std::atomic<int>g_ghOn{0},g_mythNoHits{0},g_defKind{0};static std::atomic<u8*>g_ghComp{nullptr};
 static void ghostKilled(u8*,int){}
 static std::atomic<u8*>ppAtt{nullptr},g_defFirstAtt{nullptr},parriedAtt{nullptr};
@@ -89,8 +90,9 @@ static u64 nFbPlanBlock=0,nFbPlanHit=0,nFbArm=0;static int g_stunBlock=0,g_guard
 static bool egRecOn=true,egSend=false,egRecBlock=false;struct Record{bool ok=true;}recs[5];static void recLoad(int){}
 
 namespace gdw {
+static void sample(){}
 struct Cfg{int mode=2,windowMs=700,waitMs=80;}cfg;
-static bool ready=true,t_resume=false;struct HeldBlow{int i=-1;u8*enemy=nullptr;u32 generation=0;float mult=0;bool kill=false;int kind=0;const char*src=nullptr;bool hasCtc=false;float ctc[6]{};u64 contactAt=0,stroke=0,feedbackAt=0;}held;
+static bool ready=true,t_resume=false;struct HeldBlow{int i=-1;u8*enemy=nullptr;u32 generation=0;float mult=0;bool kill=false;int kind=0;const char*src=nullptr;bool hasCtc=false;float ctc[6]{};u64 contactAt=0,stroke=0,feedbackAt=0;combat_contact::DeferredTouch deferred{};}held;
 struct Tel{u64 at=0;int target=0;}tel;static std::atomic<u64>planAt{0};static std::atomic<int>planCode{0};
 static u64 nHold=0,nNoPlan=0,nRewritten=0,nHeavyBreak=0,nBlock=0,nMiss=0,nHit=0,nToday=0;
 static int verdict=gdg::V_BLOCK;
@@ -108,7 +110,7 @@ static bool broken=false;static bool brokenFor(int,u64){return broken;}
 static void confirmedBreak(int,u8*,u64){}
 static int cnt[NR]{},need[NR]{},gRun[NR]{},gen[NR]{},windowMs=2000,guardMs=700,gameAnim=1;static float rumble=1;
 static u64 last[NR]{},guardUntil[NR]{},evadeUntil[NR]{},defSeen[NR]{},openSince[NR]{},brokenUntil[NR]{};
-static bool perfectOpen(u8*,u64){return false;}static int minN=1,maxN=2,next=2;static int roll(){return next;}static int verdict=4,repeatDecision=4;
+static bool perfectOpen(u8*,u64){return false;}static int minN=1,maxN=2,next=2;static int roll(){return next;}static unsigned rollU(){return next<=0?0u:next==1?0x60000000u:0xc0000000u;}static int verdict=4,repeatDecision=4;
 static int judge(int i,int,bool,bool=false,bool held=false){
     if(!held)return verdict;
     if(repeatDecision==4)++gRun[i];
@@ -416,14 +418,74 @@ int main(){
     // Control: the same pending verdict on a new actor with no spent allowance.
     reset();child=false;++regGen[0];gdw::held={};animation={};fbEn=nullptr;
     now=113033125;gdw::tel={now-63,0};gdw::verdict=gdg::V_HOLD;
+    releasedTouch={reg[0],7,now-800,113033799,now-16,fp::rigEpoch.load(),true};
     request(0,1,false,0,"katana",nullptr,113033799,now-16);
+    check(gdw::held.deferred.early && gdw::held.deferred.matches(reg[0],113033799,now-16,fp::rigEpoch.load()),
+          "guard-plan delay retains the same early blade touch");
+    releasedTouch={};
     check(gdw::held.i==0 && gdw::held.stroke==113033799 && gdw::held.feedbackAt==now-16 &&
           !guardCues && !animation.pending && !adultCalls,"ordinary pending guard still waits for its native plan");
+    ++fp::rigEpoch;
+    gdwHeldTick();
+    check(gdw::held.i==-1 && !adultCalls && !guardCues,
+        "held overlap discarded on hero replacement even if plan never came");
+    --fp::rigEpoch;
     gdw::held={};gdw::tel={};eg::countOn=false;g_stunBlock=0;
     reset();child=false;strike(0,1,true,0,"katana (Ghost Stance: lethal, unblockable)",nullptr);check(nativeCalls==0&&adultCalls==1,"direct adult lethal path preserved");
+    // Dec 15. Native ordinary result despite a speculative perfect offer.
+    // A reversed pass, a shield retry and a late guard plan share one target.
+    reset();child=false;pcMode=3;g_parryImpact=true;eg::countOn=false;g_stunBlock=0;
+    ++regGen[0];loss=10;hp=300;par={};g_parOpenOld={};gdw::active=false;
+    const u64 impact=373864937;
+    ctNote(reg[0],impact-344,102,11,2675);
+    ppAtt=reg[0];ppFirst=impact;ctTab[0].first=impact;cut=true;ppInvulnMs=40;
+    nativeTurns[0]={reg[0],nullptr,2675,impact-562,impact,10,false,fp::rigEpoch.load()};
+    receipt={false,impact,impact};
+    gdw::verdict=gdg::V_HIT;
+    for(int delay : {125,141,187,188,297}){
+        now=impact+delay;g_lastSwingBeganTick=now-32;g_lastSwingAt=now-16;
+        const auto id=now+4800;
+        request(0,1,false,0,"katana",nullptr,id,now);
+        check(!adultCalls && !guardCues && hp==300 && !par.hits && bladeClaimed(0,id),
+              "fresh reversed touch cannot bypass an ordinary receipt with a speculative perfect");
+        now=impact+430;request(0,1,false,0,"katana",nullptr,id,now);
+        check(!adultCalls,"a retry of the same pass cannot land through the shield");
+    }
+    now=impact+470;
+    request(0,1,false,2,"katana",nullptr,now+6000,impact+299);
+    check(!adultCalls && !par.hits && !guardCues,"hold expiry cannot transform a protected touch into a hit");
+    request(0,1,false,0,"katana",nullptr,now+6020,impact+300);
+    check(adultCalls==1 && hp==290,"new ordinary touch at the boundary still reaches the victim");
+    ++regGen[0];nativeTurns[0].outcome=11;receipt={true,impact,0};
+    now=impact+109;request(0,1,false,0,"katana",nullptr,now+6230,now);
+    check(adultCalls==2 && strstr(lastSource,"perfect-parry counter"),"confirmed +109 ms perfect counter stays eligible");
+    now=impact+187;request(0,1,false,0,"katana",nullptr,now+6300,now);
+    check(adultCalls==3 && strstr(lastSource,"perfect-parry counter"),"genuine perfect receipt retains its faster counter");
+    reset();child=false;++regGen[0];eg::countOn=false;eg::on=0;gdw::ready=false;gdw::active=false;eg::verdict=0;
+    g_parryImpact=false;pcMode=0;ppAtt=nullptr;ppFirst=0;receipt={};for(auto &t:nativeTurns)t={};
+    assistOn=true;pend={};releasedTouch={reg[0],7,now-800,113035000,now-63,fp::rigEpoch.load(),true};
+    request(0,1,false,0,"katana",nullptr,113035000,now-63);
+    check(pend.i==0 && pend.deferred.early && pend.deferred.matches(reg[0],113035000,now-63,fp::rigEpoch.load()),
+          "optional native assist retains the original blade touch");
+    releasedTouch={};const auto oldAssist=pend;
+    now=pend.at+1;++fp::rigEpoch;assistTick();
+    check(pend.i==-1 && !adultCalls,"assist cannot replay old avatar hit against reused actor");
+    --fp::rigEpoch;pend=oldAssist;assistTick();
+    check(pend.i==-1 && adultCalls==1 && !releasedTouch.actor,"same-avatar assist executes exactly once");
+    assistOn=false;releasedTouch={};
     std::printf("request routing: %d failures\n",errors);return errors?1:0;
 }
 '''
+if 'static u64 ordinaryWindowAt(' in source:
+    prelude+=r"""
+static const char* enemyLabel(u8*){return "target";}
+static bool khotunDefFree(u8*){return false;}
+static u64 regBornAt[NR]{};
+"""
+    prelude+=source[source.index("struct NativeTurn {"):source.index("static std::atomic<bool> nativeTurnPending")]
+    prelude+=source[source.index("static u64 ordinaryWindowAt("):source.index("struct AttackProof {")]
+    i=source.index("static bool ordinaryParryProtected(")
+    prelude+=source[i:source.index("\n}",i)+2]
 records=source[source.index('struct CtRec {'):source.index('// a queued touch at its release:')]
 prelude=prelude.replace('@DEFENSE_RECORDS@',records)
 if 'struct Flurry {' in source:
@@ -432,6 +494,102 @@ if 'struct Flurry {' in source:
     prelude=prelude.replace('@EG_FLURRY@',guard)
 else:
     prelude=prelude.replace('@EG_FLURRY@','')
+
+if 'static bool takeDodgeCounter(' in source:
+    prelude+=r"""
+#include "dodge_recovery.h"
+namespace fp { static u8 *heroPtr(){return storage+0x8100;} }
+static int g_rollActionLock;
+static void AcquireSRWLockShared(int*){} static void ReleaseSRWLockShared(int*){}
+static std::atomic<u64> g_dodgeAt{0},g_jinHurtAt{0},g_jinDownAt{0},g_dodgeHealthLossAt{0};
+static std::atomic<int>g_jinMode{1};
+static dodge_recovery::Cycle g_dodgeCycle;
+static int g_dodgeFlank=1,g_dodgeFlankMs=3000;
+static u64 dgMark[NR]{}; static u32 dgGen[NR]{};
+"""
+    prelude+=source[source.index('static int g_dodgeNoHitMs ='):source.index('// Use the original contact on the game clock.')]
+    prelude+=source[source.index('static bool takeDodgeCounter('):source.index('static void unhitAskFor(int i,u64 stroke=0) {')]
+    tests=tests.replace('    std::printf("request routing:', r"""
+    // Reproduce the .232 duel and its earlier failed dodge. The native
+    // reaction can match a last query from before the dodge press.
+    const u64 base=403807609, attack=0x1a2a1c118ae54915ull;
+    auto prepareDodge=[&](u64 t){
+        reset();child=false;pcMode=3;g_parryImpact=true;eg::on=true;eg::countOn=true;
+        ++regGen[0];g_stunBlock=1;gdw::t_resume=false;gdw::tel={};gdw::held={};gdw::active=false;
+        gdw::gate=true;gdw::ready=true;gdw::verdict=gdg::V_TODAY;eg::verdict=4;eg::broken=false;
+        eg::next=2;g_jinMode=1;hp=300;loss=10;par={};g_parOpenOld={};ppAtt=nullptr;
+        cut=false;ppFirst=0;receipt={};g_dodgeCycle={};g_dodgeAt=t;g_jinHurtAt=0;
+        g_jinDownAt=0;g_dodgeHealthLossAt=0;dgMark[0]=t;dgGen[0]=regGen[0];
+        g_dodgeCycle.launch(fp::heroPtr(),fp::rigEpoch.load(),dodge_recovery::sidestepId,t,t);
+        g_dodgeCycle.mode(fp::heroPtr(),fp::rigEpoch.load(),1,16,t);
+        g_dodgeCycle.mode(fp::heroPtr(),fp::rigEpoch.load(),16,1,t+531);
+        observedAttacks={};auto& a=observedAttacks.forActor(reg[0]);
+        a.query(attack,t-422);a.query(attack,t-31);a.nativeParry=t+62;
+        nativeTurns[0]={reg[0],nullptr,58,t-422,t+62,10,false,fp::rigEpoch.load(),attack};
+        now=t+969;g_lastSwingBeganTick=now-57;g_lastSwingAt=now-32;
+    };
+    prepareDodge(base);
+    for(u64 delay : {78,109,699}){
+        request(0,1,false,0,"katana",nullptr,base+delay+4800,base+delay,base+delay-32);
+        check(hp==300 && !adultCalls && !guardCues,"a delayed dodge touch cannot deal damage or consume the counter");
+    }
+    request(0,1,false,0,"katana",nullptr,403813341,403808578,403808522);
+    check(hp==290 && !guardCues && adultCalls==1 && !par.en && eg::cnt[0]==1,
+          "fresh contact beats raised guard once and counts as one normal hit");
+    now=403809046;g_lastSwingAt=now-31;
+    request(0,1,false,0,"katana",nullptr,403813809,now,now-56);
+    check(hp==290 && guardCues==1,"second slash cannot reuse the dodge to ignore normal guard");
+    for(int fault=0;fault<16;fault++){
+        const auto t=base+10000*(fault+1);prepareDodge(t);
+        auto &a=observedAttacks.forActor(reg[0]);u64 began=now-56;
+        switch(fault){
+            case 0: dgMark[0]=0;break;
+            case 1: ++dgGen[0];break;
+            case 2: ++g_dodgeCycle.scene;break;
+            case 3: g_dodgeCycle.hero=nullptr;break;
+            case 4: g_dodgeHealthLossAt=t+93;break; // HP recovered, but he was hit
+            case 5: g_jinHurtAt=t+93;break;
+            case 6: g_jinDownAt=t+93;break;
+            case 7: a.nativeBlock=t+51;break;
+            case 8: a.nativePerfect=t+56;break;
+            case 9: a.startWindup(t+731);break;
+            case 10: a.query(attack+1,t+690);break;
+            case 11: a.nativeParry=0;break; // old query alone
+            case 12: began=0;break; // assisted, no measured contact
+            case 13: began=t+401;break; // started inside the dodge animation
+            case 14: g_dodgeCycle.recovered=false;break;
+            case 15: ++g_dodgeAt;break;
+        }
+        request(0,1,false,0,"katana",nullptr,now+4750,now,began);
+        check(hp==300 && guardCues==1,"only a matched clean evasion and measured swing open a guard");
+    }
+    prepareDodge(base+180000);
+    gdw::verdict=gdg::V_MISS;
+    request(0,1,false,0,"katana",nullptr,now+4750,now,now-56);
+    check(!adultCalls && !guardCues && hp==300,"opponent's native dodge remains a miss");
+    prepareDodge(base+190000);
+    gdw::verdict=gdg::V_BLOCK;
+    request(0,1,false,0,"katana",nullptr,now+4750,now,now-56);
+    check(adultCalls==1 && !guardCues && hp==290,"matching counter also defeats a planned block");
+    prepareDodge(base+200000);
+    nativeTurns[1]={reg[0],nullptr,80,now-340,now-299,10,false,fp::rigEpoch.load(),attack+1};
+    request(0,1,false,0,"katana",nullptr,now+4750,now,now-56);
+    check(!adultCalls && !guardCues && hp==300,"another parry's 300ms protection wins after dodge cooldown");
+    nativeTurns[1]={};
+    prepareDodge(base+210000);
+    now=g_dodgeAt.load()+699;g_jinMode=1;
+    request(0,1,false,1,"katana",nullptr,now+4750,now,now-56);
+    check(!adultCalls && !guardCues && hp==300,"active dodge cooldown covers the heavy contact");
+    ++now;
+    request(0,1,false,0,"katana",nullptr,now+4770,now,now-56);
+    check(adultCalls==1 && !guardCues && hp==290,"fresh stroke contacting exactly at cooldown exit allowed");
+    prepareDodge(base+220000);
+    child=true;now=g_dodgeAt.load()+120;
+    request(0,1,false,0,"katana",nullptr,now+4750,now,now-56);
+    check(nativeCalls==1 && !adultCalls,"adult dodge state never routes Young Jin");
+    std::printf("request routing:""")
+    assert "fresh contact beats raised guard" in tests
+
 out.mkdir(parents=True,exist_ok=True)
 name='request'
 cpp=out/(name+'.cpp');exe=out/(name+'.exe');cpp.write_text(prelude+request+tests)

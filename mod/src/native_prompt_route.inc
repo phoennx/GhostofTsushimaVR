@@ -25,7 +25,18 @@ static native_prompt::Route currentPromptRoute(const vrprompt::Map& map) {
         return route;
     }
     const bool menu=padFlatCtx(g_flatRender.load(),ui::fpBlockReason());
-    if(!menu && (cinematicInput()||activityBody()))return route;
+    if(ChoicePad::current()!=ChoicePad::Other || (!menu && activityBody())){
+        // Prefer the actual right-hand face keys when bound. Keep the
+        // left D-pad shortcuts available when a controller is remapped.
+        const auto& r=map.hand[1];
+        if(r.family==vrprompt::Family::Frame){
+            if(r.key[unsigned(Control::PadX)]!=vrprompt::Key::None)put(Button::X,1,Control::PadX);
+            if(r.key[unsigned(Control::PadY)]!=vrprompt::Key::None)put(Button::Y,1,Control::PadY);
+            if(r.key[unsigned(Control::PadMenu)]!=vrprompt::Key::None)put(Button::Menu,1,Control::PadMenu);
+        }
+        return route;
+    }
+    if(!menu && cinematicInput())return route;
     const u32 masks[]={XB_A,XB_B,XB_X,XB_Y,XB_LB,OX_LT,XB_RB,OX_RT,XB_START,XB_BACK,0,XB_L3,0,XB_R3,XB_UP,XB_DOWN,XB_LEFT,XB_RIGHT};
     static_assert(sizeof(masks)/sizeof(*masks)==native_prompt::buttonCount);
     struct Entry{Ctl input;int h;Control control;};

@@ -14,7 +14,8 @@
 #define GV_MAGIC 0x52565447u /* 'GTVR' */
 #define GV_WUI_N 16
 #define GV_WUI_INVESTIGATE 16u   // kinds 12 through 15 are configured marker classes
-#define GV_VERSION 53u   // 33: 0.22.186 / host 0.18.61 R3-3 the grips each eye image's hands were posed from (GvSlotX::grip / gripOk; guide 4.7, rule 2's rigid move); 32: 32: 0.22.183 / host 0.18.55 R3-2 each eye image's raw XR pose and its world anchor (GvSlot::raw / ancO / ancL / ancOk - afwmotion.h); 31: 0.22.157 / host 0.18.32 W2 each eye image's motion vectors (mvOn, mvW/H/Frame, names _mv<i>, R16G16_FLOAT); 30: 30: 0.22.108 / host 0.18.27 the other eye's layer (GvLayer, Plan B transparents / the near pass); 29: 0.22.89 the world-UI element set holds 16 (GV_WUI_N)
+// 54: append the final AFW render joints, with the lifetime of their source image.
+#define GV_VERSION 54u   // 33: 0.22.186 / host 0.18.61 R3-3 the grips each eye image's hands were posed from (GvSlotX::grip / gripOk; guide 4.7, rule 2's rigid move); 32: 32: 0.22.183 / host 0.18.55 R3-2 each eye image's raw XR pose and its world anchor (GvSlot::raw / ancO / ancL / ancOk - afwmotion.h); 31: 0.22.157 / host 0.18.32 W2 each eye image's motion vectors (mvOn, mvW/H/Frame, names _mv<i>, R16G16_FLOAT); 30: 30: 0.22.108 / host 0.18.27 the other eye's layer (GvLayer, Plan B transparents / the near pass); 29: 0.22.89 the world-UI element set holds 16 (GV_WUI_N)
 #define GV_LAYCOUNT 3        /* v30: other-eye layer images (round-robin like the eye images), names Local\GoTVR_<pid>_g<gen>_lay<i> (RGBA16F) and _lzd<i> (R32F) */
 #define GV_TEXCOUNT 6        /* 2 eyes x 3 buffers (game writes round-robin, never waits on the host) */
 #define GV_UITEX 3           /* v8: UI-layer images, own size (the UI target's), names Local\GoTVR_<pid>_u<uiGen>_ui<i> */
@@ -29,7 +30,35 @@ static constexpr uint32_t GV_SLOT_PRACTICE_TITLE = 64u; // Only the authored, cu
 // AFW-only metadata. Keep v53's pair tags for consumers that cannot reconstruct.
 static constexpr uint32_t GV_SLOT_CUT_VALID = 128u;
 static constexpr uint32_t GV_SLOT_AFW_SECOND = 256u;
+// The producer sampled both HDR boundaries of this exact depth capture.
+// Unmarked images can still contain raw mantissa bits in their low nibble.
+static constexpr uint32_t GV_SLOT_COVERBIT = 512u;
+// Optional AFW flags for exactly one stationary grip. Legacy readers still
+// see gripPad == 1 only for the original both-still decision. Neither flag
+// (including pre-.239 producers) means there is no single-grip evidence.
+static constexpr uint32_t GV_SLOT_QUIET_LEFT = 1024u;
+static constexpr uint32_t GV_SLOT_QUIET_RIGHT = 2048u;
+// AFW depth bit 6 carries slow, coherent motion in this exact image.
+// Distinct from MOVEBIT. Legacy slots leave this capability clear.
+static constexpr uint32_t GV_SLOT_FINE_MOTION = 4096u;
+// AFW depth with no hero replay on this render. The original coherent
+// motion marker in bit 5 survived intact. Never valid with either
+// HEROBIT or FINE_MOTION, and never evidence of foreground ownership.
+static constexpr uint32_t GV_SLOT_SCENE_MOTION = 8192u;
 struct GvPose { float q[4]; float p[3]; };   // OpenXR LOCAL space: x right, y up, -z forward, metres
+// LOCAL transforms of the left/right wrists, upper torso, drawn item and
+// elbows after the final render solve. A zero mask means no usable solve.
+struct GvSurface {
+    uint32_t frame, epoch;
+    uint64_t rig;
+    uint32_t mask, root;
+    GvPose pose[6];
+    float tip[3];
+    // Low 32 bits of the AFW camera tick's QPC microseconds. Zero is
+    // unknown. Valid independently of the render-joint mask.
+    uint32_t renderUs;
+};
+static_assert(sizeof(GvSurface)==208 && offsetof(GvSurface,renderUs)==204, "AFW surface ABI");
 // v12 canonical controller (one per hand). Buttons are physical roles, not game meanings:
 //   PRIMARY = the lower face button (A on the right Touch, X on the left; Index A; WMR/Vive: trackpad click)
 //   SECONDARY = the upper face button (B / Y; Index B; Vive / WMR: menu button)
@@ -53,6 +82,9 @@ struct GvSlot {                 // one per eye and buffer, written by the game a
     volatile LONG seq;
     uint32_t tex;               // index into the shared textures (eye*3 + buffer)
     uint32_t gen;               // texture generation it belongs to
+    // UI slots only. The former alignment gap carries the generation and
+    // read/write ownership. Never copy a whole slot over a live HUD reader.
+    volatile LONG uiAccess;
     uint64_t fence;             // shared fence value signalled after the copy
     uint32_t frame;             // game frame id (Reflex frame token)
     GvPose pose;                // the eye pose this image was rendered with (LOCAL space)
@@ -126,11 +158,20 @@ struct GvShared {
     volatile LONG64 hostTheater;                     // host frames shown as the theatre screen (diagnostics)
 
     // v7 UI layer (playbook ch04 "Get UI off the backbuffer", HUD-004): the game's UI render target, captured at full
-    // resolution, on its own quad layer. slot.flags = GV_UI_*; pose/fov unused.
+    // resolution, on its own quad layer. slot.flags = GV_UI_*. On GV_UI_ACTIVITY only,
+    // pose is the world UI plane in the image's LOCAL space, fov[0:2] its size in metres.
+    // AFW UI slots only: fov[2] is the captured HUD angular width (degrees),
+    // fov[3] the display aspect of this image. Zero selects live settings.
+    // The source world transform stays under wui[tex].seq. No IPC layout change.
     GvSlot ui[GV_UITEX];              // slot.tex = UI image index, slot.gen = uiGen
     float hudDist, hudDeg, hudDown;   // HUD quad: metres in front, width in degrees, centre below eye level (degrees)
     uint32_t uiPremul;                // 1 = the UI image is premultiplied alpha
     volatile LONG uiOk;               // host: 1 once its UI-layer swapchain exists for the current generation
+    // AFW lazy-follow command under uiPoseSeq. Former alignment padding,
+    // zeroed at mapping creation. Serial 0 uses the original absolute yaw.
+    uint8_t uiPanelSerial;
+    uint8_t uiFollowLimit;             // 1 + quarter-ms of travel left (max 60 ms), 0 if locked
+    int16_t uiFollowRate32;            // signed 1/32 degrees/s, 0 while locked
     volatile LONG64 hostUi;           // host frames that showed the UI layer (diagnostics)
     volatile LONG uiGen;              // v8: bumped after the UI images exist under their names
     uint32_t uiW, uiH, uiFmt;
@@ -250,7 +291,7 @@ struct GvShared {
     // worldMask identifies entries expressed in this captured game-world anchor.
     struct WuiSpace { uint32_t frame,epoch,valid,worldMask; float origin[3],basis[9]; };
     WuiSpace wuiSpace[GV_UITEX];
-    uint32_t ovActivity; // v41 activity telemetry, under ovSeq
+    uint32_t ovActivity; // v41 activity under ovSeq, low byte kind, bit 8 reversed bamboo row
     volatile LONG sceneFadeRequest,sceneFadeBlack,sceneFadeApplied; // v42 transition handshake
     alignas(8) volatile LONG64 nativeFgAccepted; // v43 epoch/frame pair, host acknowledges queued copies/guides
     // v44: measured XR refresh; optical 0 inactive, 1 active/unknown,
@@ -272,11 +313,23 @@ struct GvShared {
     vrprompt::Map controllerPrompts;
     vrprompt::Localized controllerPromptNames;
     alignas(8) volatile LONG wipeDropletSeq;
+    // Host capability/request in the former alignment hole. Zero = legacy
+    // always-on publication. No existing field or v53 mapping size changes.
+    volatile LONG motionRequest;
     world_spark_event::Event wipeDroplet;
+
+    // Guarded by the corresponding slot[e][b].seq, like slotX.
+    GvSurface surface[2][3];
 
 };
 // v30: the old fields keep their v29 offsets (host and DLL ship together, but a reordered field would still be read wrong by a stale tool)
 #ifndef GV_NO_LAYOUT_ASSERT
+static_assert(offsetof(GvShared,uiOk)==1328 && offsetof(GvShared,uiPanelSerial)==1332 &&
+              offsetof(GvShared,uiFollowLimit)==1333 && offsetof(GvShared,uiFollowRate32)==1334 &&
+              offsetof(GvShared,hostUi)==1336,
+              "AFW panel command must fit the existing alignment gap");
+static_assert(offsetof(GvSlot,uiAccess)==12 && offsetof(GvSlot,fence)==16 &&
+              offsetof(GvSlot,frame)==24 && sizeof(GvSlot)==96,"v53 HUD ownership must fit the existing alignment gap");
 static_assert(offsetof(GvShared,presentationSeq)==6640 && offsetof(GvShared,presentationTransition)==6648 && offsetof(GvShared,pulseClock)==6688 && offsetof(GvShared,padPollMs)==6704,"shared presentation and pulse offsets changed");
 static_assert(offsetof(GvShared,worldSparkSeq)==6712&&offsetof(GvShared,worldSpark)==6720,"v51 append-only spark event");
 static_assert(offsetof(GvShared,promptSeq)==6776 && offsetof(GvShared,controllerPrompts)==6780,"v52 controller prompts must append after v51");
@@ -299,6 +352,13 @@ static inline void gvAtkDirVec(float relDeg, float *du, float *dv) { const float
 // head-locked HUD quad / world-locked panel / v9 FULL: the UI covers the whole view of each eye exactly like on the monitor
 // (cinematics: letterbox bars, fades and subtitles at the screen edges) - one quad per eye on the frustum its image used
 enum : uint32_t { GV_UI_HEAD = 1u, GV_UI_WORLD = 2u, GV_UI_FULL = 4u, GV_UI_NOPANEL = 8u, GV_UI_INTACT = 32u, GV_UI_SUBS = 16u /* 29 Nov: the game's subtitles are in this HUD image - the host neither cuts the wrist rectangle out of the panel nor shows it on the wrist (an older host ignores the bit) */ };   // 0.22.34 / host 0.16.8 NOPANEL: the panel itself not shown (its world-space pieces are)
+
+// Older hosts still see WORLD | INTACT and keep the entire choice panel.
+static constexpr uint32_t GV_UI_HAIKU = 64u, GV_UI_SPRING = 128u;
+static constexpr uint32_t GV_UI_ACTIVITY = GV_UI_HAIKU | GV_UI_SPRING;
+// A theatre-off pause menu in AFW still needs its opaque black pixels.
+// Older hosts ignore this hint but honour INTACT. No layout change.
+static constexpr uint32_t GV_UI_AFW_PAUSE = 256u;
 
 // The room panel can still carry a letterboxed scene in first person. Its
 // extraction policy belongs to this exact image, including between subtitle
@@ -337,11 +397,19 @@ template <class F> static inline bool gvRead(volatile LONG *s, F copy) {
 // HUD panels, a 0.5 mm quad only so the panel is cut) and 8-10 drawn with no size get none. When there are more than AVAIL, the FARTHEST health
 // bars / awareness markers (kinds 2 / 3) go first, then the last in the published order (prompts, bars, markers, icons, then the bow / arc).
 // Out: the indices kept, in published order; *cut = how many were left out for want of layers.
-static inline uint32_t gvWuiPick(const GvShared::Wui *e, uint32_t n, const float eye[3], uint32_t avail, uint32_t *idx, uint32_t *cut) {
+static inline uint32_t gvWuiPick(const GvShared::Wui *e, uint32_t n, const float eye[3], uint32_t avail, uint32_t *idx, uint32_t *cut, bool keepCursor=false) {
     uint32_t k = 0; *cut = 0; bool keep[GV_WUI_N];
     for (uint32_t i = 0; i < n && i < GV_WUI_N; i++) { keep[i] = !(e[i].size[0] < 0.001f || e[i].size[1] < 0.001f); if (keep[i]) k++; }
     while (k > avail) { int drop = -1; float fd = -1.0f;
         for (uint32_t i = 0; i < n && i < GV_WUI_N; i++) if (keep[i] && (e[i].kind == 2 || e[i].kind == 3)) { const float dx = e[i].pos[0] - eye[0], dy = e[i].pos[1] - eye[1], dz = e[i].pos[2] - eye[2], d = dx * dx + dy * dy + dz * dz; if (d > fd) { fd = d; drop = (int)i; } }
+        // AFW can have no backing panel. In a crowd preserve the visible
+        // cursor, its companion and the endpoint before ordinary markers.
+        if(drop<0 && keepCursor)for(int i=(int)(n<GV_WUI_N?n:GV_WUI_N)-1;i>=0;--i){
+            const auto kind=e[i].kind;
+            if(keep[i] && kind!=GV_WUI_INVESTIGATE && kind!=4 && kind!=5 && kind!=9 && kind!=10){
+                drop=i;break;
+            }
+        }
         // The active investigation contains the prompt and any overlapping marker pixels.
         if (drop < 0) for (int i = (int)(n < GV_WUI_N ? n : GV_WUI_N) - 1; i >= 0; i--) if (keep[i] && e[i].kind != GV_WUI_INVESTIGATE) { drop = i; break; }
         if (drop < 0) for (int i = (int)(n < GV_WUI_N ? n : GV_WUI_N) - 1; i >= 0; i--) if (keep[i]) { drop = i; break; }
@@ -364,8 +432,22 @@ inline void gvPublishWorldSpark(GvShared *shared,world_spark_event::Event event,
     shared->worldSpark=event;
     gvWriteEnd(&shared->worldSparkSeq);
 }
-static_assert(offsetof(GvShared,wipeDropletSeq)==8608 && offsetof(GvShared,wipeDroplet)==8616 && sizeof(GvShared)==8672,
+static_assert(offsetof(GvShared,wipeDropletSeq)==8608 && offsetof(GvShared,motionRequest)==8612 && offsetof(GvShared,wipeDroplet)==8616 && offsetof(GvShared,surface)==8672 &&
+              sizeof(GvShared)==8672+6*sizeof(GvSurface),
               "v53 independent blade wipe effect must append after v52");
+// Use explicit signatures. An older host or unknown value retains the original copies.
+static constexpr LONG GV_MOTION_DEMAND = 0x47564D01, GV_MOTION_CAPTURE = 0x47564D02;
+// Resolve 3 never samples the temporal maps. Only a host that has actually
+// drawn it on this texture generation can opt out of the two velocity copies.
+// A resize, unknown request, or old host keeps the original publication path.
+static inline LONG gvMotionForR3(LONG generation) {
+    return generation>0 && generation<=0xffff ? 0x47570000L | generation : GV_MOTION_DEMAND;
+}
+static inline bool gvHostNeedsMotion(bool temporal, bool afw, bool guides, LONG request, LONG generation=0) {
+    if (guides || !temporal) return guides;
+    if (request==GV_MOTION_DEMAND) return afw;
+    return request!=gvMotionForR3(generation);
+}
 inline void gvPublishWipeDroplets(GvShared *shared,const world_spark_event::Event &event){
     gvWriteBegin(&shared->wipeDropletSeq);
     shared->wipeDroplet=event;

@@ -113,11 +113,15 @@ int main(){
         h.p={.3f,-.1f,-.3f};h.squeeze=.55f;r.advance();test(!g.blade.onHilt,"held outside cannot grab");
         left.squeeze=1;left.p=g.alongRail(.11f);r.advance();
         test(!g.blade.onHilt&&!r.room.success,"left hand cannot take blade");
-        h.p=r.hilt();r.advance();test(g.blade.onHilt,"held partly squeezed right grip entering actual hilt segment catches");
+        h.p=r.hilt();r.advance();test(!g.blade.onHilt,"held grip cannot take the hilt on entry");
+        h.squeeze=.25f;r.advance();h.squeeze=.55f;r.advance();
+        test(g.blade.onHilt,"fresh in-range squeeze takes the hilt");
         test(g.motor[1].ms>=120&&g.motor[1].amp==1.f,"native gameplay hilt-grab envelope");
         h.squeeze=.40f;auto base=h.p;
         if(help){h.p=r.out(base,42.f);r.advance();test(!r.room.success,"two-hand setting requires left hand at sheath");
-            h.p=base;left.p=g.alongRail(g.metres(g.katana.leftAx-g.katana.guardCm));r.advance();}
+            h.p=base;left.p=g.alongRail(g.metres(g.katana.leftAx-g.katana.guardCm));r.advance();
+            test(!g.blade.onSheath,"held left grip cannot take the sheath on entry");
+            left.squeeze=0;r.advance();left.squeeze=1;r.advance();test(g.blade.onSheath,"fresh sheath grab");}
         h.p=r.out(base,10.f);r.advance();test(!r.room.success,"short travel and an intermediate grip do not release the blade");
         h.valid=false;h.p=r.out(base,115);r.advance();test(!r.room.success&&g.blade.onHilt,"invalid right pose freezes progress");
         h.valid=true;r.advance();test(!r.room.success,"regaining tracking cannot finish a pull on its own");
@@ -143,7 +147,8 @@ int main(){
         l.trigger=false;r.advance();l.p={-.2f,-.4f,-.2f};l.trigger=true;r.advance();test(r.room.phase==1,"left trigger calls the practice challenge");
         l.trigger=false;right.p=r.hilt();right.grip=true;r.advance();test(r.room.phase==2,"take and hold the standoff hilt");
         auto base=right.p;right.p=r.out(base,43);r.advance();test(r.room.phase==1&&!r.room.success,"early draw fails harmlessly and re-arms");
-        right.p=base;r.advance();r.wait(111);test(r.room.phase==3&&!r.room.success,"hold through the feint, receive strike cue");
+        right.p=base;r.advance();test(r.room.phase==1&&!r.room.gear.blade.onHilt,"an early draw requires a fresh grip");
+        right.grip=false;r.advance();right.grip=true;r.advance();r.wait(111);test(r.room.phase==3&&!r.room.success,"hold through the feint, receive strike cue");
         right.p=r.out(base,43);r.advance();test(r.room.success&&r.room.gear.motor[1].amp>=.6f,"pulling strike releases hold during attack and completes the encounter");
     }
     {
@@ -223,7 +228,8 @@ int main(){
         r.wait(55);test(!g.supportHeld&&!g.strike.charge,"strong squeeze outside the actual hilt rail cannot charge");
         a.p=add(b.p,{0,0,.12f});a.squeeze=.4f;r.advance();
         test(!g.supportHeld&&g.motor[0].amp==.12f&&g.motor[0].ms==10,"entering the unsteered hilt produces the normal hover tap");
-        a.squeeze=.7f;r.advance();test(g.supportHeld&&g.motor[0].amp==.5f&&g.motor[0].ms==25,"qualified support grip uses the normal hilt tap");
+        a.squeeze=.7f;r.advance();test(!g.supportHeld,"partial easing cannot rearm outside support grip");
+        a.squeeze=.1f;r.advance();a.squeeze=.7f;r.advance();test(g.supportHeld&&g.motor[0].amp==.5f&&g.motor[0].ms==25,"qualified support grip uses the normal hilt tap");
         a.p=add(b.p,{.13f,0,.12f});r.wait(60);
         const Point aimed=g.heldHandle(b),single=g.unsteeredHandle(b);
         test(g.strike.charge==2&&aimed.x>.15f&&dot(aimed,single)<.99f,"captured support steers the visible blade and can charge the native swing");

@@ -35,7 +35,7 @@ else:
     approach='false'  # The original build looked for the partner only on the onset frame.
 pre+='static bool followsApproach(bool beganSwing,bool tracked,bool allowSwing,u64 stroke,u64 moving){return '+approach+';}\n'
 begin=s.index('    // The child lesson observes',s.index('static void onSwing('))
-end=s.index('    // 0.22.174 (owner: "Do not do the anti-stun-lock',begin)
+end=s.index('    // A guard earned by prior hits',begin)
 swing=s[begin:end].replace('trainingNative::','')
 target_state=s[s.index('in.targetAttacking = ',s.index('static void onSwing(')):begin].split(' = ',1)[1].split(';',1)[0]
 target_query=block(s,'static bool attackingNow(u8 *en)')

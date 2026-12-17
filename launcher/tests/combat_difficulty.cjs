@@ -44,4 +44,24 @@ for (const choice of ['easy','hard','default']) {
 }
 delete values[key];
 assert.deepEqual(values, original);
+const severKey = 'vr_dismemberment';
+const option = window.GOTVR_SETTINGS.filter(row => row.id === severKey);
+assert.equal(option.length, 1);
+assert.equal(option[0].category, 'Combat');
+assert.equal(option[0].type, 'toggle');
+for(const exists of [false, true]){
+  context.fileOk = () => exists;
+  assert.equal(context.readSetting(option[0]), '1');
+}
+for (const next of ['0','1']) {
+  context.saved = {[severKey]:context.readSetting(option[0])};
+  context.draft = {[severKey]:next};
+  const delta = JSON.parse(JSON.stringify(context.patchList()));
+  assert.deepEqual(delta, [{file:'gotvr', section:'gotvr', key:severKey, value:next, id:severKey}]);
+  values[severKey] = next;
+  assert.equal(context.readSetting(option[0]), next);
+}
+delete values[severKey];
+assert.deepEqual(values, original);
+console.log('Dismemberment defaults, independent opt-out and single-key saves passed');
 console.log('Combat tab: global default, existing and new profiles, all three selections and single-key saves passed');

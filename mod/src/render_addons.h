@@ -108,7 +108,54 @@ static void start(const wchar_t *dir) {
 static void graphicsFrame(void* device,void* queue) {
     if(ready.load(std::memory_order_acquire))runtimeAdapter.frame(device,queue);
 }
-static void tick() {
+// Only the status file is deferred. The companion snapshot and exact-view
+// motion decision remain on the calling thread at their original cadence.
+// One waiting snapshot, replaced by newer counters if the worker is delayed.
+static std::atomic<char*> pendingStatus{nullptr};
+static SRWLOCK statusWriter=SRWLOCK_INIT;
+static void writeStatus(const char* direct=nullptr) {
+    if(!direct && !pendingStatus.load(std::memory_order_acquire))return;
+    AcquireSRWLockExclusive(&statusWriter);
+    char* queued=pendingStatus.exchange(nullptr,std::memory_order_acq_rel);
+    // A direct status after an AFW exit supersedes a still-queued one.
+    if(const char* state=direct?direct:queued) {
+        wchar_t path[MAX_PATH]; swprintf(path, MAX_PATH, L"%ls\\cheeky-status.json", g_dir);
+        if(FILE *f=_wfopen(path,L"wb")){fwrite(state,1,strlen(state),f);fclose(f);}
+    }
+    ReleaseSRWLockExclusive(&statusWriter);
+    free(queued);
+}
+static void publishStatus(const char* state,bool defer) {
+    if(defer) {
+        const auto size=strlen(state)+1;
+        if(char* copy=static_cast<char*>(malloc(size))) {
+            memcpy(copy,state,size);
+            free(pendingStatus.exchange(copy,std::memory_order_acq_rel));
+            return;
+        }
+    }
+    writeStatus(state);
+}
+static std::atomic<bool> statusBusy{false};
+static void CALLBACK statusCallback(PTP_CALLBACK_INSTANCE instance,void* module) {
+    FreeLibraryWhenCallbackReturns(instance,static_cast<HMODULE>(module));
+    writeStatus();
+    statusBusy.store(false,std::memory_order_release);
+}
+// Already on the mod worker. Avoid making its normal input poll wait for
+// storage. An unavailable thread pool falls back to this worker, never Present.
+static void pollStatus() {
+    if(!pendingStatus.load(std::memory_order_acquire) || statusBusy.exchange(true,std::memory_order_acq_rel))return;
+    HMODULE module=nullptr;
+    if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+            reinterpret_cast<LPCWSTR>(&statusCallback),&module) &&
+       TrySubmitThreadpoolCallback(statusCallback,module,nullptr))return;
+    if(module)FreeLibrary(module);
+    writeStatus();
+    statusBusy.store(false,std::memory_order_release);
+}
+
+static void tick(bool (*afwActive)()=nullptr) {
     if (!ready.load(std::memory_order_acquire)) return;
     // The initial acknowledgement normally predates the first NGX call. Keep
     // the diagnostic snapshot current so zero startup counters do not hide a
@@ -127,8 +174,7 @@ static void tick() {
         afwPerViewAt.store(ok && cheeky_motion::perViewAfw(state) ? now : 0,std::memory_order_relaxed);
         if (ok) {
             // Record the actual snapshot for diagnosis; acceptance alone is not evidence of DLSS interception.
-            wchar_t path[MAX_PATH]; swprintf(path, MAX_PATH, L"%ls\\cheeky-status.json", g_dir);
-            if (FILE *f = _wfopen(path, L"wb")) { fwrite(state, 1, strlen(state), f); fclose(f); }
+            publishStatus(state,acknowledged && afwActive && afwActive());
             const char *applied = strstr(state, "\"applied_request\"");
             if (!acknowledged && applied && (applied = strchr(applied, ':')) && strtoull(applied + 1, nullptr, 10) == 190022201) {
                 acknowledged = true;

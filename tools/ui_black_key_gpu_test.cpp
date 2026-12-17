@@ -8,7 +8,7 @@
 #include <cstring>
 #include <initializer_list>
 using u32=unsigned int; using u64=unsigned long long;
-static constexpr unsigned GV_UITEX=3;
+#include "../mod/src/afw_hud.h"
 static ID3D12Device *dev=nullptr;
 static void logf(const char*,...){}
 #include "../mod/src/xrkey.h"
@@ -29,8 +29,8 @@ int main(){
  D3D12_TEXTURE_COPY_LOCATION upload{up,D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,{}};upload.PlacedFootprint.Footprint={DXGI_FORMAT_R8G8B8A8_UNORM,n,n,1,256};D3D12_TEXTURE_COPY_LOCATION input{src,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};c->CopyTextureRegion(&input,0,0,0,&upload,nullptr);
 
  auto bar=[&](ID3D12Resource*r,D3D12_RESOURCE_STATES a,D3D12_RESOURCE_STATES b){D3D12_RESOURCE_BARRIER v{};v.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;v.Transition={r,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,a,b};c->ResourceBarrier(1,&v);};
- bar(src,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
- ID3D12DescriptorHeap *rtv=nullptr;D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;hd.NumDescriptors=1;OK(dev->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&rtv)));
+ bar(src,D3D12_RESOURCE_STATE_COPY_DEST,(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+ ID3D12DescriptorHeap *rtv=nullptr;D3D12_DESCRIPTOR_HEAP_DESC hd{};hd.Type=D3D12_DESCRIPTOR_HEAP_TYPE_RTV;hd.NumDescriptors=2;OK(dev->CreateDescriptorHeap(&hd,IID_PPV_ARGS(&rtv)));
  auto handle=rtv->GetCPUDescriptorHandleForHeapStart();dev->CreateRenderTargetView(dst,nullptr,handle);
  ID3D12Resource* sources[GV_UITEX]={src,src,src};
  UINT64 serial=0;
@@ -52,24 +52,74 @@ int main(){
   auto i=(y*n+x)*4;
   unsigned char v=(x==17 || y==31)?255:((x+y)&1?224:96);
   expected[i]=expected[i+1]=expected[i+2]=v;expected[i+3]=255;
+  // The UI renderer can store an additive glow at zero alpha. Exercise
+  // partial glyph coverage, a dark translucent shadow and transparent color.
+  if(y==27 && x>4 && x<57){expected[i]=248;expected[i+1]=139;expected[i+2]=43;expected[i+3]=0;}
+  if(x==29 && y>4 && y<56){expected[i]=255;expected[i+1]=224;expected[i+2]=133;expected[i+3]=4*y;}
+  if(y==33 && x>4 && x<57){expected[i]=27;expected[i+1]=11;expected[i+2]=1;expected[i+3]=164;}
  }
  OK(up->Map(0,nullptr,(void**)&p));memcpy(p,expected,sizeof expected);up->Unmap(0,nullptr);
- bar(src,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
+ bar(src,(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),D3D12_RESOURCE_STATE_COPY_DEST);
  c->CopyTextureRegion(&input,0,0,0,&upload,nullptr);
- bar(src,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+ bar(src,D3D12_RESOURCE_STATE_COPY_DEST,(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
  D3D12_RENDER_TARGET_VIEW_DESC srgb{};srgb.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;srgb.ViewDimension=D3D12_RTV_DIMENSION_TEXTURE2D;
  dev->CreateRenderTargetView(dst,&srgb,handle);
- for(bool full : {false,true}) {
+ const D3D12_RECT clip{0,10,30,50};
+ const float sentinel[4]={1,0,1,1};
+ const unsigned char outside[4]={255,0,255,255};
+ for(bool full : {false,true}) for(bool partial : {false,true}){
+  if(full && partial)continue;
   bar(dst,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
-  assert(key::draw(c,sources,0,1,handle,n,n,srgb.Format,false,full));
+  if(partial)c->ClearRenderTargetView(handle,sentinel,0,nullptr);
+  assert(key::draw(c,sources,0,1,handle,n,n,srgb.Format,full,full,full,false,partial?&clip:nullptr));
   bar(dst,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
   auto out=upload;out.pResource=rb;D3D12_TEXTURE_COPY_LOCATION target{dst,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};c->CopyTextureRegion(&out,0,0,0,&target,nullptr);
   OK(c->Close());ID3D12CommandList *lists[]={c};q->ExecuteCommandLists(1,lists);OK(q->Signal(f,++serial));OK(f->SetEventOnCompletion(serial,ev));assert(WaitForSingleObject(ev,10000)==WAIT_OBJECT_0);
   OK(rb->Map(0,nullptr,(void**)&p));
-  for(UINT i=0;i<sizeof expected;i++)assert(abs((int)p[i]-(int)expected[i])<=1);
+  for(UINT i=0;i<sizeof expected;i++){
+   const LONG x=(i/4)%n,y=(i/4)/n;
+   if(partial && (x<clip.left || x>=clip.right || y<clip.top || y>=clip.bottom))assert(p[i]==outside[i%4]);
+   else assert(abs((int)p[i]-(int)expected[i])<=1);
+  }
   rb->Unmap(0,nullptr);OK(a->Reset());OK(c->Reset(a,nullptr));
  }
- puts("PASS actual UI shader: sRGB midtones, one-pixel strokes and checkerboard preserved in HUD and cinematic paths");
+ puts("PASS actual UI shader: sRGB midtones, strokes, additive glow and partial glyph alpha preserved in HUD and cinematic paths");
+ // Room-only dark backing. Exercise all four edges, the interior and
+ // strokes at the edge. The full-view and explicit opt-outs stay untouched.
+ for(UINT y=0;y<n;y++)for(UINT x=0;x<n;x++){
+  auto i=(y*n+x)*4;
+  expected[i]=expected[i+1]=expected[i+2]=x==11?225:x==12?4:x==14?2:0;
+  expected[i+3]=x==13?185:x==14?255:119;
+ }
+ OK(up->Map(0,nullptr,(void**)&p));memcpy(p,expected,sizeof expected);up->Unmap(0,nullptr);
+ bar(src,(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),D3D12_RESOURCE_STATE_COPY_DEST);
+ c->CopyTextureRegion(&input,0,0,0,&upload,nullptr);
+ bar(src,D3D12_RESOURCE_STATE_COPY_DEST,(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
+ for(int mode=0;mode<4;++mode){
+  key::on=mode!=3;
+  bar(dst,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+  assert(key::draw(c,sources,0,1,handle,n,n,srgb.Format,false,mode==2,false,false,nullptr,mode!=0));
+  bar(dst,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
+  auto out=upload;out.pResource=rb;D3D12_TEXTURE_COPY_LOCATION target{dst,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};
+  c->CopyTextureRegion(&out,0,0,0,&target,nullptr);
+  OK(c->Close());ID3D12CommandList *lists[]={c};q->ExecuteCommandLists(1,lists);
+  OK(q->Signal(f,++serial));OK(f->SetEventOnCompletion(serial,ev));assert(WaitForSingleObject(ev,10000)==WAIT_OBJECT_0);
+  OK(rb->Map(0,nullptr,(void**)&p));
+  for(UINT y=0;y<n;y++)for(UINT x=0;x<n;x++){
+   auto i=(y*n+x)*4;auto alpha=p[i+3];
+   for(int k=0;k<3;++k)assert(abs(int(p[i+k])-int(expected[i+k]))<=1);
+   if(x==14)assert(alpha==(mode>=2?255:10)); // pre-existing opaque black key, never rimmed
+   else if(mode!=1 || (x>=11 && x<=13))assert(alpha==expected[i+3]);
+   else {
+    const float dx=40.f*(x<n/2?x:n-1-x)/n, dy=22.5f*(y<n/2?y:n-1-y)/n;
+    const float d=fminf(1.f,fminf(dx,dy));
+    assert(abs(int(alpha)-int(lroundf(119*d*d*(3-2*d))))<=1);
+   }
+  }
+  rb->Unmap(0,nullptr);OK(a->Reset());OK(c->Reset(a,nullptr));
+ }
+ key::on=true;
+ puts("PASS AFW translucent dark rim only, edge strokes, interiors, cinematic passthrough and black-key opt-out");
  // Production's separate HUD must work even if XR cannot create an image
  // in the game's native 10-bit format. Simulate advertised lists independently
  // of which headset (if any) is attached to this machine.
@@ -111,22 +161,32 @@ int main(){
  auto packedUpload=upload;packedUpload.PlacedFootprint.Footprint.Format=ten;
  D3D12_TEXTURE_COPY_LOCATION packedLoc{packed,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};
  c->CopyTextureRegion(&packedLoc,0,0,0,&packedUpload,nullptr);
- bar(packed,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+ bar(packed,D3D12_RESOURCE_STATE_COPY_DEST,(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));
  ID3D12Resource* packedSources[GV_UITEX]={packed,packed,packed};
  for(const auto fmt : {rgba,bgra}){
   auto desc=td;desc.Format=fmt;
   auto converted=resource(desc,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_SOURCE);
   dev->CreateRenderTargetView(converted,nullptr,handle);
-  for(bool hide:{false,true}){
+  for(bool hide:{false,true})for(bool partial:{false,true}){
    key::on=false;key::hurtOff=hide;
    bar(converted,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
-   assert(key::draw(c,packedSources,0,2,handle,n,n,fmt,true,false,false,true));
+   if(partial)c->ClearRenderTargetView(handle,sentinel,0,nullptr);
+   assert(key::draw(c,packedSources,0,2,handle,n,n,fmt,true,false,false,true,partial?&clip:nullptr));
    bar(converted,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
    auto read=upload;read.pResource=rb;read.PlacedFootprint.Footprint.Format=fmt;
    D3D12_TEXTURE_COPY_LOCATION color{converted,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};
    // Both the wrist and the world atlas copy from this converted panel. Verify
    // the real box copy and removal using the same formats and resource states.
-   auto cutout=resource(desc,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST);
+   // Seed a previous image around the new, narrower crop. Filter taps
+   // just past imageRect must find no color, even at partial glyph alpha.
+   auto cutout=resource(desc,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_RENDER_TARGET);
+   auto art=handle;art.ptr+=dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+   dev->CreateRenderTargetView(cutout,nullptr,art);
+   c->ClearRenderTargetView(art,sentinel,0,nullptr);
+   D3D12_RECT border[4];const int32_t xywh[]={25,16,2,32};
+   const auto count=afw_hud::border(xywh,n,n,border);assert(count==4);
+   const float zero[4]={};c->ClearRenderTargetView(art,zero,count,border);
+   bar(cutout,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_DEST);
    D3D12_TEXTURE_COPY_LOCATION piece{cutout,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};
    const D3D12_BOX box{25,16,0,27,48,1};
    c->CopyTextureRegion(&piece,box.left,box.top,0,&color,&box);
@@ -143,16 +203,26 @@ int main(){
    OK(q->Signal(f,++serial));OK(f->SetEventOnCompletion(serial,ev));assert(WaitForSingleObject(ev,10000)==WAIT_OBJECT_0);
    OK(rb->Map(0,nullptr,(void**)&p));
    auto pixel=[&](UINT x,UINT y){return p+(y*n+x)*4;};
-   assert(pixel(2,2)[3]==(hide?0:255)); // native game damage overlay
+   assert(pixel(2,12)[3]==(hide?0:255)); // native game damage overlay
+   if(partial)for(LONG y=0;y<LONG(n);y++)for(LONG x=0;x<LONG(n);x++)
+    if(x<clip.left || x>=clip.right || y<clip.top || y>=clip.bottom)assert(!memcmp(pixel(x,y),outside,4));
+   if(!partial)assert(pixel(2,2)[3]==(hide?0:255));
    assert(pixel(25,32)[3]==0 && pixel(26,32)[3]==0);
    rb->Unmap(0,nullptr);OK(cropRead->Map(0,nullptr,(void**)&p));
    assert(std::abs(int(pixel(25,32)[0])-199)<=2 && pixel(25,32)[3]==255);
    assert(std::abs(int(pixel(26,32)[0])-125)<=2 && pixel(26,32)[3]==85);
+   const unsigned char transparent[4]={};
+   for(UINT y=0;y<n;++y)for(UINT x=0;x<n;++x){
+    if(x>=25 && x<27 && y>=16 && y<48)continue;
+    const bool tap=x>=23 && x<29 && y>=14 && y<50;
+    assert(!memcmp(pixel(x,y),tap?transparent:outside,4));
+   }
    cropRead->Unmap(0,nullptr);cropRead->Release();cutout->Release();
    OK(a->Reset());OK(c->Reset(a,nullptr));
   }
   converted->Release();
  }
- puts("PASS 10-bit HUD: negotiated RGBA/BGRA, full-resolution glyph, partial alpha, native damage removal, intact wrist/world crops, transparent panel holes, filters disabled");
+ puts("PASS AFW cropped and full HUD draws, SDR + RGB10A2, RGBA + BGRA, source strokes and outside sentinel");
+ puts("PASS 10-bit HUD: negotiated RGBA/BGRA, full-resolution glyph, partial alpha, native damage removal, intact wrist/world crops, transparent borders and panel holes, filters disabled");
  return 0;
 }

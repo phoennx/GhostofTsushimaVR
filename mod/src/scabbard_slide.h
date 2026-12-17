@@ -237,7 +237,7 @@ private:
     Pose railLast{},beforeFlight{};
     V lastMotion{},relativeSpeed{},worldSpeed{},angleSpeed{},flightSpeed{},spin{},handLast{};
     bool haveRail=false,haveSpeed=false,haveHand=false;
-    float slideSpeed=0,catchTime=0,upsideDownTime=0,grabTime=0,unshownTime=0;
+    float slideSpeed=0,upsideDownTime=0,grabTime=0,unshownTime=0;
     bool presented=false;
     // Keep enough steel exposed for the right hand to acquire the actual hilt.
     static constexpr float grabSeconds=1.05f;
@@ -287,7 +287,7 @@ private:
         if(slip>.0001f)impulse(mul(tangent,-1.f/slip),slip,.45f*push);
     }
 public:
-    void pauseCatch(){haveHand=false;catchTime=0;}
+    void pauseCatch(){haveHand=false;}
     void pauseRail() {
         haveRail=false;haveSpeed=false;relativeSpeed={};worldSpeed={};angleSpeed={};slideSpeed=0;upsideDownTime=0;
     }
@@ -430,18 +430,19 @@ public:
         // Production clamps a stalled tick to 100 ms. The real squeeze
         // can have expired much earlier; a new squeeze may still catch here.
         if(dt>=.1f)pauseCatch();
-        catchTime=!held?0:pressed?.12f:std::max(0.f,catchTime-dt);
+        // Sweep only the interval ending in this press. Never grant a new
+        // catch on a later held sample, even one frame after a near miss.
         const V pommel=add(blade.guard,mul(blade.out,hiltLength));
         const V nearest=contact_geometry::closestSegment(hand,blade.guard,pommel);
         bool touches=length(sub(hand,nearest))<=radius;
-        if(held && catchTime>0 && !touches && haveHand && length(sub(hand,handLast))<=.03f+12.f*dt) {
+        if(held && pressed && !touches && haveHand && length(sub(hand,handLast))<=.03f+12.f*dt) {
             const V oldPommel=add(beforeFlight.guard,mul(beforeFlight.out,hiltLength));
             contact_geometry::Touch where;
             touches=contact_motion::articulatedCapsule(handLast,hand,radius,beforeFlight.guard,oldPommel,
                 blade.guard,pommel,0.f,where)==contact_geometry::Status::Hit;
         }
         haveHand=true;handLast=hand;
-        if(!held || catchTime<=0 || !touches)return false;
+        if(!held || !pressed || !touches)return false;
         seed(0);return true;
     }
 };

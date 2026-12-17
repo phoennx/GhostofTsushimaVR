@@ -23,13 +23,14 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include "afw_anchor_point.h"
 namespace afwm {
 struct Pose { float q[4]; float p[3]; };                 // = GvPose: x y z w, metres, OpenXR LOCAL
 struct Anc { float o[3]; float L[9]; bool ok; };         // world = o + L * room; L row-major, its columns the room's unit axes in world units
 enum : int { kMatrix = 0, kNoAnchor = 1, kBasis = 2, kTurn = 3, kEye = 4, kCamera = 5, kReasons = 6 };
 static const char *const kReasonName[kReasons] = {"matrix", "no anchor", "basis", "turn", "eye", "camera"};
 struct Lim { float basisDeg = 75.0f, turnBaseDeg = 5.0f, turnPerYaw = 2.0f, eyeDeg = 0.5f, eyeM = 0.005f, camM = 1.5f; };
-struct Res { Pose pose{}; Pose matrix{}, xr{}; int reason = kMatrix; float basisDeg = 0, turnDeg = 0, turnLim = 0, eyeDeg = 0, eyeM = 0, camM = 0, yawDeg = 0; };
+struct Res { Pose pose{}; Pose matrix{}, xr{}, inA{}; int reason = kMatrix; float basisDeg = 0, turnDeg = 0, turnLim = 0, eyeDeg = 0, eyeM = 0, camM = 0, yawDeg = 0; };
 static inline void qmat(const float q[4], float R[3][3]) {   // the same convention as gotvr.cpp quatMat / afwmath rows()
     const float x = q[0], y = q[1], z = q[2], w = q[3];
     R[0][0] = 1 - 2 * (y * y + z * z); R[0][1] = 2 * (x * y - z * w); R[0][2] = 2 * (x * z + y * w);
@@ -70,11 +71,18 @@ static inline float basisDeg(const Anc &a) { const float d = det3(a.L); if (!(d 
     const float up[3] = {a.L[1], a.L[4], a.L[7]}, wz[3] = {0.0f, 0.0f, 1.0f}; return angDeg(up, wz); }
 // the pose of an image rendered under anchor J re-expressed under anchor N (gotvr.cpp afwanc::rebase, the same arithmetic); C = the room
 // rotation J -> N
-static inline bool rebase(const Pose &p, const Anc &J, const Anc &N, Pose &out, float C[3][3]) {
+static inline bool rebase(const Pose &p, const Anc &J, const Anc &N, Pose &out, float C[3][3], bool afwImage=false) {
     if (!J.ok || !N.ok) return false;
     float Ni[9]; if (!inv3(N.L, Ni)) return false;
-    float w[3]; for (int c = 0; c < 3; c++) w[c] = J.o[c] + J.L[c * 3] * p.p[0] + J.L[c * 3 + 1] * p.p[1] + J.L[c * 3 + 2] * p.p[2];
-    const float d[3] = {w[0] - N.o[0], w[1] - N.o[1], w[2] - N.o[2]}; for (int i = 0; i < 3; i++) out.p[i] = Ni[i * 3] * d[0] + Ni[i * 3 + 1] * d[1] + Ni[i * 3 + 2] * d[2];
+    float d[3]; afw_anchor_point::delta(J,N,p.p,d);
+    for (int i = 0; i < 3; i++) out.p[i] = Ni[i * 3] * d[0] + Ni[i * 3 + 1] * d[1] + Ni[i * 3 + 2] * d[2];
+    if (afwImage && afw_anchor_point::sameAxes(J,N)) {
+        for (float v : p.q) if (!std::isfinite(v)) return false;
+        for (float v : out.p) if (!std::isfinite(v)) return false;
+        for (int i=0;i<4;++i)out.q[i]=p.q[i];
+        for (int i=0;i<3;++i)for (int j=0;j<3;++j)C[i][j]=i==j?1.f:0.f;
+        return true;
+    }
     float Ju[9], Nu[9]; unitCols(J.L, Ju); unitCols(N.L, Nu);
     for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { float v = 0; for (int k = 0; k < 3; k++) v += Nu[k * 3 + i] * Ju[k * 3 + j]; C[i][j] = v; }
     float R[3][3], R2[3][3]; qmat(p.q, R); for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { float v = 0; for (int k = 0; k < 3; k++) v += C[i][k] * R[k][j]; R2[i][j] = v; }
@@ -89,7 +97,8 @@ static inline float yawOf(const float C[3][3]) { const float fx = -C[0][2], fz =
 static inline void decide(const Pose &rawB, const Anc &aB, const Pose &pubB, const Pose &rawA, const Pose &pubA, const Anc &aA, const Pose &dst, bool pair, Res &r, const Lim &lim = Lim()) {
     r = Res(); r.pose = pubB; r.matrix = pubB; r.xr = pubB;
     if (!aA.ok || !aB.ok) { r.reason = kNoAnchor; return; }
-    float C[3][3]; Pose m; if (!rebase(rawB, aB, aA, m, C)) { r.reason = kNoAnchor; return; }
+    float C[3][3]; Pose m; if (!rebase(rawB, aB, aA, m, C, true)) { r.reason = kNoAnchor; return; }
+    r.inA=m;   // B in A's immutable image frame, usable only after all checks pass.
     // A's raw -> published map (identity when A is the newest): rotation RA, translation tA
     float RAr[3][3], RAp[3][3], RA[3][3]; qmat(rawA.q, RAr); qmat(pubA.q, RAp); for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) { float v = 0; for (int k = 0; k < 3; k++) v += RAp[i][k] * RAr[j][k]; RA[i][j] = v; }
     float tA[3]; for (int i = 0; i < 3; i++) tA[i] = pubA.p[i] - (RA[i][0] * rawA.p[0] + RA[i][1] * rawA.p[1] + RA[i][2] * rawA.p[2]);

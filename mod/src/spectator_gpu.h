@@ -19,13 +19,22 @@ inline void trans(ID3D12GraphicsCommandList* c,ID3D12Resource* r,D3D12_RESOURCE_
     if(!r||from==to)return;D3D12_RESOURCE_BARRIER b{};b.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     b.Transition={r,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,from,to};c->ResourceBarrier(1,&b);
 }
+// Both resources are independent and present at every call site.
+inline void transPair(ID3D12GraphicsCommandList* c,ID3D12Resource* a,D3D12_RESOURCE_STATES a0,D3D12_RESOURCE_STATES a1,
+                      ID3D12Resource* b,D3D12_RESOURCE_STATES b0,D3D12_RESOURCE_STATES b1){
+    D3D12_RESOURCE_BARRIER barriers[2]{};
+    barriers[0].Type=barriers[1].Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[0].Transition={a,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,a0,a1};
+    barriers[1].Transition={b,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,b0,b1};
+    c->ResourceBarrier(2,barriers);
+}
 inline void forwardHud(ID3D12GraphicsCommandList* c,ID3D12Resource* atlas,ID3D12Resource* xrImage){
-    trans(c,atlas,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
-    trans(c,xrImage,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_DEST);
+    transPair(c,atlas,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE,
+                xrImage,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION dst{xrImage,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}},src{atlas,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};
     c->CopyTextureRegion(&dst,0,0,0,&src,nullptr);
-    trans(c,xrImage,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_RENDER_TARGET);
-    trans(c,atlas,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
+    transPair(c,xrImage,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_RENDER_TARGET,
+                atlas,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_COMMON);
 }
 inline void forwardWrist(ID3D12GraphicsCommandList* c,ID3D12Resource* art,const D3D12_TEXTURE_COPY_LOCATION& src,
                          const D3D12_TEXTURE_COPY_LOCATION& dst,const D3D12_BOX& box){
@@ -45,6 +54,21 @@ struct Pipeline{
     UINT stride=0,rtvStep=0;
     DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
     static constexpr unsigned descriptorCount=7,bufferStride=768,screenSlots=3,slots=9;
+    // Optional AFW desktop grade. Build off the XR thread against the
+    // already published root signature, independent of later SDR requests.
+    bool createAfwPq(ID3D12Device* d,ID3D12PipelineState** out)const{
+        if(!root||!d||!out)return false;
+        D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+        desc.pRootSignature=root.Get();
+        desc.VS={shader::sceneVS,sizeof shader::sceneVS};
+        desc.PS={shader::afwScenePqPS,sizeof shader::afwScenePqPS};
+        desc.SampleMask=UINT_MAX;desc.RasterizerState.FillMode=D3D12_FILL_MODE_SOLID;
+        desc.RasterizerState.CullMode=D3D12_CULL_MODE_NONE;desc.RasterizerState.DepthClipEnable=TRUE;
+        desc.BlendState.RenderTarget[0].RenderTargetWriteMask=D3D12_COLOR_WRITE_ENABLE_ALL;
+        desc.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;desc.NumRenderTargets=1;
+        desc.RTVFormats[0]=DXGI_FORMAT_R10G10B10A2_UNORM;desc.SampleDesc.Count=1;
+        return SUCCEEDED(d->CreateGraphicsPipelineState(&desc,IID_PPV_ARGS(out)));
+    }
     bool prepare(ID3D12Device* d,DXGI_FORMAT fmt){
         if(hud&&format==fmt)return true;
         D3D12_DESCRIPTOR_RANGE rng[2]={{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,4,0,0,0},{D3D12_DESCRIPTOR_RANGE_TYPE_SRV,1,4,0,0}};
@@ -89,7 +113,7 @@ struct Pipeline{
     void set(ID3D12Device* d,unsigned slot,unsigned i,ID3D12Resource* r,DXGI_FORMAT format)const{
         D3D12_SHADER_RESOURCE_VIEW_DESC sd{};sd.Format=format;sd.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;sd.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;sd.Texture2D.MipLevels=1;d->CreateShaderResourceView(r,&sd,cpu(slot,i));
     }
-    void begin(ID3D12Device* d,ID3D12GraphicsCommandList* c,unsigned slot,ID3D12Resource* target,const SceneCB& cb,const Cuts& cuts,const EyeImage* eyes,ID3D12Resource* const layers[3],ID3D12Resource* captureDepth=nullptr){
+    void begin(ID3D12Device* d,ID3D12GraphicsCommandList* c,unsigned slot,ID3D12Resource* target,const SceneCB& cb,const Cuts& cuts,const EyeImage* eyes,ID3D12Resource* const layers[3],ID3D12Resource* captureDepth=nullptr,ID3D12PipelineState* afwPq=nullptr){
         auto desc=target->GetDesc();auto size=bufferStride*slot;std::memcpy(mapped+size,&cb,sizeof cb);std::memcpy(mapped+size+256,&cuts,sizeof cuts);
         for(unsigned i=0;i<2;i++){
             auto color=eyes[i].color.tex;auto depth=eyes[i].depth.tex;
@@ -103,7 +127,7 @@ struct Pipeline{
         c->SetGraphicsRootConstantBufferView(2,address);c->SetGraphicsRootConstantBufferView(4,address+256);
         c->OMSetRenderTargets(captureDepth?2:1,&rt,TRUE,nullptr);D3D12_VIEWPORT vp{0,0,float(desc.Width),float(desc.Height),0,1};D3D12_RECT sc{0,0,(LONG)desc.Width,(LONG)desc.Height};
         c->RSSetViewports(1,&vp);c->RSSetScissorRects(1,&sc);
-        c->SetPipelineState(captureDepth?capture.Get():scene.Get());c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);c->DrawInstanced(3,1,0,0);
+        c->SetPipelineState(captureDepth?capture.Get():afwPq?afwPq:scene.Get());c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);c->DrawInstanced(3,1,0,0);
     }
     void layer(ID3D12GraphicsCommandList* c,unsigned slot,unsigned i,const QuadCB& q)const{
         c->SetPipelineState(hud.Get());c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);c->SetGraphicsRootDescriptorTable(1,gpu(slot,4+i));c->SetGraphicsRoot32BitConstants(3,sizeof q/4,&q,0);c->DrawInstanced(4,1,0,0);

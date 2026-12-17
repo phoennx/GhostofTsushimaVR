@@ -30,7 +30,17 @@ struct CinematicMode {
 // Cinematic camera yaw belongs to the native shot. Gameplay turn compensation
 // must not rotate that shot. Head motion remains relative to cinematic entry.
 struct CinematicYaw {
- bool active=false; float entry=0; uint32_t reference=0;uint64_t shot=0;
+ bool active=false,owned=false; float entry=0; uint32_t reference=0;uint64_t shot=0;
+ uintptr_t registration=0;
+ void commit(bool scene,uintptr_t verifiedRegistration) {
+  if(!scene){owned=false;registration=0;return;}
+  // Two distinct registered scenes can meet without a gameplay frame.
+  // A missing/torn observation or a second classifier joining one scene
+  // does not constitute another entry.
+  if(!owned || (registration && verifiedRegistration && registration!=verifiedRegistration))active=false;
+  if(verifiedRegistration)registration=verifiedRegistration;
+  owned=true;
+ }
  float step(bool cinematic,bool valid,float headRelative,float gameplayHold,uint32_t referenceRevision=0,uint64_t shotRevision=0) {
   if(!cinematic){active=false;return gameplayHold;}
   // Entry is expressed in the recenter reference's coordinates. A yaw
@@ -40,33 +50,84 @@ struct CinematicYaw {
   return active?-entry:0.f;
  }
 };
-// Bars can appear while first person is still restoring the child's pose. Give
-// this shot one short opportunity to acquire that same rig; looking around
-// afterwards, changing rigs or coming out of a native cinematic cannot rearm it.
-struct TrainingShotEntry {
- uint64_t rig=0, until=0;
- bool seen=false;
- bool step(bool bars,uint64_t eligibleRig,bool firstPerson,uint64_t now) {
-  if(!bars){*this={};return false;}
-  if(!seen){seen=true;rig=eligibleRig;until=now+900;}
-  if(!rig)return false;
-  if(rig!=eligibleRig || now>until){rig=0;return false;}
-  if(!firstPerson)return false;
-  rig=0;return true;
+// A letterboxed conversation can stay in first person while the detached
+// camera looks back at Jin. Arm on the native rect edge, never on HUD pixels.
+// UI and the primary camera step this on the game thread. Once consumed or
+// cancelled, the same rect cannot rearm it (including after a pause).
+struct FirstPersonShot {
+ bool seen=false, exitDue=false;
+ uint64_t owner=0, started=0, sample=0, still=0, outgoingRig=0;
+ uintptr_t incomingHero=0;
+ uint64_t incomingRig=0;
+ uint32_t center=0;
+ float previous=0;
+
+ bool inWindow(uint64_t now)const{return now>=started && now-started<=900;}
+ bool pending()const{return (owner || incomingHero) && !outgoingRig;}
+
+ // Modes 0/16 can precede the restored first-person pose. An adult shot
+ // can also start during a mode-7 use. Wait for it to release the view.
+ static bool eligible(int rig,int mode) {
+  return (rig==634 || rig==655) &&
+         (mode==0 || mode==1 || mode==9 || mode==16 || (rig==655 && mode==7));
  }
-};
-// A first-person training conversation uses Jin's position. Its third-person
-// shot can look back at him. Consume one facing change from the tracked centre
-// when the camera and the native training rig belong to the same render.
-struct TrainingLetterboxFacing {
- std::atomic<uint64_t> owner{0};
- bool take(uint64_t rig,float forwardX,float forwardY,
-           float actorYaw,float threshold,float& delta) {
+ // The next first-person rect can arrive before the previous native
+ // camera has faded out. Let UI recheck that exact edge at commit so
+ // gameplay alignment cannot turn to a reverse shot first.
+ bool deferExit() {
+  exitDue=outgoingRig!=0;
+  return exitDue;
+ }
+ bool observe(bool rect,uint64_t rig,uint64_t now,uint32_t recenter,bool outgoing=false) {
+  const bool committed=exitDue;
+  exitDue=false;
+  const bool fallback=committed && (!rect || rig!=outgoingRig || !inWindow(now));
+  if(!rect){if(seen)*this={};return fallback;}
+  if(!seen){
+   seen=true;owner=rig;started=now;center=recenter;
+   outgoingRig=outgoing?rig:0;
+  }
+  // A native camera taking over an existing rect cannot turn this into
+  // a second entry. Only its observed, committed exit can release a wait.
+  if((outgoing && !outgoingRig) || (outgoingRig && !outgoing && !committed))owner=0;
+  if(!outgoing || rig!=outgoingRig || !inWindow(now))outgoingRig=0;
+  current(rig,now,recenter,0);
+  return fallback;
+ }
+ bool current(uint64_t rig,uint64_t now,uint32_t recenter,uint64_t turnAt) {
+  if(owner!=rig || center!=recenter || !inWindow(now) ||
+     (turnAt && turnAt>=started))owner=0;
+  return owner!=0;
+ }
+ void interrupt(){sample=still=0;}
+ // Only independent fresh observations of the authored node establish
+ // settling. A frozen pose or a long interruption cannot count as stillness.
+ bool settled(uint64_t now,uint64_t at,float yaw,float speed) {
+  // On approach the node follows the stride, even while backing up.
+  // Wait for the same standing-speed boundary as the body follow.
+  if(!owner || !at || at<started || at>now || now-at>150 ||
+     !(speed>=0.f && speed<.6f) || !std::isfinite(yaw)){
+   interrupt();return false;
+  }
+  if(!sample || at<sample || at-sample>150){
+   previous=yaw;sample=at;still=0;return false;
+  }
+  if(at-sample>=10){
+   const float rate=std::fabs(std::remainder(yaw-previous,360.f))*1000.f/float(at-sample);
+   if(rate>=40.f)still=0;
+   else if(!still)still=sample;
+   previous=yaw;sample=at;
+  }
+  return still && sample-still>=150;
+ }
+ // The tracked centre already includes retained camera compensation, any
+ // earlier player turn and the tracking reference. Consume even a small
+ // difference so a later deliberate look cannot trigger a second decision.
+ bool take(uint64_t rig,float forwardX,float forwardY,float actorYaw,float threshold,float& delta) {
   delta=0.f;
-  if(!rig || owner.load(std::memory_order_acquire)!=rig ||
-     !std::isfinite(forwardX) || !std::isfinite(forwardY) || !std::isfinite(actorYaw) ||
-     forwardX*forwardX+forwardY*forwardY<0.04f)return false;
-  if(!owner.compare_exchange_strong(rig,0))return false;
+  if(!rig || owner!=rig || !std::isfinite(forwardX) || !std::isfinite(forwardY) ||
+     !std::isfinite(actorYaw) || forwardX*forwardX+forwardY*forwardY<0.04f)return false;
+  owner=0;
   const float view=std::atan2(forwardY,forwardX)*57.2957795f;
   const float diff=std::remainder(actorYaw-view,360.f);
   if(std::fabs(diff)<threshold)return false;

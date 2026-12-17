@@ -10,6 +10,17 @@ struct Extent {
     bool same(Extent b) const { return w==b.w && h==b.h; }
     bool canScaleTo(Extent out) const { return valid() && out.valid() && w<=out.w && h<=out.h; }
 };
+// The retail renderer aligns both dimensions of a native render target up
+// to 8, even when the requested swapchain is an exact custom rectangle.
+// Keep smaller DLSS/FSR guides in their true grid. Only trim the positive
+// edges of a verified padded native grid. Never fit an unrelated resource.
+inline Extent guideRegion(Extent input, Extent output, std::uint64_t computedOutput) {
+    if (input.canScaleTo(output)) return input;
+    if (!input.valid() || !output.valid() ||
+        computedOutput!=((std::uint64_t(output.w)<<32)|output.h)) return {};
+    const Extent aligned{(output.w+7u)&~7u,(output.h+7u)&~7u};
+    return input.same(aligned) ? output : Extent{};
+}
 struct Scale {
     Extent input,output;
     bool same(Scale b) const { return input.same(b.input) && output.same(b.output); }

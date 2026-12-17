@@ -4,31 +4,62 @@
 #undef wWinMain
 int main(){int failures=0;
  {
-  // Head turned 90 degrees, shifted off center. Intersect each submitted
-  // frustum with the original menu to verify containment independently.
+  // A stopped OBS consumer and a saved "hide UI" preference must not
+  // change menu composition. Its counter is unsigned and can wrap.
+  for(int rate:{24,30,36,40,45,48,50,54,60,72,75,80,90,96,100,120,144,165,180,240}){
+   ObsConsumer source;
+   for(int i=0;i<rate;++i)failures+=source.reading(1000+i*1000/rate,true,8);
+   for(int i=0;i<2*rate;++i){
+    const u64 t=i*1000/rate;
+    failures+=!source.reading(2000+t,true,0xfffffffeu+u32(t/50));
+   }
+   failures+=source.reading(4400,true,0xfffffffeu+39);
+   failures+=!source.reading(4500,true,50);
+   failures+=source.reading(4510,false,0);
+   failures+=source.reading(4520,true,55);
+   failures+=source.reading(6010,true,80);
+   failures+=source.reading(200,true,1);
+  }
+  // Recreate the reported 2902x3104 menu on a Quest via VDXR. Neither a
+  // rotated screen nor the recorder may set the first layer's frustum.
   XrView eyes[2]{};eyes[0].pose.position={.03f,1.5f,.168f};eyes[1].pose.position={.03f,1.5f,.232f};
+  eyes[0].pose.orientation.w=eyes[1].pose.orientation.w=1;
+  const float rad=3.14159265f/180.f;
+  eyes[0].fov={-54*rad,49.5f*rad,46.2f*rad,-57*rad};
+  eyes[1].fov={-49.5f*rad,54*rad,46.2f*rad,-57*rad};
   XrCompositionLayerQuad panel{XR_TYPE_COMPOSITION_LAYER_QUAD};
   panel.space=(XrSpace)(uintptr_t)1;panel.pose.position={-3.f,1.65f,0};
   panel.pose.orientation={0,.70710678f,0,.70710678f};panel.size={3.2f,1.8f};
+  panel.subImage={(XrSwapchain)(uintptr_t)1,{{0,0},{2902,3104}},0};
+  const auto saved=panel;
   XrSwapchainSubImage image{(XrSwapchain)(uintptr_t)2,{{0,0},{2902,3104}},0};
-  XrCompositionLayerProjectionView pair[2]{};
-  failures+=!obsPanelViews(panel,image,eyes,pair);
+  Chain back{};back.w=1766;back.h=1762;back.sc=(XrSwapchain)(uintptr_t)3;back.everReleased=true;
+  XrCompositionLayerProjectionView pair[2]{};XrCompositionLayerQuad matte{};
+  const XrSpace eyeSpace=(XrSpace)(uintptr_t)2;
+  auto test=[&](bool ready=true,u32 limit=16){
+   return obsTheatre(panel,image,eyes,eyeSpace,back,ready,limit,pair,matte);
+  };
+  failures+=!test();failures+=memcmp(&panel,&saved,sizeof panel)!=0;
+  failures+=matte.space!=eyeSpace || matte.layerFlags || matte.eyeVisibility!=XR_EYE_VISIBILITY_BOTH ||
+            matte.subImage.swapchain!=back.sc || matte.subImage.imageRect.extent.height!=1762 ||
+            matte.pose.orientation.w!=1 || matte.pose.position.z>=0;
   for(int e=0;e<2;++e){
    const auto &p=pair[e];const auto &f=p.fov;
    failures+=p.next!=nullptr || p.subImage.swapchain!=image.swapchain || p.subImage.imageRect.extent.width!=2902;
-   failures+=p.pose.position.z!=eyes[e].pose.position.z || p.pose.orientation.y!=panel.pose.orientation.y;
-   failures+=fabsf(-p.pose.position.z+3.03f*tanf(f.angleLeft)+1.344f)>.00001f;
-   failures+=fabsf(-p.pose.position.z+3.03f*tanf(f.angleRight)-1.344f)>.00001f;
-   failures+=fabsf(-.15f+3.03f*tanf(f.angleDown)+.756f)>.00001f;
-   failures+=fabsf(-.15f+3.03f*tanf(f.angleUp)-.756f)>.00001f;
+   failures+=memcmp(&p.pose,&eyes[e].pose,sizeof p.pose)!=0 || memcmp(&f,&eyes[e].fov,sizeof f)!=0;
+   for(float h:{f.angleLeft,f.angleRight})for(float v:{f.angleUp,f.angleDown}){
+    failures+=fabsf(tanf(h)*matte.pose.position.z)+.05f>=matte.size.width*.5f;
+    failures+=fabsf(tanf(v)*matte.pose.position.z)>=matte.size.height*.5f;
+   }
   }
-  const auto original=pair[0];eyes[1].pose.position.x=-3.2f;
-  failures+=obsPanelViews(panel,image,eyes,pair);
-  failures+=memcmp(&original,&pair[0],sizeof original)!=0;
-  eyes[1].pose.position.x=0;panel.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-  failures+=obsPanelViews(panel,image,eyes,pair);
-  panel.layerFlags=0;image.swapchain=XR_NULL_HANDLE;
-  failures+=obsPanelViews(panel,image,eyes,pair);
+  const auto original=pair[0];const auto priorBlack=matte;
+  failures+=test(false);failures+=test(true,3);
+  eyes[0].pose.position.z=42;eyes[1].pose.position.x=NAN;failures+=test();eyes[1].pose.position.x=0;
+  back.broken=true;failures+=test();back.broken=false;back.everReleased=false;failures+=test();back.everReleased=true;
+  panel.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;failures+=test();panel.layerFlags=0;
+  image.swapchain=panel.subImage.swapchain;failures+=test();
+  image.swapchain=XR_NULL_HANDLE;failures+=test();
+  failures+=memcmp(&original,&pair[0],sizeof original)!=0 || memcmp(&priorBlack,&matte,sizeof matte)!=0;
   ObsScreenCopy cache{13,40,101,2,521,{}};
   Shown s{};s.valid=true;s.tex=2;s.frame=101;s.fence=521;s.epoch=40;s.flags=GV_SLOT_FLAT|GV_SLOT_THEATER;
   failures+=!cache.matches(s,13);failures+=cache.matches(s,12);
@@ -54,6 +85,12 @@ int main(){int failures=0;
   failures+=xr_pose_validity::views(XR_SUCCESS,1,v);
  }
  static GvShared shared{};S=&shared;S->theaterDist=3;S->theaterHeight=.1f;
+ S->dispAspect=16.f/9.f;
+ for(int w:{1920,2160,2902,3440})for(int h:{1080,2160,3104}){
+  auto rect=screenRect(w,h,false);
+  failures+=rect.offset.x || rect.offset.y || rect.extent.width!=w || rect.extent.height!=h;
+  failures+=fabsf(theatreAspect(rect,GV_SLOT_FLAT|GV_SLOT_THEATER)-16.f/9.f)>1.e-6f;
+ }
  // Native scene overscan must not enlarge cinematic bars/subtitles beyond the
  // lens. Both shared and per-eye UI paths use this actual host selector.
  Shown overscan{};overscan.valid=true;overscan.pose.q[3]=1;
@@ -108,6 +145,6 @@ int main(){int failures=0;
  failures+=fx::blackReceipt(); // old black image cannot acknowledge request 2
  for(auto &upload:fx::up)upload=nullptr;
  fx::sc.sc=XR_NULL_HANDLE;
- printf("XR validity flags, failed locate, inferred-valid poses, poisoned position, startup menu, loss/recovery/recenter: %d failures\n",failures);
+ printf("OBS source and full-view theatre framing, XR validity flags, failed locate, inferred-valid poses, poisoned position, startup menu, loss/recovery/recenter: %d failures\n",failures);
  return failures?1:0;
 }

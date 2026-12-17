@@ -49,7 +49,7 @@ struct State {
         auto resetPhase=[&](){if(phase){phase=0;phaseAt=0;++generation;}};
         auto trial=[&](bool b){if(b)successAt(now);};
         auto gripDraw=[&](bool buttons){
-            if(!buttons){gear.blade.reset();resetPhase();return;}
+            if(!buttons){gear.blade.reset();gear.skipGrabs(s);resetPhase();return;}
             gear.swordTick(s,dt);
             if(gear.blade.onHilt&&!phase)startPhase(r.p);
             if(gear.blade.state==sword::S_DRAWN)successAt(now);
@@ -122,6 +122,7 @@ struct State {
         case Lesson::Standoff:{
             if(!challengeAt){challengeAt=now;foeAnchor=s.head;}
             if(!phase){
+                gear.skipGrabs(s);
                 if(!challengeVisible&&now-challengeAt>=400){challengeVisible=true;++generation;}
                 if(challengeVisible&&l.valid&&l.trigger&&!prev.h[0].trigger&&!l.grip&&distance(l.p,{})>=headRadius){
                     startPhase({});gear.pulse(0,.45f,35);
@@ -183,6 +184,7 @@ struct State {
             close();prev=s;return Intercept::All;
         }
         if(!fresh){
+            gear.skipGrabs(s);
             // No button from a completed action may answer the next instruction.
             // Gripping the katana across successive sword lessons is intentional.
             fresh=!key&&!s.h[1].upper&&!s.wheel&&!s.hud&&!s.h[0].primary&&!s.h[1].trigger&&
@@ -190,6 +192,7 @@ struct State {
                 std::hypot(s.h[0].stickX,s.h[0].stickY)<.28f&&std::hypot(s.h[1].stickX,s.h[1].stickY)<.28f;
             prev=s;return Intercept::All;
         }
+        if((key||held)&&!(lessonEnabled&&s.leftNavExercise&&!success))gear.skipGrabs(s);
         if(key){
             if(!held)held=now;
             if(lessonEnabled&&s.leftNavExercise&&!success)practice(s,now);
@@ -202,8 +205,10 @@ struct State {
                 if(phase==1){++phase;++generation;}else successAt(now);
             }else page(Lesson(unsigned(lesson)+1));
         }else if(success){
+            gear.skipGrabs(s);
             if(now-completeAt>=850)page(Lesson(unsigned(lesson)+1));
         }else if(lessonEnabled)practice(s,now);
+        else gear.skipGrabs(s);
         prev=s;return Intercept::All;
     }
 };

@@ -6,6 +6,7 @@
 // Owner: "grip the blade with the LEFT hand, drag the hand along the blade -> the sword ignites; the left hand then detaches".
 // Units: cm (the glue converts); t in ms.
 #pragma once
+#include "grab_zone.h"
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
@@ -30,32 +31,29 @@ static inline void bladeTip(float *tip, const float *guard, const float *towardH
 struct Out { bool reserve = false; bool onRail = false, ignite = false, released = false, refused = false, bladeHeld = false;   /* bladeHeld (0.22.67): the left grip closed on the blade (on the rail or not) - no stance moves */ float p = 0.0f, perp = 0.0f, along = 0.0f; float railPos[3] = {0, 0, 0}; float pulseL = 0.0f, pulseR = 0.0f; const char *ev = ""; };
 struct Sys {
     int st = 0; float s0 = 0.0f, p = 0.0f; u64 t0 = 0; bool gripWas = false;
-    u64 requestUntil = 0;
+    bool touching=false;
     void cancel() { *this = Sys{}; gripWas = true; }
     void step(const In &in, const Cfg &c, Out &o) {
         o = Out{};
-        const bool gripNow = in.handOk && in.grip > (gripWas ? c.gripOff : c.gripOn);
-        const bool press = gripNow && !gripWas;
-        gripWas = !in.handOk || gripNow; // Reacquiring tracking isn't a squeeze.
+        const auto grip=grab_zone::sample(gripWas,in.handOk,in.grip,c.gripOn,c.gripOff);
+        const bool gripNow=grip.down,press=grip.pressed;
         const bool can = in.available && !in.lit && in.drawnInRight && !in.twoHand && !in.onSheathRail && !in.onWipeRail && !in.riding && in.handOk;
         float d[3] = {in.tip[0] - in.guard[0], in.tip[1] - in.guard[1], in.tip[2] - in.guard[2]}; const float L = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-        if (!(L >= 20.0f)) { requestUntil = 0; if (st) { st = 0; o.released = true; o.ev = "the blade is not known - let go"; } return; }
+        if (!(L >= 20.0f)) { touching=false; if (st) { st = 0; o.released = true; o.ev = "the blade is not known - let go"; } return; }
         for (float &v : d) v /= L;
         const float h[3] = {in.hand[0] - in.guard[0], in.hand[1] - in.guard[1], in.hand[2] - in.guard[2]}; const float s = h[0] * d[0] + h[1] * d[1] + h[2] * d[2];
         const float q[3] = {h[0] - d[0] * s, h[1] - d[1] * s, h[2] - d[2] * s}; const float perp = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]); o.perp = perp; o.along = s;
-        o.bladeHeld = st == 1 || (in.drawnInRight && gripNow && perp <= c.leaveCm && s >= 0.0f && s <= L);
+        // Keep the palm tolerance, but never queue a press outside it.
+        // Even the empty-oil finger pose needs an in-range squeeze.
+        const float grab = c.grabCm + fminf(2.f, fmaxf(0.f, c.leaveCm - c.grabCm));
+        touching=(press || touching) && in.drawnInRight && gripNow &&
+                 perp <= (touching ? c.leaveCm : grab) && s>=0.f && s<=L;
+        o.bladeHeld=st==1 || touching;
         if (st == 0) {
-            // Accept a palm near the steel, keeping the hilt and tip exclusions.
-            // A squeeze just outside it gets one short approach window. Crossing
-            // from the hilt, carrying another item or losing tracking cancels it.
-            const float grab = c.grabCm + fminf(2.f, fmaxf(0.f, c.leaveCm - c.grabCm));
-            const bool closeToBlade = can && s >= c.guardCm + c.hystCm && s <= L - c.tipCm && perp <= grab + 4.f;
-            if (!closeToBlade || !gripNow || in.t > requestUntil) requestUntil = 0;
-            if (closeToBlade && press) requestUntil = in.t + 120;
+            const bool closeToBlade = can && s >= c.guardCm + c.hystCm && s <= L - c.tipCm && perp <= grab;
             // During the initial squeeze, don't let either hip rail win the same input.
-            o.reserve = requestUntil != 0 || (closeToBlade && !gripWas && in.grip > c.gripOff && perp <= grab);
-            if (!requestUntil || perp > grab) return;
-            requestUntil = 0;
+            o.reserve = closeToBlade && !gripWas && in.grip > c.gripOff;
+            if (!closeToBlade || !press) return;
             st = 1; s0 = s; p = 0.0f; t0 = in.t;
             o.pulseL = 0.3f; o.ev = "the left hand took the blade";
         }

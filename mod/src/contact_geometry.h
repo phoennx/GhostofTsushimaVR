@@ -30,9 +30,23 @@ inline Status sphere(V from,V to,float radius,V center,float obstacleRadius,Touc
     if(!normal(sub(at,center),n)&&!normal(mul(d,-1),n))return Status::Invalid;
     out={t,add(center,mul(n,obstacleRadius)),n};return Status::Hit;
 }
+// Conservative reject for two complete swept segments. The extra margin
+// covers sub-millimetre contact tolerances and roundoff at world coordinates.
+// All comparisons here can only return a miss. Never skip validation of
+// invalid data, uncertain contact, or any part of the moving interval.
+inline bool separatedAxis(float a,float b,float c,float d,float pad) {
+    return std::max(a,b)+pad<std::min(c,d) || std::max(c,d)+pad<std::min(a,b);
+}
+inline bool apart(V from,V to,V a,V b,float pad,V width={}) {
+    return separatedAxis(from.x,to.x,a.x,b.x,pad+std::fabs(width.x)) ||
+           separatedAxis(from.y,to.y,a.y,b.y,pad+std::fabs(width.y)) ||
+           separatedAxis(from.z,to.z,a.z,b.z,pad+std::fabs(width.z));
+}
 inline Status capsule(V from,V to,float radius,V a,V b,float obstacleRadius,Touch &out){
     out={};
     if(!finite(from)||!finite(to)||!finite(a)||!finite(b)||!std::isfinite(radius)||!std::isfinite(obstacleRadius)||radius<=0||obstacleRadius<0)return Status::Invalid;
+    if(apart(from,to,a,b,radius+obstacleRadius+.001f) &&
+       dot(from,from)+dot(to,to)+dot(a,a)+dot(b,b)<4096.f)return Status::Miss;
     const V ba=sub(b,a),oa=sub(from,a),d=sub(to,from);const double bb=preciseDot(ba,ba),r=double(radius)+obstacleRadius;
     if(bb<1e-12f)return sphere(from,to,radius,a,obstacleRadius,out);
     const auto nearest=closestSegment(from,a,b);V n;
@@ -112,6 +126,12 @@ inline Status triangle(V from,V to,float radius,V a,V b,V c,Touch &out){
 }
 inline Status roundedPanel(V from,V to,float radius,V a,V b,V halfWidth,float skin,Touch &out){
     if(dot(halfWidth,halfWidth)==0)return capsule(from,to,radius,a,b,skin,out);
+    // Fast path only for conventional, finite local coordinates. Include
+    // the absolute projection of both panel edges on each axis.
+    const float reach=radius+skin;
+    if(reach>0 && apart(from,to,a,b,reach+.001f,halfWidth) &&
+       dot(from,from)+dot(to,to)+dot(a,a)+dot(b,b)+dot(halfWidth,halfWidth)<4096.f)
+        return Status::Miss;
     const V p=sub(a,halfWidth),q=add(a,halfWidth),r=add(b,halfWidth),s=sub(b,halfWidth);
     Touch first,second;
     const auto one=triangle(from,to,radius+skin,p,q,r,first),two=triangle(from,to,radius+skin,p,r,s,second);

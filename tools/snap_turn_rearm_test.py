@@ -24,7 +24,7 @@ native_state=next(l.strip() for l in native.splitlines() if 'snap.on=false;catch
 start=v.index('    if (ctxFlat) {   // menus');end=v.index('    {   // 0.22.244 menu_gesture',start)
 flat=v[start:end];assert 'turnArmed' not in flat
 flat_state=next(l.strip() for l in flat.splitlines() if 'snap.on = false; catching = false;' in l)
-start=v.index('    const bool nativeActivity=activityBody()&&!ctxFlat;');end=v.index('    // Context ownership',start)
+start=v.index('    const bool nativeActivity=');end=v.index('    // Context ownership',start)
 ownership=v[start:end]
 stale=function('if (!live) {')
 inactive=function('static void inactiveController()') if 'inactiveController();' in stale else ''
@@ -37,6 +37,7 @@ struct MenuState{};static MenuState padMenu;
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include "ranged_slot.h"
 using u64=unsigned long long;using SHORT=short;
 struct {bool on=false;}snap;
 static std::atomic<u64> lookTgtAt{0};
@@ -48,6 +49,11 @@ static constexpr int XB_B=2,XB_X=4,XB_Y=8,XB_A=1;
 struct {bool turnSmooth=false;float smoothGain=1,snapDeg=30,dead=.2f;}cfg;
 struct {void forget(){}}dartL,arrowL;
 static bool actionStickBusy(u64){return false;}
+static bool rangedLoadPending=false;
+static ranged_slot::Restore rangedRestore;
+static std::atomic<int> thrHeld[2]{},gwTestKind{};
+static u64 gwL2Until=0;
+static bool aimedReleaseBusy(u64){return false;}
 
 static int bowStickButton(float x,float y){return fabsf(x)>=fabsf(y)?(x>0?XB_B:XB_X):(y>0?XB_Y:XB_A);}
 static void logf(const char*,...){}static void moveCapture(int){}
@@ -66,6 +72,8 @@ struct Shared {int ovSeq=0,ovActivity=0;long long padPollMs=0;}shared;static Sha
 static bool headingReset=false,everActive=true,trigWas[2]{};static int nStale=0;
 static void gvWriteBegin(int*){}static void gvWriteEnd(int*){}
 static bool padPresent(){return true;}static bool activityBody(){return false;}
+static struct{void interrupt(){}}choicePad;
+static constexpr bool choiceActive=false;
 '''
 main=r'''
 int main(){
@@ -86,15 +94,22 @@ turnArmed=false;turned=0;g_gameCamView=1;poll(0,false,false,false);g_gameCamView
 turnArmed=false;turned=0;poll(.45f,true);poll(.81f);check(turned==-30,"cinematic rearm must use actual radial deadzone");
 turnArmed=false;turned=0;poll(.45f,false,true);poll(.81f);check(turned==-30,"flat rearm must use actual radial deadzone");
 turnArmed=false;turned=0;g_gameCamView=1;poll(.45f);g_gameCamView=0;poll(.81f);check(turned==-30,"game camera rearm must use actual radial deadzone");
+const auto before=nBowArrowType;cfg.turnSmooth=false;bowHeld=1;turned=0;
+poll(0);thrHeld[1]=1;poll(1);thrHeld[1]=0;poll(0);
+rangedLoadPending=true;poll(1);rangedLoadPending=false;poll(0);
+rangedRestore.active=true;rangedRestore.last=ranged_slot::Seen::ThrowHand;poll(1);
+check(nBowArrowType==before&&!turned,"ammo and turn must not leak during item swaps");
+rangedRestore.last=ranged_slot::Seen::OtherHand;poll(0);poll(1);
+check(nBowArrowType==before+1&&!turned,"ammo returns after confirmed equip");
 puts("PASS source-extracted snap rearm: neutral first deflection, held carry, native/flat/game-camera ownership, bow/wheel/smooth controls");
 }
 '''
 
 wrapper="static bool poll(float x,bool requestedNative=false,bool ctxFlat=false,bool live=true){Pad g;Hand hd[2]{};hd[1].stick[0]=x;u64 now=1000;float dt=.02f;const bool childCinematic=requestedNative;\n"
-code=pre+radial+'\n'+axis+'\n'+inactive+'\n'+wrapper+stale+'\n'+ownership+'\n'+rs+'\n'
+code=pre+function('static bool pouchOwnsSelection(')+'\n'+radial+'\n'+axis+'\n'+inactive+'\n'+wrapper+stale+'\n'+ownership+'\n'+rs+'\n'
 code+='if(nativeInput){'+native_state+'return true;}\nif(ctxFlat){'+flat_state+'return true;}\n'+turn+'return true;}\n'+main
 out=root/'build/snap_turn_rearm_check';out.mkdir(parents=True,exist_ok=True)
 cpp=out/'actual.cpp';exe=out/'actual.exe';cpp.write_text(code,encoding='utf-8')
 compiler=a.compiler/'clang++.exe' if a.compiler.is_dir() else a.compiler
-subprocess.run([str(compiler),'-std=c++17','-O2','-static',str(cpp),'-o',str(exe)],check=True)
+subprocess.run([str(compiler),'-std=c++17','-O2','-static','-I',str(a.source.parent),str(cpp),'-o',str(exe)],check=True)
 subprocess.run([str(exe)],check=True)

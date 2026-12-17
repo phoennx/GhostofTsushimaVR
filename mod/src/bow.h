@@ -15,6 +15,7 @@
 //  - the game: the bow held = its aim (left trigger) held; the arrow drawn = its draw (right trigger) held, released = the shot. Your
 //    left trigger with the bow held taps the game's Concentration (R3); Y taps the game's bow switch (left trigger + a D-pad direction).
 #pragma once
+#include "grab_zone.h"
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
@@ -64,6 +65,7 @@ struct Cfg {
     float resist = 0.55f, resistLong = 0.75f;    // 0.22.32 the bow's weight grows as it is drawn: the drawback speed falls by this fraction at full draw, and the string's rumble grows (regular / long bow)
     float fireMin = 0.10f;                       // 0.19.80 the draw that starts the game's draw (its button held from then on): letting go after it shoots
     float gripOn = 0.6f, gripOff = 0.35f, trigOn = 0.6f, trigOff = 0.4f;
+    grab_zone::Zone zone[2]{}; // Bow (also blowgun), arrow.
 };
 struct In {
     float head[3]; float headQ[4];               // headset position and orientation (x y z w)
@@ -76,6 +78,8 @@ struct In {
     float bowUp[3] = {0, 0, 0}; bool upOk = false;   // 0.22.234 the way the bow's limbs / string run (unit, room) - for the taller nock zone
     float bowFwd[3]; bool fwdOk;                 // 0.19.63 where the bow points (unit, room): its string is behind the bow hand along it
     float dt;
+    float bodyYawOffset=0;
+    bool permitPress[2]={true,true};
 };
 struct Out { bool aimHold = false, drawHold = false, tapConcentrate = false, tapSwitch = false, fired = false, pulseBoth = false; int pulseHand = -1; float pulseAmp = 0; int pulseMs = 0; const char *ev = nullptr; float draw = 0; };
 static inline void yawBasis(const float q[4], float right[3], float fwd[3]) {   // the headset's facing, level
@@ -92,12 +96,17 @@ static inline float drawStep(float draw, float want, float sp, float r, float dt
 static inline float tension(float draw, float r) { const float a = 0.05f + (0.25f + 0.35f * r) * draw * draw; return a > 1.0f ? 1.0f : a; }
 static inline float dist(const float *a, const float *b) { const float d[3] = {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; return sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); }
 static inline void shoulder(const In &in, const Cfg &c, int side, float out[3]) {   // side 0 left, 1 right
+    if (c.zone[side].enabled()) {
+        float f[3]; grab_zone::bodyForward(in.headQ,in.bodyYawOffset,f);
+        c.zone[side].centerM(in.head,f,out); return;
+    }
     float r[3], f[3]; yawBasis(in.headQ, r, f); const float s = side ? c.sideM : -c.sideM;
     for (int k = 0; k < 3; k++) out[k] = in.head[k] + r[k] * s - f[k] * c.backM; out[1] -= c.downM; }
 // A large radius must not turn the chest into a back-mounted holster.
 // Use yaw only so looking down does not move the reach gate onto the torso.
 static inline bool bowReach(const In &in,const Cfg &c) {
     float r[3],f[3],target[3];yawBasis(in.headQ,r,f);shoulder(in,c,0,target);
+    if(c.zone[0].enabled()) return dist(in.hand[0],target)<c.zone[0].radiusM();
     const float dx=in.hand[0][0]-in.head[0],dz=in.hand[0][2]-in.head[2];
     const float forward=dx*f[0]+dz*f[2],side=dx*r[0]+dz*r[2];
     return forward<=0.0f && side<=-0.04f && in.hand[0][1]>=in.head[1]-c.downM-0.12f && dist(in.hand[0],target)<c.grabM;
@@ -107,8 +116,11 @@ struct Sys {
     void reset() { bowSt = B_AWAY; arrow = A_NONE; draw = 0; restD = 0; latched = false; }
     void step(const In &in, const Cfg &c, Out &o) {
         o = Out{};
-        bool g[2]; for (int h = 0; h < 2; h++) g[h] = in.valid[h] && (gripWas[h] ? in.grip[h] > c.gripOff : in.grip[h] > c.gripOn);
-        const bool press[2] = {g[0] && !gripWas[0], g[1] && !gripWas[1]};
+        bool g[2],press[2];
+        for(int h=0;h<2;++h) {
+            const auto grip=grab_zone::sample(gripWas[h],in.valid[h],in.grip[h],c.gripOn,c.gripOff);
+            g[h]=grip.down;press[h]=grip.pressed && in.permitPress[h];
+        }
         auto pulse = [&](int h, float a, int ms) { if (a > o.pulseAmp) { o.pulseHand = h; o.pulseAmp = a; o.pulseMs = ms; } };
         if (!in.allowed) { if (bowSt != B_AWAY) o.ev = "bow put away (not allowed now)"; reset(); }
         else {
@@ -119,7 +131,7 @@ struct Sys {
             if (bowSt == B_AWAY && in.haveBow && press[0] && bowReach(in,c)) { bowSt = B_HELD; arrow = A_NONE; draw = 0; pulse(0, 0.8f, 70); o.ev = "bow taken from over the left shoulder"; }
             else if (bowSt == B_HELD && !g[0]) { reset(); pulse(0, 0.3f, 25); o.ev = "bow put away (left grip opened)"; }
             if (bowSt == B_HELD) {
-                if (arrow == A_NONE && in.arrows > 0 && press[1] && dist(in.hand[1], rs) < c.arrowGrabM) { arrow = A_HAND; pulse(1, 0.45f, 30); o.ev = "arrow taken from over the right shoulder"; }
+                if (arrow == A_NONE && in.arrows > 0 && press[1] && dist(in.hand[1], rs) < (c.zone[1].enabled()?c.zone[1].radiusM():c.arrowGrabM)) { arrow = A_HAND; pulse(1, 0.45f, 30); o.ev = "arrow taken from over the right shoulder"; }
                 if (arrow == A_NOCKED && in.gameShot) { o.ev = "arrow LOOSED by the game itself (the draw held too long)"; pulse(0, 0.9f, 60); pulse(1, 0.7f, 40); arrow = A_NONE; draw = 0; latched = false; }   // 0.22.27 it is gone: nothing left on the string
                 else if (arrow != A_NONE && !g[1]) {
                     if (arrow == A_NOCKED && latched) { o.ev = "arrow LOOSED"; o.fired = true; pulse(0, 0.9f, 60); pulse(1, 0.7f, 40); }   // 0.19.80 the game's draw held = the game shoots
@@ -166,7 +178,6 @@ struct Sys {
                 if (in.yBtn && !yWas) { if (arrow == A_NOCKED) o.ev = "bow switch (Y) refused - an arrow is on the string"; else { o.tapSwitch = true; o.ev = "bow switch (Y)"; } } yWas = in.yBtn;
             } else { trigWas = in.lTrig > c.trigOn; yWas = in.yBtn; }
         }
-        gripWas[0] = g[0]; gripWas[1] = g[1];
         o.aimHold = bowSt == B_HELD; o.drawHold = bowSt == B_HELD && arrow == A_NOCKED && latched; o.draw = draw;
     }
 };

@@ -1,4 +1,4 @@
-"""Exercise production child request/contact retirement across scene boundaries."""
+"""Exercise production combat stance and child request/contact ownership across scene boundaries."""
 from pathlib import Path
 import argparse,ast,subprocess
 root=Path(__file__).resolve().parents[1]
@@ -45,7 +45,7 @@ struct Empty {void reset(){}}chargeHaptics,thrustIntent;
 static Empty adultSteering;
 static struct {void clear(){}} visualWeight;
 static u64 g_presentedDrawRig=0;
-namespace cbt {namespace wounded_contact {static void clear(){}} static void witnessRecovery(int){} }
+namespace cbt {namespace fragments {static int clears=0;static void clear(){++clears;}} namespace wounded_contact {static void clear(){}} static void witnessRecovery(int){} }
 namespace flg {static struct {void cancel(){}} sys;}
 namespace carry {static void pause(){} static void reset(){}}
 namespace cbt {struct {bool have=true;}weightLag;struct {}intent;static Empty core;static int qn=0;
@@ -54,9 +54,10 @@ namespace cbt {struct {bool have=true;}weightLag;struct {}intent;static Empty co
  static u64 trainingGuardGeneration=0,clashAt=0,g_bAt=0;static u8*clashAtt=nullptr;
  static u64 trainingAxisEpoch=0,xtAt=0;static int xtW=0,xtN=0;static bool xtOriginKnown=false;
  namespace trainingNative {static training_stroke::Pass physicalIntent;static void cancel(){++cancels;::cancel();}}}
-namespace fp {static int maskStance=0;static std::atomic<int> rigKind{634};}
+namespace fp {static std::atomic<unsigned long long> stanceFight{0};static int maskStance=0;static std::atomic<int> rigKind{634};}
 namespace vrin {static std::atomic<u64> guardButtonUntil{0};static bool cinematic=false;bool trainingCinematic(){return cinematic;}}
-static int resetReq=0,g_vrKatanaDrawn=1,g_onSheathNow=0;static bool g_stowSkippedSinceDraw=false;
+static std::atomic<int> g_vrKatanaDrawn{1};
+static int resetReq=0,g_onSheathNow=0;static bool g_stowSkippedSinceDraw=false;
 static u64 g_physicalDrawRequestAt=0,g_physicalSheathRequestAt=0,sceneSerial=0;
 static std::atomic<int>g_stowWhy{2};
 static bool nativeHit=true,ownsHit=true,acceptedHit=true,feedbackGiven=true;
@@ -64,8 +65,139 @@ static uintptr_t nativeTarget=20; // Nested HitScope identity must never be rese
 static unsigned adultTemplate=41,adultInput=42,adultPose=43;
 '''
 stub+='\nnamespace cbt {\n'+fn('static void xtDiscard() {')+'\n}\n'
+# Exercise both ends of the actual game-thread / pose-thread handoff. The
+# fixture supplies observed inputs, including native and VR sword states.
+pub=s.index('const bool freePlay = fp::activeNow')
+gate=s.index('const bool fighting = shOkT')
+stub+=r'''
+#include "body_policy.h"
+static bool g_playFlat=false,duel=false;
+static std::atomic<bool> g_mythStandoff{},g_ghOn{},g_mythNoHits{},g_gameCamView{},g_cineCur{},g_flatRender{};
+static std::atomic<u64> g_mythAnimUntil{};
+namespace duel_pouch { static bool active(const void*){ return duel; } }
+namespace shade { static bool gameplayNow(){ return true; } }
+static float combatGrabM=15.f;
+static struct {float unitsPerM=100.f;} g_cfg;
+namespace mth {
+ static bool heroPos(float *p){p[0]=p[1]=p[2]=0;return true;}
+}
+namespace cbt {
+ static u64 lastBlowAt=0,ctAt=0;
+ // Keep an unaware guard first to test scanning past an unmarked actor.
+ static constexpr int NR=2;
+ static int reg[NR]{0,1};
+ static bool regHostile[NR]{},living=true,windup=false;
+ static float separation=300.f,height=0;
+ static bool alive(int i){return !i||living;}
+ static bool rdF3(int i,float *p){p[0]=i?separation:100.f;p[1]=0;p[2]=height;return true;}
+ namespace gtr {
+  static int *otherTurnThreat(void*,const float*){return windup?&reg[1]:nullptr;}
+ }
+}
+namespace vrin {
+ static bool manualThird(){return false;}
+ static std::atomic<int> bowHeld{},thrHeld[2]{};static int thrAllowed=0;
+}
+namespace fp {
+ static bool activeNow=true;
+ static std::atomic<u64> rigEpoch{7},katGameUntil{};
+ static std::atomic<int> gameDrawn{0},ridingNow{0},armsWant{1};
+ static std::atomic<float> gateW{0};
+ static bool animationOwnsPose(u64){return false;}
+''' + fn('static bool recentFight(') + fn('static void publishFight(') + r'''
+ static bool facing(u64 stamp,int mode=1,int cnt=655) {
+    const bool shOkT=true,riding=ridingNow.load();
+    struct {u64 epoch;} stanceNow{rigEpoch.load()};
+    struct {int xr=4;} g_cfg;
+    struct {bool bodyFollow=true,stanceSquare=true,arms=true,drawnChest=false,drawnWalk=false;} g_fp;
+    ''' + s[gate:s.index(';',gate)+1] + r'''
+    return fighting;
+ }
+''' + fn('struct StopHold {') + ';\n' + fn('static float stopHoldStep(') + r'''
+}
+''' + fn('struct StanceEncounter {') + r''';
+static StanceEncounter stanceEncounter;
+static void tickStance(u64 now,bool native,bool nearEnemy) {
+    clockNow=now;fp::gameDrawn=native;
+    const void *g_base=nullptr;
+    auto fightNear=[nearEnemy](){return nearEnemy;};
+    ''' + s[pub:s.index('vrin::thrKatanaFree =',pub)] + r'''
+}
+'''
 tests=r'''
 static void check(bool b,const char *s){if(!b){std::fprintf(stderr,"FAIL %s\n",s);std::exit(1);}}
+static void stanceChecks(){
+ fp::rigKind=655;g_vrKatanaDrawn=0;
+ // .227 BODY PLACE/s samples. All had a hostile nearby. Before the
+ // assassination neither sword was drawn, later the game remained drawn.
+ struct Sample {u64 tick;int mode;bool native;float offsetDeg,speed;};
+ const Sample observed[]={{376452531,2,false,-6,.9f},{376453531,1,false,2,4.3f},
+     {376454640,4,false,-22,2.7f},{376456796,4,false,-2,0},{376457796,4,false,-6,0},
+     {376458796,4,false,13,0},{376578265,1,true,50,4.3f},{376580718,1,true,50,.7f},
+     {376589750,1,true,37,4.1f},{376590859,1,true,50,4.2f}};
+ for(auto row:observed){
+    tickStance(row.tick,row.native,true);
+    const bool square=fp::facing(row.tick,row.mode);
+    check(square==row.native,"recorded sheathed stance and stealth");
+    if(!row.native)continue;
+    // Treat the observed residual as the initial shoulder offset. Exercise
+    // the actual visual correction over one second with a steady stance.
+    for(int hz:{30,36,45,60,72,80,90,120,144,165,240}){
+        fp::StopHold hold{};
+        const float yaw=row.offsetDeg*.0174532925f;
+        for(int i=0;i<hz;i++)
+            fp::stopHoldStep(hold,0,yaw,true,row.speed,false,1.f/hz,90,true,square);
+        check(std::fabs(hold.out+yaw)<.001f,"combat shoulders settle on body heading at every rate");
+    }
+ }
+ const u64 t=0xfffffff4ULL;
+ tickStance(t,true,true);tickStance(t+250,false,false);
+ check(fp::facing(t+250),"one missed 250 ms scan across clock rollover keeps stance");
+ check(!fp::facing(t+250,17)&&!fp::facing(t+250,16,634),"reaction and child pose keep ownership");
+ vrin::thrHeld[0]=1;check(!fp::facing(t+250),"held item keeps its pose");vrin::thrHeld[0]=0;
+ fp::ridingNow=1;check(!fp::facing(t+250),"mounted pose is preserved");fp::ridingNow=0;
+ g_cineCur=true;check(!fp::facing(t+250),"cinematic pose is preserved");g_cineCur=false;
+ fp::rigEpoch=8;check(!fp::facing(t+250),"another avatar cannot inherit combat stance");fp::rigEpoch=7;
+ check(!fp::facing(t+500),"no recent fight after leaving the area");
+ g_vrKatanaDrawn=1;check(fp::facing(t+500),"ordinary VR draw still activates stance");g_vrKatanaDrawn=0;
+ duel=true;tickStance(t+501,false,false);
+ check(fp::facing(t+501)&&!vrin::thrAllowed,"native duel owns stance and locks the pouch");
+ duel=false;g_mythStandoff=true;tickStance(t+502,false,false);
+ check(!fp::stanceFight.load()&&!vrin::thrAllowed,"standoff retires pose and keeps pouch locked");
+ g_mythStandoff=false;tickStance(t+503,false,true);
+ cbt::ctAt=t+510;tickStance(t+800,false,true);
+ check(fp::facing(t+800)&&vrin::thrAllowed,"recent defense with both swords sheathed");
+ vrin::bowHeld=1;check(!fp::facing(t+800),"bow keeps its pose");vrin::bowHeld=0;
+ g_mythAnimUntil=t+3300;check(!fp::facing(t+800),"Heavenly Strike keeps its animation");g_mythAnimUntil=0;
+ tickStance(t+3300,false,true);check(!fp::facing(t+3300),"old defense cannot start a new encounter");
+ cbt::ctAt=0;cbt::lastBlowAt=t+3400;tickStance(t+3500,false,true);
+ check(fp::facing(t+3500),"recent incoming hit with both swords sheathed");
+ // The .227 defense receipts included a 6.34 s gap against the same opponent.
+ // The nearby combatant must keep stance alive well past the original receipt.
+ cbt::regHostile[1]=true;
+ for(u64 elapsed=100;elapsed<=6400;elapsed+=100){
+   tickStance(t+3500+elapsed,false,elapsed<4000||elapsed>=4300);
+   check(fp::facing(t+3500+elapsed),"active sheathed combat across a missed enemy scan");
+ }
+ cbt::height=500.f;
+ tickStance(t+10100,false,true);tickStance(t+10700,false,true);
+ check(!fp::facing(t+10700),"another floor cannot prolong a fight");
+ cbt::height=0;tickStance(t+10900,false,true);
+ check(!fp::facing(t+10900),"marked opponent alone cannot start a fight");
+ cbt::windup=true;tickStance(t+11100,false,true);
+ check(fp::facing(t+11100,16),"hostile windup with both swords stowed");
+ cbt::windup=false;cbt::living=false;
+ tickStance(t+11300,false,true);tickStance(t+11900,false,true);
+ check(!fp::facing(t+11900),"a dead opponent cannot sustain combat");
+ cbt::living=true;cbt::ctAt=t+12000;tickStance(t+12100,false,true);
+ check(fp::facing(t+12100),"a new defense starts another encounter");
+ fp::rigEpoch=8;tickStance(t+12200,false,true);
+ check(!fp::facing(t+12200),"old defense receipt cannot seed another rig");
+ fp::rigEpoch=7;fp::rigKind=634;g_vrKatanaDrawn=1;fp::stanceFight=0;
+ fp::gameDrawn=0;vrin::thrAllowed=0;
+ cbt::lastBlowAt=cbt::ctAt=0;cbt::regHostile[1]=false;stanceEncounter={};
+ std::puts("PASS combat stance: .227 samples, stealth, handoff, expiry, duel, pose exclusions and movement");
+}
 static void reset(){
  vrin::cinematic=false;sceneBoundary(false);owner={10,7,true};request={};heavyTap={};contactGate={};inputOwner={};
  inputAt=inputSerial=inputDeniedSerial=0;inputKind=-1;clockNow=1000;vrin::presses=0;
@@ -78,6 +210,7 @@ static void gap(bool stow){
  clockNow=1500;vrin::cinematic=false;sceneBoundary(false);owner.training=true;
 }
 int main(){
+ stanceChecks();
  for(bool stow:{false,true}){
   reset();check(start(1000),"pending native thrust");noteInput(2,1000);gap(stow);
   check(!request.current(owner,clockNow),"scene exit cannot revive old thrust request");
@@ -105,7 +238,8 @@ int main(){
  reset();start(1000);noteInput(2,1000);
  cbt::bladeQuery.staged=true;cbt::physicalPass.id=73;cbt::physicalStroke=73;cbt::bladeContact.touch(73,1000);vrin::guardButtonUntil=1300;
  cbt::trainingAxisEpoch=7;cbt::xtN=4;cbt::xtW=4;cbt::xtAt=1000;cbt::xtOriginKnown=true;
- sceneBoundary(true);
+ fp::stanceFight=123;stanceEncounter.began=clockNow;sceneBoundary(true);
+ check(!fp::stanceFight.load()&&!stanceEncounter.began,"a fight cannot continue through scene stow");
  check(cancels==1&&request.at==0,"load/death stow entry clears private training owner");
  check(!cbt::bladeQuery.staged,"pending adult contact is discarded on scene stow");
  check(!cbt::physicalPass.id&&!cbt::physicalStroke&&!cbt::bladeContact.stroke&&!vrin::guardButtonUntil,
@@ -122,7 +256,9 @@ int main(){
  pauseContext();
  check(cbt::xtW==4&&cbt::xtN==8&&cbt::xtAt==1000&&cbt::xtOriginKnown,
        "ordinary adult context pause retains the existing raw controller history");
+ const int cleared=cbt::fragments::clears;
  cbt::trainingAxisEpoch=8;pauseContext();
+ check(cbt::fragments::clears==cleared+1,"a scene handoff cancels previous lethal effects");
  check(!cbt::trainingAxisEpoch&&!cbt::xtN&&!cbt::xtOriginKnown,
        "a rig handoff cannot reuse samples measured on the previous child blade");
  check(lockDepth==0,"all cancellation and contact locks balanced");

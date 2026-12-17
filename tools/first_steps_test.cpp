@@ -144,7 +144,9 @@ int main(){
  r.upper=true;t.frame();require(t.state.lesson==Lesson::Move,"disabled lesson can be skipped");t.state.lessonEnabled=true;
  t.go(Lesson::Heavy);t.state.twoHandHeavy=true;r.grip=r.trigger=true;t.frame();t.wait(33);require(t.state.phase==0,"one hand cannot charge two-hand profile");
  l.grip=true;l.p=r.p;t.frame();t.wait(30);require(t.state.phase==0,"squeezing at the right wrist cannot take the support hilt");
- l.p=add(r.p,mul(t.state.gear.unsteeredHandle(r),.10f));t.frame();t.wait(36);require(t.state.phase==2,"two-hand profile charges with the offhand on the real hilt");t.state.twoHandHeavy=false;
+ l.p=add(r.p,mul(t.state.gear.unsteeredHandle(r),.10f));t.frame();t.wait(36);
+ require(t.state.phase==0&&!t.state.gear.supportHeld,"a held grip moving onto the hilt cannot take support");
+ l.grip=false;t.frame();l.grip=true;t.frame();t.wait(36);require(t.state.phase==2,"two-hand profile charges with the offhand on the real hilt");t.state.twoHandHeavy=false;
  t.go(Lesson::Finish);r.upper=true;t.frame();require(!t.state.active&&t.state.draining,"finish returns to menu");require(t.frame()==Intercept::All,"held next cannot reach game");
  t.s={};require(t.frame()==Intercept::All,"consume neutral release");require(t.frame()==Intercept::Pass,"menu restored");
  t.enter();t.go(Lesson::Draw);l.upper=true;t.wait(66);require(!t.state.active,"immediate exit anywhere");

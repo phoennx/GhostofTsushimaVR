@@ -41,7 +41,7 @@ static float bW[16], bP[16], bT[2], bDlt[3], bPos[3];
 // private images (the V2 pass thread creates them; trans::dev)
 static ID3D12Resource *post2 = nullptr, *nearC = nullptr, *nearZ = nullptr; static D3D12_RESOURCE_STATES post2St = D3D12_RESOURCE_STATE_COPY_DEST, nearCSt = D3D12_RESOURCE_STATE_COPY_DEST, nearZSt = D3D12_RESOURCE_STATE_COPY_DEST; static u32 pw = 0, ph = 0; static DXGI_FORMAT pf = DXGI_FORMAT_UNKNOWN; static u32 zw = 0, zh = 0;
 // the shared layer images (pub's device; created with the eye images, same generation)
-static ID3D12Resource *lay[GV_LAYCOUNT], *lzd[GV_LAYCOUNT]; static HANDLE layHd[GV_LAYCOUNT], lzdHd[GV_LAYCOUNT]; static u32 layW = 0, layH = 0, nextLay = 0; static bool layOk = false;
+static ID3D12Resource *lay[GV_LAYCOUNT], *lzd[GV_LAYCOUNT]; static HANDLE layHd[GV_LAYCOUNT], lzdHd[GV_LAYCOUNT]; static u32 layW = 0, layH = 0, nextLay = 0; static std::atomic<bool> layOk{false};
 // the layer compute pass (pub's list)
 static ID3D12RootSignature *rs = nullptr; static ID3D12PipelineState *pso = nullptr; static ID3D12DescriptorHeap *heap = nullptr; static u32 step = 0; static bool csTried = false, csReady = false;
 // the near-set research (mode 2)
@@ -218,7 +218,9 @@ static void makeShared(ID3D12Device *dv, u32 w, u32 h, LONG gen) {
         if (SUCCEEDED(hr)) { _snwprintf(sfx, 24, k ? L"_g%ld_lzd%d" : L"_g%ld_lay%d", (long)gen, i); sfx[23] = 0; gvName(nm, 96, GetCurrentProcessId(), sfx); hr = dv->CreateSharedHandle(r, nullptr, GENERIC_ALL, nm, &hd); }
         if (FAILED(hr)) { ok = false; logf("AFWOB: shared layer image failed 0x%08lx -> no layer", (unsigned long)hr); } }
     if (!ok) { releaseShared(); return; }
-    layW = w; layH = h; layOk = true; S->layerOn = 1; for (auto &L : S->layer) { gvWriteBegin(&L.seq); L.fence = 0; L.gen = 0; gvWriteEnd(&L.seq); }
+    layW = w; layH = h;
+    for (auto &L : S->layer) { gvWriteBegin(&L.seq); L.fence = 0; L.gen = 0; gvWriteEnd(&L.seq); }
+    InterlockedExchange(&S->layerOn,1);layOk=true;
     logf("AFWOB: shared layer images %ux%u x%d (RGBA16F + R32F), generation %ld", w, h, GV_LAYCOUNT, (long)gen); }
 static bool csInit(ID3D12Device *dv) {
     if (csReady) return true; if (csTried) return false; csTried = true;

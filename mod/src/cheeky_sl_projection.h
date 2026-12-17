@@ -27,6 +27,14 @@ static bool aerEnabled() {
 static bool aerActive() {
     return aerEnabled() && g_zPhase.load()<0 && !g_flatRender.load() && streamlineHistory();
 }
+static bool afwGuidesEnabled() {
+    return g_cfg.xr==4 && !g_playFlat && !g_zSF && g_afw.load() && mode.load()!=0 &&
+           (trans::enabled.load() || (mode.load()==1 && mvApplyOk() &&
+                                     mvfix::enabled.load() && mvfix::moveBit.load()));
+}
+static bool afwGuidesActive() {
+    return afwGuidesEnabled() && g_zPhase.load()<0 && !g_flatRender.load() && streamlineHistory();
+}
 static bool nativeStereo() {
     return g_cheekyNative && g_cfg.xr==4 && !g_playFlat && !g_flatRender.load() && !g_afw.load() && mode.load()!=0;
 }
@@ -76,9 +84,10 @@ struct Evaluation {
         if(previous || eye<0 || eye>1 || !frame || !cmd || !installed.load(std::memory_order_acquire) ||
            !optsSecond.load() || slEpoch.load()!=epoch)return;
         projection=bridgeAvailable() && (nativeStereo() || afwPacket(eye));
-        motion=epoch && aerActive();
+        const bool guides=epoch && afwPacket(eye) && afwGuidesActive();
+        motion=guides || (epoch && aerActive());
         if(!projection && !motion)return;
-        warped=projection && !nativeStereo();
+        warped=guides || (projection && !nativeStereo());
         if(warped || motion) {
             sourceFrame=warped ? g_cur.frame : frameCtr();
             sourceEpoch=warped ? g_cur.epoch : g_renderEpoch.load();
@@ -104,6 +113,7 @@ static bool matchesOutput(void *params,void *tagged) {
 struct Motion {
     void *params;
     ID3D12Resource *saved=nullptr;
+    explicit Motion(void *p) : params(p) {}
     Motion(Evaluation &s,void *cmd,void *p) : params(p) {
         if (!s.motion || !aerActive() || s.sourceFrame!=frameCtr() ||
             s.sourceEpoch!=g_renderEpoch.load() || g_camEye.load()!=s.eye) return;
@@ -115,6 +125,37 @@ struct Motion {
     Motion(const Motion &)=delete;
     Motion &operator=(const Motion &)=delete;
 };
+// Both low-bit fields belong to this exact velocity/depth capture, not
+// any other DLSS call with a matching size. A private motion binding, if
+// accepted, lives only across this exact original evaluation and is restored.
+static void afwGuides(const Evaluation& s,void* cmd,void* params,Motion& motion) {
+    if(!s.motion || !afwGuidesActive() || g_camEye.load()!=s.eye || !dep::scratch ||
+       dep::captureRenderFrame.load(std::memory_order_relaxed)!=s.sourceFrame)return;
+    auto **vt=*(void***)params;
+    if(!vt || !readable(vt,13*sizeof(void*)) || !vt[8] || !vt[12] ||
+       !mvfix::fullEvaluation(params,vt,dep::zRes.load(),dep::sw,dep::sh,true,true)) {
+        static int refused=0;
+        if(refused++<3)logf("AFW guides: different depth or input region at SL native evaluation, skipping");
+        return;
+    }
+    using GetU=int(*)(void*,const char*,unsigned*);
+    unsigned reset=0;
+    const bool resetEval=((GetU)vt[12])(params,"Reset",&reset)==1 && reset;
+    static int matched=0;
+    if(matched++<2)logf("AFW guides: matched SL eye %d depth %ux%u, transparency %d movement %d",
+        s.eye,dep::sw,dep::sh,trans::enabled.load(),(int)(mvApplyOk() && mvfix::enabled.load() && mvfix::moveBit.load()));
+    if(trans::enabled.load()) {
+        trans::onEvalParams(params);
+        trans::fold((ID3D12GraphicsCommandList*)cmd,dep::scratch,dep::sw,dep::sh);
+    }
+    // A reset invalidates temporal vectors, not measured transparency.
+    // fold() admits only a current-frame, same-cut, same-eye HDR pair.
+    // No marker on this sequence also breaks the two-step history chain.
+    if(resetEval)return;
+    if(mode.load()==1 && mvApplyOk() && mvfix::enabled.load() && mvfix::moveBit.load())
+        mvfix::markStreamline(cmd,params,s.eye,dep::scratch,dep::sw,dep::sh,dep::seq.load(),s.epoch,
+                             &motion.saved,trans::coverSeq.load()==dep::seq.load());
+}
 static u32 evaluate(void *cmd,void *handle,void *params,void *callback) {
     Evaluation *scope=current;
     if(scope && scope->output && cmd && handle && optsSecond.load() && slEpoch.load()==scope->epoch &&
@@ -123,10 +164,24 @@ static u32 evaluate(void *cmd,void *handle,void *params,void *callback) {
         if (scope->warped) {
             if(!afwPacket(scope->eye) || g_cur.frame!=scope->sourceFrame || g_cur.epoch!=scope->sourceEpoch)
                 return original(cmd,handle,params,callback);
-            render_addons::AfwEvaluationScope afw(cmd,handle,params,scope->eye,scope->sourceFrame,scope->sourceEpoch,
-                                                  scope->width,scope->height,true,-1,
-                                                  render_addons::cfg.foveated && render_addons::cfg.autoCenterMotion && slCenterK.load());
-            return original(cmd,handle,params,callback);
+            Motion restore(params);
+            const u32 sequence=dep::seq.load();
+            afwGuides(*scope,cmd,params,restore);
+            auto run=[&]() {
+                if(!scope->projection)return original(cmd,handle,params,callback);
+                render_addons::AfwEvaluationScope afw(cmd,handle,params,scope->eye,scope->sourceFrame,scope->sourceEpoch,
+                                                      scope->width,scope->height,true,-1,
+                                                      render_addons::cfg.foveated && render_addons::cfg.autoCenterMotion && slCenterK.load());
+                return original(cmd,handle,params,callback);
+            };
+            const u32 result=run();
+            if(scope->motion)mvfix::afwEvaluated(sequence,scope->epoch,scope->eye,
+                result==1 && dep::seq.load()==sequence && dep::captureRenderFrame.load()==scope->sourceFrame &&
+                mvfix::moveSeq.load()==sequence && afwPacket(scope->eye));
+            if(scope->motion && result!=1 && dep::captureRenderFrame.load()==scope->sourceFrame) {
+                trans::invalidateCover();mvfix::moveSeq=UINT64_MAX;
+            }
+            return result;
         }
         Motion vectors(*scope,cmd,params);
         if(!scope->projection || !nativeStereo())return original(cmd,handle,params,callback);
@@ -137,7 +192,7 @@ static u32 evaluate(void *cmd,void *handle,void *params,void *callback) {
     return original(cmd,handle,params,callback);
 }
 static void install() {
-    if(g_cfg.xr!=4 || g_playFlat || (!bridgeAvailable() && !aerEnabled()))return;
+    if(g_cfg.xr!=4 || g_playFlat || (!bridgeAvailable() && !aerEnabled() && !afwGuidesEnabled()))return;
     HMODULE common=nullptr, owner=nullptr;
     if(!GetModuleHandleExW(0,L"sl.common.dll",&common))return;
     void *target=reinterpret_cast<void *>(GetProcAddress(common,"NVSDK_NGX_D3D12_EvaluateFeature"));

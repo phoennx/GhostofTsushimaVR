@@ -56,16 +56,50 @@ static XrQuaternionf qmul(XrQuaternionf a, XrQuaternionf b) { return {a.w * b.x 
 static void rot(XrQuaternionf q, const float *v, float *o) {   // q * v
     const float tx = 2 * (q.y * v[2] - q.z * v[1]), ty = 2 * (q.z * v[0] - q.x * v[2]), tz = 2 * (q.x * v[1] - q.y * v[0]);
     o[0] = v[0] + q.w * tx + (q.y * tz - q.z * ty); o[1] = v[1] + q.w * ty + (q.z * tx - q.x * tz); o[2] = v[2] + q.w * tz + (q.x * ty - q.y * tx); }
+// AFW uses the tracked forearm when available. Preserve only relative
+// joint offsets across a short overlapping write, never the old grip pose.
+struct AfwArm {
+    bool valid=false,turning=false;
+    u32 epoch=0,origin=0;
+    u64 sampled=0;
+    float wrist[3]{},elbow[3]{},angle=0;
+};
+static AfwArm afwArm{};
+static float blend01(float x){return x*x*(3.f-2.f*x);}
+// Blend the old two normal choices around the near-vertical threshold.
+// Rotate about the forearm to retain a unit normal at opposed directions.
+static void afwNormal(const float* a,const float* eye,float vertical,float* up) {
+    const float eyeDot=eye[0]*a[0]+eye[1]*a[1]+eye[2]*a[2];
+    float u[3],h[3];
+    const float scale=1.f/sqrtf(1.f-a[1]*a[1]);
+    for(int k=0;k<3;++k){
+        u[k]=(up[k]-a[1]*a[k])*scale;
+        h[k]=eye[k]-eyeDot*a[k];
+    }
+    const float v[3]={a[1]*u[2]-a[2]*u[1],a[2]*u[0]-a[0]*u[2],a[0]*u[1]-a[1]*u[0]};
+    const float c=h[0]*u[0]+h[1]*u[1]+h[2]*u[2],s=h[0]*v[0]+h[1]*v[1]+h[2]*v[2];
+    if(c*c+s*s<1e-8f){afwArm.turning=false;return;}
+    float angle=atan2f(s,c);
+    if(afwArm.turning)angle=afwArm.angle+remainderf(angle-afwArm.angle,6.283185307f);
+    afwArm.turning=true;afwArm.angle=angle;
+    angle*=blend01((vertical-.86f)/.12f);
+    const float ca=cosf(angle),sa=sinf(angle);
+    for(int k=0;k<3;++k)up[k]=ca*u[k]+sa*v[k];
+}
 // once per frame, after the controllers are located: where the panel is, whether it shows, whether the room panel is cut
 static u64 nRtHeld = 0, nSword = 0, nBowHeld = 0;   // v22 frames the right trigger held the panel off; 0.16.3 frames the katana was in your hand
-static void decide(const XrPosef &head, bool headOk, u32 uiW, u32 uiH) {
+static void decide(const XrPosef &head, bool headOk, u32 uiW, u32 uiH, bool afw=false, u32 epoch=0) {
+    afw=afw && lockTop && fromAim==2;
+    if(!afw || !on || !headOk || !uiW || !uiH || afwArm.epoch!=epoch)afwArm={};
     shownNow = cutNow = false; nFrames++;
     if (!qf.QuadPart) QueryPerformanceFrequency(&qf); LARGE_INTEGER qn; QueryPerformanceCounter(&qn); const float dt = ql.QuadPart ? fminf(0.1f, (float)(qn.QuadPart - ql.QuadPart) / (float)qf.QuadPart) : 0.0f; ql = qn;
     if (!on || !headOk || !uiW || !uiH) return;
     const u32 origin=(u32)S->hostRecenterSeq;
-    if(poseOrigin!=origin){poseOrigin=origin;memset(armFilter,0,sizeof armFilter);glance={};atHead={};}
-    GvHand hd{}, hr{}; u32 act = 0; gvRead(&S->inSeq, [&] { hd = S->hand[0]; hr = S->hand[1]; act = S->inActive; });
-    if (!act || !(hd.poseValid & 1)) return;   // no tracked left hand: the room panel keeps the whole HUD
+    if(poseOrigin!=origin){poseOrigin=origin;memset(armFilter,0,sizeof armFilter);glance={};atHead={};afwArm={};}
+    if(afw){afwArm.epoch=epoch;afwArm.origin=origin;}
+    GvHand hd{}, hr{}; u32 act = 0; const bool inputRead=gvRead(&S->inSeq, [&] { hd = S->hand[0]; hr = S->hand[1]; act = S->inActive; });
+    if (afw && !inputRead)act=0;
+    if (!act || !(hd.poseValid & 1)){afwArm={};return;}   // no tracked left hand: the room panel keeps the whole HUD
     // v22 (owner, v74: "make sure the health indicator on the forearm doesn't pop up when you hold right trigger, and make sure the HUD cutout of the
     // health goes away then too, otherwise part of the important HUD is cut out"): while your right trigger is held (and 0.4 s after) the forearm
     // panel is not shown and the room HUD keeps its health part
@@ -73,10 +107,10 @@ static void decide(const XrPosef &head, bool headOk, u32 uiW, u32 uiH) {
     // swordHeldMs, fresh within 250 ms) the panel is shown whatever way the forearm faces; 0.16.4 (owner: "still hide it when the right trigger is held"):
     // the right trigger still hides it (the hand at the head still opens the whole HUD instead)
     const u32 shm = (u32)S->swordHeldMs; const bool swordHeld = shm != 0 && (u32)((u32)GetTickCount64() - shm) < 250u; if (swordHeld) nSword++;
-    { static u64 rtUntil = 0; const u64 tn = GetTickCount64(); if (hr.trigger > 0.25f) rtUntil = tn + 400; if (tn < rtUntil) { nRtHeld++; S->wristHostOn = 0; return; } }
+    { static u64 rtUntil = 0; const u64 tn = GetTickCount64(); if (hr.trigger > 0.25f) rtUntil = tn + 400; if (tn < rtUntil) { nRtHeld++; S->wristHostOn = 0; afwArm={};return; } }
     // host 0.16.6, shared v23 (owner: "make sure the forearm HUD doesn't appear when holding the bow"): the bow is in your left hand - no panel on that
     // forearm and nothing cut out of the room HUD
-    if (gvTickFresh(S->bowHeldMs, (u32)GetTickCount64(), 250u)) { nBowHeld++; S->wristHostOn = 0; return; }
+    if (gvTickFresh(S->bowHeldMs, (u32)GetTickCount64(), 250u)) { nBowHeld++; S->wristHostOn = 0; afwArm={};return; }
     float hp = 1.0f; u32 chg = 0, cseq = 0, vok = 0; gvRead(&S->vitSeq, [&] { hp = S->vitHpMax > 0 ? S->vitHp / S->vitHpMax : 1.0f; cseq = S->vitChangedSeq; chg = S->vitChanged; vok = S->vitOk; });
     const u32 bits = cseq != lastChg ? chg : 0; lastChg = cseq; if (!vok) hp = 1.0f;
     // the panel: grip frame axes - +X out of the back of the left hand, -Z forward through the fist, +Y the thumb side. On the back of
@@ -95,8 +129,16 @@ static void decide(const XrPosef &head, bool headOk, u32 uiW, u32 uiH) {
         // DLL (shared v18, relative to the grip) - the panel sits ON that bone, wristM up from his wrist joint, outM above its centre line
         float boneW[3] = {0, 0, 0}; bool bone = false;
         { float ed[3], wd[3]; u32 aok = 0,armOrigin=UINT32_MAX; const bool armRead=gvRead(&S->armSeq, [&] { memcpy(ed, S->armElbowD, 12); memcpy(wd, S->armWristD, 12); aok = S->armOk;armOrigin=S->armLocalOrigin; });
-          if (armRead && aok && armOrigin==origin && fromAim == 2) { float E2[3]; for (int k = 0; k < 3; k++) { E2[k] = ed[k] - wd[k]; boneW[k] = hd.grip.p[k] + wd[k]; } const float el = sqrtf(E2[0] * E2[0] + E2[1] * E2[1] + E2[2] * E2[2]);
-              if (el > 0.1f) { for (int k = 0; k < 3; k++) A[k] = E2[k] / el; bone = true; nBone++; } } }
+          const u64 now=afw ? GetTickCount64() : 0;
+          const bool cached=afw && !armRead && afwArm.valid && afwArm.origin==origin && now-afwArm.sampled<=25;
+          if(cached){memcpy(ed,afwArm.elbow,12);memcpy(wd,afwArm.wrist,12);}
+          if (cached || (armRead && aok && armOrigin==origin && fromAim == 2)) { float E2[3]; for (int k = 0; k < 3; k++) { E2[k] = ed[k] - wd[k]; boneW[k] = hd.grip.p[k] + wd[k]; } const float el = sqrtf(E2[0] * E2[0] + E2[1] * E2[1] + E2[2] * E2[2]);
+              if (el > 0.1f) { for (int k = 0; k < 3; k++) A[k] = E2[k] / el; bone = true; if(!cached)nBone++; } }
+          if(afw && !cached){
+              afwArm.valid=bone;
+              if(bone){afwArm.sampled=now;memcpy(afwArm.elbow,ed,12);memcpy(afwArm.wrist,wd,12);}
+          }
+        }
         if (bone) {}
         else if (fromAim == 1 && (hd.poseValid & 2)) { const XrQuaternionf qa = {hd.aim.q[0], hd.aim.q[1], hd.aim.q[2], hd.aim.q[3]}; rot(qa, zA, A); }
         else if (fromAim == 2) {   // the left arm from the headset: shoulder 24 cm below / 18 cm left / 6 cm behind the eyes (head yaw only)
@@ -115,7 +157,13 @@ static void decide(const XrPosef &head, bool headOk, u32 uiW, u32 uiH) {
                         for (int k = 0; k < 3; k++) Af[k] = Af[k] * (1.0f - bk) + E2[k] / el * bk; const float al = sqrtf(Af[0] * Af[0] + Af[1] * Af[1] + Af[2] * Af[2]);
                         if (al > 1e-3f) for (int k = 0; k < 3; k++) A[k] = Af[k] / al; } } } }
         float up[3] = {0, 1, 0}; float d = up[0] * A[0] + up[1] * A[1] + up[2] * A[2];
-        if (fabsf(d) > 0.92f) { const float hp3[3] = {head.position.x - hd.grip.p[0], head.position.y - hd.grip.p[1], head.position.z - hd.grip.p[2]}; for (int k = 0; k < 3; k++) up[k] = hp3[k]; d = up[0] * A[0] + up[1] * A[1] + up[2] * A[2]; }
+        const float vertical=fabsf(d);
+        if (vertical > (afw ? .86f : .92f)) {
+            const float hp3[3] = {head.position.x - hd.grip.p[0], head.position.y - hd.grip.p[1], head.position.z - hd.grip.p[2]};
+            if(afw && vertical<.98f)afwNormal(A,hp3,vertical,up);
+            else {afwArm.turning=false;memcpy(up,hp3,12);}
+            d = up[0] * A[0] + up[1] * A[1] + up[2] * A[2];
+        }else afwArm.turning=false;
         float N[3] = {up[0] - A[0] * d, up[1] - A[1] * d, up[2] - A[2] * d}; const float nl = sqrtf(N[0] * N[0] + N[1] * N[1] + N[2] * N[2]);
         if (nl > 1e-4f) { for (auto &x : N) x /= nl;
             const float X[3] = {-A[0], -A[1], -A[2]};   // the picture's right = toward the hand
@@ -127,8 +175,20 @@ static void decide(const XrPosef &head, bool headOk, u32 uiW, u32 uiH) {
             else if (m11 > m22) { const float s4 = sqrtf(1.0f + m11 - m00 - m22) * 2; r.w = (N[0] - X[2]) / s4; r.x = (Y[0] + X[1]) / s4; r.y = 0.25f * s4; r.z = (N[1] + Y[2]) / s4; }
             else { const float s4 = sqrtf(1.0f + m22 - m00 - m11) * 2; r.w = (X[1] - Y[0]) / s4; r.x = (N[0] + X[2]) / s4; r.y = (N[1] + Y[2]) / s4; r.z = 0.25f * s4; }
             // the side: square to the forearm and the face (Y, the picture's up), turned to point to your left as you look at the arm
-            float L[3] = {Y[0], Y[1], Y[2]}; { const float xr[3] = {1, 0, 0}; float hr[3]; rot(head.orientation, xr, hr); if (L[0] * hr[0] + L[1] * hr[1] + L[2] * hr[2] > 0.0f) for (auto &x : L) x = -x; }
-            q = qmul(r, qz); for (int k = 0; k < 3; k++) ow[k] = (bone ? boneW[k] - hd.grip.p[k] + A[k] * wristM + N[k] * outM : N[k] * outM + A[k] * alongM) + L[k] * sideM; } }
+            const float xr[3]={1,0,0};float hr[3];rot(head.orientation,xr,hr);
+            const float lateral=Y[0]*hr[0]+Y[1]*hr[1]+Y[2]*hr[2];
+            float side=lateral>0.f ? -sideM : sideM,out=outM;
+            if(afw && fabsf(lateral)<.20f && sideM!=0.f){
+                // Near edge-on neither sign points left. Cross over the top
+                // at constant calibrated radius instead of jumping two widths.
+                side*=blend01(fabsf(lateral)*5.f);
+                out=copysignf(sqrtf(fmaxf(0.f,outM*outM+sideM*sideM-side*side)),outM);
+            }
+            q=qmul(r,qz);
+            for(int k=0;k<3;++k)ow[k]=(bone ? boneW[k]-hd.grip.p[k]+A[k]*wristM+N[k]*out :
+                N[k]*out+A[k]*alongM)+Y[k]*side;
+        }
+    }
     pose.orientation = q; pose.position = {hd.grip.p[0] + ow[0], hd.grip.p[1] + ow[1], hd.grip.p[2] + ow[2]};
     const float nz[3] = {0, 0, 1}; float n[3]; rot(q, nz, n);
     const float fz[3] = {0, 0, -1}; float fw[3]; const XrQuaternionf qh = head.orientation; rot(qh, fz, fw);

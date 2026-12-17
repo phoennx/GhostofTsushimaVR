@@ -58,7 +58,7 @@ static Catch catchFor(int,const float*,int,bool){return {};}
 struct SwordPub {
  avatar_rig::Owner owner{};int joint=591,blade=592,gameBlade=637,mouthLok=1,state=sword::S_DRAWING,onHilt=1,ref=0,sheXok=0;
  bool carrySheath=true,looseBlade=false;uint64_t carrySerial=42;uint32_t popSerial=0;
- int katOk=0;float s=18,preW=0,holdW[2]{1,1},contactRailL[3]{1,0,0},mouthL[3]{},sheXR[9]{1,0,0,0,1,0,0,0,1},sheXT[3]{};
+ int katOk=0,capNoSnap[2]{};float s=18,preW=0,holdW[2]{1,1},contactRailL[3]{1,0,0},mouthL[3]{},sheXR[9]{1,0,0,0,1,0,0,0,1},sheXT[3]{};
  float preR[9]{1,0,0,0,1,0,0,0,1},mouthW[3]{},hiltAx=18;
  fing::Aff carriedRail{};scabbard_mount::WristMount carryMount{},carryHilt{};
 };
@@ -203,6 +203,46 @@ int main(){
  sp.s=18;replayCarriedScabbard(node,A,655);
  auto longer=inserted;longer.t[1]=18;
  require(near(fing::fromPose(A+637*16),fing::mul(longer,homeX)),"changing extension follows the angled hilt during copied poses");
+ // A returning 637 has both a full-strength rail wrist and a rendered
+ // wrist, different during the 180 ms blend. The fitted target must win,
+ // even on repeat calls where retargetModel reports no further movement.
+ ++sp.carrySerial;sp.sheXok=0;sp.s=18;sp.carriedRail=nodeSpace;
+ for(int i=0;i<4;++i)fing::toPose(translated(pos[i][0],pos[i][1],pos[i][2]),A+(i+10)*16);
+ fing::toPose(translated(0),A+591*16);fing::toPose(fing::mul(translated(18),bend),A+637*16);
+ const float raw[]={37,21,-14};
+ sp.carryHilt.bind(translated(0),sp.mouthL,raw,aim,up);
+ rememberCarriedSteel(node,A,655,sp,true);
+ sp.carriedRail=fing::mul(nodeSpace,translated(0,5));sp.s=20;
+ for(int k=0;k<4;++k){
+   replayCarriedScabbard(node,A,655);
+   const auto fitted=fing::fromPose(A+13*16);
+   require(near(fing::fromPose(A+637*16),fing::mul(translated(20,5),bend)),"return keeps rendered 637");
+   require(std::fabs(fitted.t[0]-32)<.08f&&std::fabs(fitted.t[1]-36)<.08f,
+           "copied scene retains fitted wrist over raw grip");
+ }
+ sp.capNoSnap[1]=1;
+ replayCarriedScabbard(node,A,655);
+ auto checkRail=[&](){const auto wrist=fing::fromPose(A+13*16);
+   require(std::fabs(wrist.t[0]-37)<.08f&&std::fabs(wrist.t[1]-26)<.08f,
+           "captured or unavailable returning wrist uses its rail sample");};
+ checkRail();sp.capNoSnap[1]=0;
+ for(int i=0;i<4;++i)fing::toPose(translated(pos[i][0],pos[i][1],pos[i][2]),A+(i+10)*16);
+ rememberCarriedSteel(node,A,655,sp,false);
+ replayCarriedScabbard(node,A,655);checkRail();
+ sp.carryHilt={};
+ // Hold both grips through a canceled insertion and immediately start a
+ // second one. The carry serial does not tell these two gestures apart.
+ for(auto ended : {sword::S_DRAWN,sword::S_SHEATHED}){
+   sp.state=sword::S_SHEATHING;
+   rememberCarriedSteel(node,A,655,sp,true);
+   require(carriedCopy.bladeSerial==sp.carrySerial && carriedCopy.rightGrip,"held return cached");
+   sp.state=ended;
+   replayCarriedScabbard(node,A,655);
+   require(!carriedCopy.bladeSerial && !carriedCopy.rightGrip,"old insertion retired under held grip");
+   sp.state=sword::S_SHEATHING;
+   replayCarriedScabbard(node,A,655);
+   require(near(fing::fromPose(A+637*16),fing::mul(translated(20,5),homeX)),"new return starts without a stale bend");
+ }
  // A new carry serial prevents a previous wrist's native residual from
  // supplying the answer. The blade rotates about the grip at x=20.
  ++sp.carrySerial;sp.state=sword::S_DRAWING;sp.sheXok=0;sp.preW=.5f;sp.s=10;sp.hiltAx=20;
@@ -278,8 +318,8 @@ hlock = s[s.index("namespace hlock {",s.index("static bool solveArms(")):]
 local = "\n".join(function(hlock,x) for x in ["static bool finite(", "static inline void quatToR(",
     "static bool orthoCols(", "static bool parentOf(", "static bool localFits("])
 refresh = "\n".join(function(entity,x) for x in ["static bool katanaStill(", "static bool katanaUpdate(",
-    "static bool refreshCaseIfStale(", "static void refreshCarriedForView(",
-    "static bool jointWorldOk(", "static bool refreshRecoilForView("])
+    "static bool refreshCaseIfStale(", "static bool jointWorldOk(",
+    "static void refreshCarriedForView(", "static bool refreshRecoilForView("])
 cpp = cpp.replace("@ENTITY_CASES@",cases.replace("@LOCAL@",local).replace("@REFRESH@",refresh))
 if a.reference_source:
     old=a.reference_source.read_text(encoding="utf-8")

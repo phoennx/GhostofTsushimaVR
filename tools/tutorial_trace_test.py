@@ -57,6 +57,7 @@ static XINPUT_GAMEPAD last{},wanted{},promptObserved{};static DWORD packet=0;str
 static void promptPhysicalPad(const XINPUT_GAMEPAD &g){promptObserved=g;}
 static std::atomic<unsigned> deliveredInput{0};
 static bool built=true,armMid=false,liveInput=true,rawAvailable=true;static bool manualThird(){return false;}
+static void filterChoiceSticks(XINPUT_GAMEPAD&,const XINPUT_GAMEPAD&){}
 static bool cinematicInput(){return cine;}
 static float rawAxes[4]={.5f,-.25f,.75f,.1f};
 static bool build(XINPUT_GAMEPAD&g,bool){g=wanted;if(armMid)tutorial_trace::arm(clockNow,1000);

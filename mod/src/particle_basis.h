@@ -130,6 +130,30 @@ struct StereoEmitter {
         std::memcpy(remembered,center,12);return true;
     }
 };
+// A live AFW renderer advances one simulation for each physical eye.
+// Its particle placement may use only this camera update, never the paired
+// history, previous velocity or deferred simulation of a frozen second eye.
+inline bool afwWeatherView(int xr,bool live,bool flat,bool fixed,int nativePhase){
+    return xr==4 && live && !flat && !fixed && nativePhase<0;
+}
+struct AfwEmitter {
+    StereoEmitter pair{};
+    uint64_t revision=0;
+    unsigned origin=0;
+    bool center(uintptr_t camera,unsigned epoch,unsigned frame,uint64_t tick,
+                unsigned localOrigin,uint64_t view,float* world,float* inverse,
+                float* remembered,float* observer)const{
+        // Requiring the current eye twice also excludes the opposite view,
+        // even if its frame were to survive a mode or camera change.
+        if(!revision || revision!=view || localOrigin!=origin ||
+           pair.frame!=frame || pair.simulationTick!=tick || !world || !observer ||
+           std::memcmp(world+12,pair.observed,12) || std::memcmp(observer,pair.observed,12))
+            return false;
+        if(!pair.apply(camera,epoch,frame,world,inverse,remembered))return false;
+        std::memcpy(observer,pair.center,12); // Preserve observer.w, the authored FOV.
+        return true;
+    }
+};
 // In the native near-rain spawn shaders cb8[53].xy is added to the new drop's
 // world position. Leave native locomotion intact and remove only the measured
 // movement of the rendering eye about the center of a tracked stereo pair.

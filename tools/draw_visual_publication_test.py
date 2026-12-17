@@ -29,7 +29,7 @@ ordered("static void publishTrackedBody(","tickSimulated(g_pairPhase, g_afw.load
         "swd::frame(ap);","fp::apub[k]=ap;","static void prepareEarlyPose(bool nativePair) {",
         "publishTrackedBody(pk,gm,hdSnap,turnSnap,o,compose,node+12,nativePair||alternatePair);",
         "render_tracking::earlyOwns(g_earlyPacket.frame,pk.frame,g_earlyNative)","publishTrackedBody(pk,gm,hdSnap,turnSnap,o,compose);")
-ordered("const SwordPoseInput jobSword{};","solveArms(nd, pose, cnt, jobApplied, poseFrame, &handTime,jobSword)",
+ordered("const SwordPoseInput jobSword{};","solveArms(nd, pose, cnt, armFacing, poseFrame, &handTime,jobSword)",
         "swordApply(nd,pose,cnt,jobSword,wipeSample,","contacts::applyForView(","worldFromPose(",
         "const bool carriedMoved=replayCarriedScabbard(","copiedMoved|=contacts::applyForView(")
 code=r'''
@@ -44,10 +44,10 @@ code=r'''
 $phase
 using u64=uint64_t;
 using u32=uint32_t;
-namespace sword { enum { S_SHEATHED=0,S_DRAWN=2 }; }
+namespace sword { enum { S_SHEATHED=0,S_DRAWN=2,S_SHEATHING=3 }; }
 struct ArmPub { long long sourceTime=0; int sourceRecenter=1; int ok[2]={1,1}; unsigned sourceGripMask=3; int marker=0; float yaw=0; };
 struct SwordPub { long long drawSample=0; int sourceRecenter=1,state=sword::S_DRAWN,katOk=1; avatar_rig::Owner owner{100,1,655}; int marker=0;
-    bool carrySheath=false;unsigned carrySerial=0;struct {bool trackedValid=false;} carryMount; };
+    bool onHilt=false,carrySheath=false;unsigned carrySerial=0;struct {bool trackedValid=false;} carryMount; };
 static std::atomic<u64> g_simTicks{10},rigEpoch{1};
 static std::atomic<u32> g_renderEpoch{1};
 static avatar_rig::Owner rigOwner(uintptr_t nd,int cnt){return {nd,rigEpoch.load(),cnt};}
@@ -103,6 +103,18 @@ int main(){
       swordPublish(0,sword,&arms);check(arm(SwordPoseInput{},-1),"time mismatch");
       arms.sourceTime=1000;arms.ok[1]=0;
       swordPublish(0,sword,&arms);check(arm(SwordPoseInput{},-1),"missing wrist"); }
+    { SwordPub held{};held.state=sword::S_SHEATHING;held.onHilt=true;held.katOk=0;
+      ArmPub grip{};grip.marker=17;grip.yaw=17*.03125f;grip.sourceTime=788;grip.sourceGripMask=2;
+      swordPublish(1,held,&grip);SwordPoseInput first{};
+      check(arm(first,17)&&first.value.drawSample==0,"hip return pairs right wrist, separate draw clock");
+      grip.marker=18;grip.yaw=18*.03125f;
+      swordPublish(0,held,&grip);
+      check(arm(first,17)&&arm(SwordPoseInput{},18),"same-time hip return uses same-tick arm");
+      grip.sourceGripMask=1;swordPublish(0,held,&grip);
+      check(arm(SwordPoseInput{},-1),"missing dominant hand during return");
+      grip.sourceGripMask=2;held.onHilt=false;swordPublish(0,held,&grip);
+      check(arm(SwordPoseInput{},-1),"released return never repins wrist");
+    }
     send(15);SwordPub empty{};swordPublish(1,empty);check(arm(SwordPoseInput{},-1),"detached publish clears pair");
     { SwordPub held{};held.state=sword::S_SHEATHED;held.katOk=0;held.carrySheath=true;
       held.carrySerial=8;held.carryMount.trackedValid=true;

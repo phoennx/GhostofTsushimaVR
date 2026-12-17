@@ -14,7 +14,7 @@ static ID3D12Resource *up[3] = {}; static D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp{
 static HDC dc = nullptr; static HBITMAP bmp = nullptr; static u32 *px = nullptr; static HFONT fBig = nullptr, fMid = nullptr, fSmall = nullptr;
 struct St { char profiles[2][96];u32 activity; u32 wheelOpen; int32_t sel; u32 n; int32_t hand; char names[8][24]; u32 dbg, atHead, gseq[2]; char gname[2][24]; };
 static St cur{}; static u64 flashUntil[2] = {0, 0}; static u32 seenSeq[2] = {0, 0}; static char flashName[2][24] = {};
-static u64 sigDrawn = ~0ull; static bool haveImage = false;
+static u64 sigDrawn = ~0ull; static bool haveImage = false, stripImage = false;
 static std::atomic<u64> nDraws{0};
 
 static bool init() {
@@ -63,6 +63,11 @@ static void draw(u64 now) {
         }
         HBRUSH hub = CreateSolidBrush(RGB(60, 60, 66)); SelectObject(dc, hub); Ellipse(dc, cx - 50, cy - 50, cx + 50, cy + 50); DeleteObject(hub);
     }
+    if(cur.activity){
+        RECT bar{8,218,504,294};
+        HBRUSH bg=CreateSolidBrush(RGB(20,20,23));FillRect(dc,&bar,bg);DeleteObject(bg);
+        text(fMid,256,256,"<  RIGHT TO LEFT",RGB(246,239,220));
+    }
     const int ix = HALF;
     if (cur.dbg) {   // the gesture indicator: two hand rows and the last gesture
         HBRUSH bg = CreateSolidBrush(RGB(20, 20, 24)); RECT r{(LONG)ix + 16, 16, (LONG)W - 16, (LONG)H - 16}; FillRect(dc, &r, bg); DeleteObject(bg);
@@ -79,21 +84,34 @@ static void draw(u64 now) {
         bool panel = false;
         if (x < HALF) { if (cur.wheelOpen) { const int dx = (int)x - cx, dy = (int)y - cy; panel = dx * dx + dy * dy <= R * R; } }
         else if (cur.dbg) panel = x >= ix + 16 && x < W - 16 && y >= 16 && y < H - 16;
+        if(cur.activity&&x>=8&&x<504&&y>=218&&y<294)panel=true;
         if (panel && a < 215) a = 215;
         p = swapRB ? (a << 24) | (b << 16) | (g << 8) | r : (a << 24) | (r << 16) | (g << 8) | b;
     }
     nDraws++;
 }
 // once per host frame, before the frame's command list: read the state; true when the image must be redrawn this frame
-static bool wantDraw(u64 now,const St* practiceWheel=nullptr) {
-    St s{}; bool got = gvRead(&S->ovSeq, [&] { s.activity=0;s.wheelOpen = S->ovWheelOpen; s.sel = S->ovWheelSel; s.n = S->ovWheelN; s.hand = S->ovWheelHand; memcpy(s.names, S->ovWheelName, sizeof s.names);
+static bool wantDraw(u64 now,const St* practiceWheel=nullptr,bool afw=false,u32 epoch=0,u32 origin=0) {
+    St s{}; bool got = gvRead(&S->ovSeq, [&] { s.activity=scripted_activity::rightToLeft(S->ovActivity)?1u:0u;s.wheelOpen = S->ovWheelOpen; s.sel = S->ovWheelSel; s.n = S->ovWheelN; s.hand = S->ovWheelHand; memcpy(s.names, S->ovWheelName, sizeof s.names);
         s.dbg = S->ovDebug; s.atHead = S->ovAtHead; s.gseq[0] = S->ovGestSeq[0]; s.gseq[1] = S->ovGestSeq[1]; memcpy(s.gname, S->ovGestName, sizeof s.gname); });
     if(practiceWheel){
         if(!got)memcpy(s.gseq,seenSeq,sizeof s.gseq);
         s.wheelOpen=practiceWheel->wheelOpen;s.hand=practiceWheel->hand;s.sel=practiceWheel->sel;s.n=practiceWheel->n;
         memcpy(s.names,practiceWheel->names,sizeof s.names);s.activity=s.dbg=s.atHead=0;got=true;
     }
-    if (!got) return false;
+    // Only bridge an overlapping writer for a confirmed, already released
+    // text strip. A completed hide, new origin/epoch or wheel wins immediately.
+    static u64 stripAt=0;
+    static u32 stripEpoch=0,stripOrigin=0;
+    static bool afwStrip=false;
+    if(!got){
+        if(!afw || !afwStrip || !stripImage || !haveImage || stripEpoch!=epoch ||
+           stripOrigin!=origin || now-stripAt>25){cur.activity=0;afwStrip=false;}
+        return false;
+    }
+    if(s.wheelOpen)s.activity=0;
+    afwStrip=afw && s.activity && !practiceWheel;
+    if(afwStrip){stripAt=now;stripEpoch=epoch;stripOrigin=origin;}
     for (int h = 0; h < 2; h++) if (s.gseq[h] != seenSeq[h]) { seenSeq[h] = s.gseq[h]; flashUntil[h] = now + 1500; memcpy(flashName[h], s.gname[h], 24); flashName[h][23] = 0; }
     if(!gvRead(&S->inSeq,[&]{memcpy(s.profiles,S->inProfile,sizeof s.profiles);}))memcpy(s.profiles,cur.profiles,sizeof s.profiles);
     const bool wheelChanged=s.n!=cur.n||memcmp(s.names,cur.names,sizeof s.names)!=0;
@@ -107,15 +125,16 @@ static bool wantDraw(u64 now,const St* practiceWheel=nullptr) {
     return sig != sigDrawn || !haveImage || (s.activity && profileChanged) || (s.wheelOpen&&wheelChanged);
 }
 static u64 pendingSig = 0;
-static void record(ID3D12GraphicsCommandList *c, ID3D12Resource *img, int ring, u64 now) {
+static bool record(ID3D12GraphicsCommandList *c, ID3D12Resource *img, int ring, u64 now) {
     draw(now);
-    void *m = nullptr; D3D12_RANGE rr{0, 0}; if (FAILED(up[ring]->Map(0, &rr, &m))) return;
+    void *m = nullptr; D3D12_RANGE rr{0, 0}; if (FAILED(up[ring]->Map(0, &rr, &m))) return false;
     for (u32 y = 0; y < H; y++) memcpy((uint8_t *)m + fp.Offset + (u64)y * fp.Footprint.RowPitch, px + (size_t)y * W, (size_t)W * 4);
     up[ring]->Unmap(0, nullptr);
     D3D12_RESOURCE_BARRIER br = barrier(img, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_DEST); c->ResourceBarrier(1, &br);
     D3D12_TEXTURE_COPY_LOCATION dst{img, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, {}}, src{up[ring], D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, {}}; src.PlacedFootprint = fp;
     c->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     br = barrier(img, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET); c->ResourceBarrier(1, &br);
+    return true;
 }
 static u64 sigOf(u64 now) { const bool flash = now < flashUntil[0] || now < flashUntil[1];
     return ((u64)cur.activity<<12) | (u64)cur.wheelOpen | ((u64)(cur.sel + 1) << 1) | ((u64)cur.dbg << 4) | ((u64)cur.atHead << 5) | ((u64)(flash ? 1 : 0) << 7) | ((u64)(now < flashUntil[0]) << 8) | ((u64)(now < flashUntil[1]) << 9); }

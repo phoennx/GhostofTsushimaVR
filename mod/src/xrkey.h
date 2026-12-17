@@ -26,23 +26,34 @@ static void load(const wchar_t *dir) {
 // the shader sees the overlay itself: four points where the HUD never draws (30 % / 70 % across and down the middle) all opaque and dark
 // AND red streaks at two or more of eight points near the edges (a fade to black has none) = the overlay is up (no timing needed - also when the mod puts the health back before the host saw it drop); then dark, red and the
 // orange cross go (warm: r > 1.35 g and > 2 b; the HUD's gold / cream / pink stay), the HUD (bright, not red) stays, its dark rims fade by brightness. hud_hide_game_hit = 0 turns it off.
+// The twelve HUD overlay probes are invariant across the full-screen triangle.
+// Fetch at each of its three vertices, with flat attributes so threshold/colour
+// math cannot vary at the edges. The source is promoted from COMMON for both
+// read-only stages. The position-dependent HUD texel stays in the pixel shader.
 static const char kSrc[] =
     "Texture2D<float4> T : register(t0);\n"
-    "cbuffer C : register(b0) { float lvl; float hurt; };\n"
-    "float4 vs(uint id : SV_VertexID) : SV_Position { float2 p = float2((id << 1) & 2, id & 2); return float4(p * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
+    "cbuffer C : register(b0) { float lvl; float hurt; float2 roomPixel; };\n"
     "float3 lin(float3 c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }\n"
     "float dk(float4 c) { return (c.a > 0.6 && max(c.r, max(c.g, c.b)) < 0.25) ? 1.0 : 0.0; }\n"
     "float rd(float4 c) { return (c.a > 0.6 && c.r > 0.06 && c.r > 3.0 * max(c.g, c.b)) ? 1.0 : 0.0; }\n"
     "float4 tl(float4 c) { return (c.a > 0.03 && c.a < 0.97) ? float4(c.rgb / max(c.a, 0.03), 1.0) : float4(0, 0, 0, 0); }\n"   // host 0.18.100 a see-through pixel: its own colour, counted
-    "float4 ps(float4 p : SV_Position) : SV_Target {\n"
+    "struct HUD {float4 p : SV_Position; nointerpolation float2 counts : TEXCOORD0; nointerpolation float4 tint : TEXCOORD1;};\n"
+    "HUD vs(uint id : SV_VertexID) { float2 p = float2((id << 1) & 2, id & 2);\n"
+    "  HUD o; o.p = float4(p * float2(2, -2) + float2(-1, 1), 0, 1); o.counts = 0; o.tint = 0;\n"
+    "  if (hurt > 0) {\n"
     "  uint w, h; T.GetDimensions(w, h); \n"
-    "  float4 c = T.Load(int3(p.xy, 0)); float k = max(c.r, max(c.g, c.b));\n"
-    "  if (hurt > 0.0) {\n"
     "    float n = dk(T.Load(int3(w / 2, h * 3 / 10, 0))) + dk(T.Load(int3(w * 3 / 10, h / 2, 0))) + dk(T.Load(int3(w * 7 / 10, h / 2, 0))) + dk(T.Load(int3(w / 2, h * 7 / 10, 0)));\n"
     "    float4 q0 = T.Load(int3(w * 15 / 100, h * 15 / 100, 0)), q1 = T.Load(int3(w * 85 / 100, h * 15 / 100, 0)), q2 = T.Load(int3(w * 15 / 100, h * 85 / 100, 0)), q3 = T.Load(int3(w * 85 / 100, h * 85 / 100, 0));\n"
     "    float4 q4 = T.Load(int3(w * 5 / 100, h * 5 / 100, 0)), q5 = T.Load(int3(w * 95 / 100, h * 5 / 100, 0)), q6 = T.Load(int3(w / 4, h * 8 / 100, 0)), q7 = T.Load(int3(w * 3 / 4, h * 8 / 100, 0));\n"
     "    float e = rd(q0) + rd(q1) + rd(q2) + rd(q3) + rd(q4) + rd(q5) + rd(q6) + rd(q7);\n"
     "    float4 tv = tl(q0) + tl(q1) + tl(q2) + tl(q3) + tl(q4) + tl(q5) + tl(q6) + tl(q7);\n"
+    "    o.counts = float2(n,e); o.tint = tv;\n"
+    "  }\n"
+    "  return o; }\n"
+    "float4 ps(HUD v) : SV_Target {\n"
+    "  float n = v.counts.x, e = v.counts.y; float4 tv = v.tint;\n"
+    "  float4 c = T.Load(int3(v.p.xy, 0)); float k = max(c.r, max(c.g, c.b));\n"
+    "  if (hurt > 0.0) {\n"
     "    bool red = c.r > 1.6 * max(c.g, c.b);\n"
     "    if (n >= 3.0 && e >= 2.0) {\n"                                                    // the game's opaque hit overlay is up
     "      if (k < 0.12 || (red && k < 0.8) || (c.r > 1.35 * c.g && c.r > 2.0 * c.b)) c = 0;\n"
@@ -51,6 +62,15 @@ static const char kSrc[] =
     "      if (k < 0.12 || red) c = 0;\n"                                                  // dark / red (as before)
     "      else if (tv.a >= 5.0 && c.a > 0.0) { float3 d = c.rgb / max(c.a, 0.001) - tv.rgb / max(tv.a, 1.0); if (dot(d, d) < 0.09) c = 0; }\n"   // host 0.18.100 any other colour (the heal's flash): five of the eight edge points where the HUD never draws are see-through = a full-screen overlay is up; see-through pixels of its colour go
     "    }\n"
+    "  }\n"
+    // AFW only. Fade just the rim of a translucent, nearly black quest
+    // backing, in the existing pass. Preserve full black fades, artwork,
+    // fine strokes, HUD interiors and the user's black-key opt-out.
+    "  if (roomPixel.x > 0 && k < .012 && c.a > 0 && c.a < .67) {\n"
+    "    float2 uv = v.p.xy * roomPixel;\n"
+    "    float2 d = min(uv, 1.0 - uv) - .5 * roomPixel;\n"
+    "    float rim = 1.0 - smoothstep(0.0, 1.0, min(40.0 * d.x, 22.5 * d.y));\n"
+    "    c *= 1.0 - rim * (1.0 - saturate(85.0 * k)) * (1.0 - smoothstep(.53, .67, c.a));\n"
     "  }\n"
     "  if (c.a > 0.97 && k < lvl) c.a = k / lvl;\n"                            // an opaque dark pixel: as see-through as it is dark
     "  return float4(lin(c.rgb), c.a); }\n";                   // the target is sRGB: hand it linear so it stores the same bytes
@@ -90,8 +110,8 @@ static bool init(DXGI_FORMAT rtFmt) {
         logf("UI black key: shader compile failed (%s) -> plain UI copy", err ? (const char *)err->GetBufferPointer() : "?"); if (err) err->Release(); if (vsb) vsb->Release(); return false; }
     if (!rs) {
         D3D12_DESCRIPTOR_RANGE rg{}; rg.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; rg.NumDescriptors = 1; rg.BaseShaderRegister = 0; rg.OffsetInDescriptorsFromTableStart = 0;
-        D3D12_ROOT_PARAMETER rp[2]{}; rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; rp[0].DescriptorTable.NumDescriptorRanges = 1; rp[0].DescriptorTable.pDescriptorRanges = &rg; rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; rp[1].Constants.ShaderRegister = 0; rp[1].Constants.Num32BitValues = 2; rp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+        D3D12_ROOT_PARAMETER rp[2]{}; rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; rp[0].DescriptorTable.NumDescriptorRanges = 1; rp[0].DescriptorTable.pDescriptorRanges = &rg; rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; rp[1].Constants.ShaderRegister = 0; rp[1].Constants.Num32BitValues = 4; rp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
         D3D12_ROOT_SIGNATURE_DESC rd{}; rd.NumParameters = 2; rd.pParameters = rp; ID3DBlob *sig = nullptr, *e2 = nullptr;
         if (FAILED(D3D12SerializeRootSignature(&rd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &e2)) || FAILED(dev->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(), IID_PPV_ARGS(&rs)))) {
             logf("UI black key: root signature failed -> plain UI copy"); if (sig) sig->Release(); if (e2) e2->Release(); vsb->Release(); psb->Release(); rs = nullptr; return false; }
@@ -112,7 +132,7 @@ static bool init(DXGI_FORMAT rtFmt) {
 // hurtOff: hud_hide_game_hit (1): the game's hit overlay keyed out for 1.5 s after Jin is hit (our vignette replaces it)
 // host 0.18.100 (owner, 2026-11-12: "I kept getting the in-game damage/heal UI on the screen space UI"): hurt is also true for 2.5 s after a heal and while the health is under
 // 45 % (+3 s) - the game's low-health darkening stays up between hits (hud_overlay_policy.h); a see-through full-screen overlay of any colour is keyed, not only dark / red
-static bool draw(ID3D12GraphicsCommandList *c, ID3D12Resource *src[], u32 srcIdx, LONG gen, D3D12_CPU_DESCRIPTOR_HANDLE rtv, u32 w, u32 h, DXGI_FORMAT rtFmt, bool hurt = false, bool full = false, bool look = false, bool convert = false) {
+static bool draw(ID3D12GraphicsCommandList *c, ID3D12Resource *src[], u32 srcIdx, LONG gen, D3D12_CPU_DESCRIPTOR_HANDLE rtv, u32 w, u32 h, DXGI_FORMAT rtFmt, bool hurt = false, bool full = false, bool look = false, bool convert = false, const D3D12_RECT *clip = nullptr, bool roomRim = false) {
     if ((!on && !hurtOff && !convert) || !init(rtFmt) || !src[srcIdx]) return false;
     if (srvGen != gen) { D3D12_CPU_DESCRIPTOR_HANDLE hh = srv->GetCPUDescriptorHandleForHeapStart();
         for (u32 i = 0; i < GV_UITEX; i++) if (src[i]) { D3D12_SHADER_RESOURCE_VIEW_DESC sd{}; { DXGI_FORMAT f0 = src[i]->GetDesc().Format; sd.Format = f0 == DXGI_FORMAT_R8G8B8A8_TYPELESS ? DXGI_FORMAT_R8G8B8A8_UNORM : f0 == DXGI_FORMAT_B8G8R8A8_TYPELESS ? DXGI_FORMAT_B8G8R8A8_UNORM : f0 == DXGI_FORMAT_R10G10B10A2_TYPELESS ? DXGI_FORMAT_R10G10B10A2_UNORM : f0 == DXGI_FORMAT_R16G16B16A16_TYPELESS ? DXGI_FORMAT_R16G16B16A16_FLOAT : f0; } sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sd.Texture2D.MipLevels = 1;
@@ -122,9 +142,11 @@ static bool draw(ID3D12GraphicsCommandList *c, ID3D12Resource *src[], u32 srcIdx
     D3D12_GPU_DESCRIPTOR_HANDLE g = srv->GetGPUDescriptorHandleForHeapStart(); g.ptr += (u64)srcIdx * srvStep; c->SetGraphicsRootDescriptorTable(0, g);
     // The HUD's additive-black workaround must not erase native cinematic black
     // bars or fades. Zero disables the threshold entirely, including exact black.
-    const float cst[2] = {(on && !full) ? level : 0.0f, ((hurtOff && !full) ? (hurt ? 2.0f : 1.0f) : 0.0f) + ((look && lookOk && !full) ? 10.0f : 0.0f)};   /* 27 Nov +10 = look-at mode (the look variant only) */
-    c->SetGraphicsRoot32BitConstants(1, 2, cst, 0);
-    c->OMSetRenderTargets(1, &rtv, FALSE, nullptr); D3D12_VIEWPORT vp{0, 0, (float)w, (float)h, 0, 1}; D3D12_RECT sr{0, 0, (LONG)w, (LONG)h}; c->RSSetViewports(1, &vp); c->RSSetScissorRects(1, &sr);
+    roomRim = roomRim && on && !full && w && h;
+    const float cst[4] = {(on && !full) ? level : 0.0f, ((hurtOff && !full) ? (hurt ? 2.0f : 1.0f) : 0.0f) + ((look && lookOk && !full) ? 10.0f : 0.0f),
+                          roomRim ? 1.0f/w : 0.0f, roomRim ? 1.0f/h : 0.0f};   /* 27 Nov +10 = look-at mode (the look variant only) */
+    c->SetGraphicsRoot32BitConstants(1, 4, cst, 0);
+    c->OMSetRenderTargets(1, &rtv, FALSE, nullptr); D3D12_VIEWPORT vp{0, 0, (float)w, (float)h, 0, 1}; D3D12_RECT sr{0, 0, (LONG)w, (LONG)h}; c->RSSetViewports(1, &vp); c->RSSetScissorRects(1, clip ? clip : &sr);
     c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST); c->DrawInstanced(3, 1, 0, 0); nDrawn++;
     return true;
 }

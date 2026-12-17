@@ -79,7 +79,8 @@ for component, name in (('tsushimavr', 'TsushimaVR'), ('cyberpunk-vr', 'Cyberpun
                  out / 'mod-licenses' / (name + '-LICENSE.txt'))
 ui = out / 'ui/launcher'
 ui.mkdir(parents=True, exist_ok=True)
-for name in ('index.html', 'app.js', 'native.js', 'launcher.css', 'theme.css', 'catalog.js', 'crash-report.js', 'guide.js'):
+for name in ('index.html', 'app.js', 'native.js', 'launcher.css', 'theme.css', 'catalog.js',
+             'grab-mannequin.js', 'grab-zones.js', 'grab-zones.css', 'crash-report.js', 'guide.js'):
     shutil.copy2(src / 'ui' / name, ui / name)
 launcher_buglog.build(ui, args.buglog)
 shutil.copytree(src / 'ui/assets', ui / 'assets', dirs_exist_ok=True)

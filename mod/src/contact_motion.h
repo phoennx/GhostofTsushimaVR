@@ -46,6 +46,14 @@ inline unsigned crossings(const double* c,unsigned degree,double* times){
     while(degree && std::fabs(c[degree])<=tolerance)--degree;
     if(!degree)return 0;
     if(degree==1){const double t=-c[0]/c[1];if(t<0||t>1)return 0;times[0]=t;return 1;}
+    // In [0,1], each non-constant term is between 0 and its
+    // coefficient. No root (including tangencies) if that whole interval
+    // excludes zero by more than both the polynomial and rounding tolerances.
+    double loBound=c[0],hiBound=c[0];
+    for(unsigned i=1;i<=degree;++i) {
+        loBound+=std::min(0.,c[i]);hiBound+=std::max(0.,c[i]);
+    }
+    if(loBound>4*tolerance || hiBound<-4*tolerance)return 0;
     double d[4],cuts[5]{};
     for(unsigned i=1;i<=degree;++i)d[i-1]=double(i)*c[i];
     const unsigned end=1+crossings(d,degree-1,cuts+1);cuts[end]=1;

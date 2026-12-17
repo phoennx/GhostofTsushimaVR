@@ -47,6 +47,7 @@ digest=hashlib.sha256(data).hexdigest()
 for directory in (root/'launcher/ui/defaults',):
     metadata=json.loads((directory/'owner-defaults.json').read_text())
     assert metadata['sha256']==digest
+    assert metadata['values']['vr_dismemberment']=='1' and b'vr_dismemberment=1' in data
     assert metadata['values']['sound_swing_gain']=='0.60'
     js=(directory/'owner-defaults.js').read_text()
     assert json.loads(js[js.index(' = ')+3:].rstrip(';\n'))==metadata

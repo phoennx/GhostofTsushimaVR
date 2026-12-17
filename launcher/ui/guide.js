@@ -42,8 +42,8 @@ window.GOTVR_GUIDE = (() => {
       "Pressing the left trigger starts focus time/concentration.",
     ]],
     ["Ghost Weapons", [
-      "Ghost weapons are grabbed from your right hip. Just toss them.",
-      "Throwables (firecrackers, wind chimes, etc.) are grabbed from your back pouch. Hold your non-throwing hand up to show a throwing arc, or just toss them.",
+      "Grab ghost weapons (kunai, sticky bombs and smoke bombs) at your right hip. Just toss them.",
+      "Grab throwables (firecrackers, wind chimes and black powder bombs) from your back pouch. Hold your non-throwing hand up to show a throwing arc, or just toss them.",
       "To use Way of the Flame, grab your blade with your left hand while holding your katana, and drag your hand along the blade.",
     ]],
     ["General", [
@@ -76,6 +76,7 @@ window.GOTVR_GUIDE = (() => {
        <p>If the headset goes black or freezes after a settings change, restart the game.</p>`},
     {title: 'TIPS AND TRICKS', body: () =>
       `<p>THERE IS AN IN-GAME TUTORIAL, BUT IT IS QUITE BASIC.</p>
+       <p>The grab locations below are the defaults. To move or resize a zone, open <b>Settings › Combat › Edit grab zones</b>. Reach into the zone before squeezing the grip.</p>
        ${TIPS.map(s => `<h3>${esc(s[0])}</h3>${list(s[1])}`).join('')}`},
   ];
   let page = 0, sig = '';

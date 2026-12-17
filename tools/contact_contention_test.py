@@ -39,7 +39,11 @@ def main():
     adapter = (source / "contact_game.inc").read_text()
     # Revoke before the first commit attempt. All independent-arm retry paths
     # must observe the same retired scene through production final validation.
-    commit = re.compile(r"(?m)^([ \t]+)((?:const )?auto applied=workspace\.apply\()")
+    # A moving free palm may now take the first validated transaction.
+    # Revoke before either branch. Keep the old anchor for --baseline runs.
+    entry = (r"const bool handAnchored=incomingPalm\(\);" if "handAnchored=incomingPalm()" in adapter
+             else r"(?:const )?auto applied=workspace\.apply\(")
+    commit = re.compile(r"(?m)^([ \t]+)(" + entry + r")")
     # The animation-copy pass performs a separate, later transaction. Inject
     # the synthetic publication at the original controller-pose commit only.
     live, divider, copied = adapter.partition("static bool applyCopiedAt(")

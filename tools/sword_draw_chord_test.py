@@ -91,6 +91,7 @@ static u32 packet=1;static XINPUT_GAMEPAD last{},physical{},late{};
 static bool lateEnabled=false;
 static bool trainingCinematic(){return cinematic;}
 static bool manualThird(){return false;}
+static void filterChoiceSticks(XINPUT_GAMEPAD&,const XINPUT_GAMEPAD&){}
 static bool cinematicInput(){return cinematic;}
 static void moveCapture(int){}
 static float wrap180(float x){while(x>180)x-=360;while(x< -180)x+=360;return x;}

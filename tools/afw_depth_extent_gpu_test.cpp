@@ -33,7 +33,7 @@ int main(int argc,char **argv){
   for(int y=0;y<H;y++)for(int x=0;x<W;x++)if((axis?y:x)==ridge){depth[y*W+x]=asU(.05f);rgb[(y*W+x)*3]=rgba[(y*W+x)*4]=1;}
   const int TW=W+padding,TH=H+padding;std::vector<u32> padded(TW*TH,asU(.001f));
   for(int y=0;y<H;y++)memcpy(padded.data()+y*TW,depth.data()+y*W,W*sizeof(u32));
-  Src src{};src.d={TW,TH,padded.data()};src.c={W,H,rgb.data()};afwseed::SCfg cfg;cfg.disabled=getenv("AFW_DISABLED")?(uint32_t)strtoul(getenv("AFW_DISABLED"),nullptr,0):0;cfg.grid=3;
+  Src src{};src.d={TW,TH,padded.data()};src.c={W,H,rgb.data()};afwseed::SCfg cfg;cfg.disabled=getenv("AFW_DISABLED")?(uint32_t)strtoul(getenv("AFW_DISABLED"),nullptr,0):0;cfg.grid=3;cfg.worldColorFootprint=cfg.enabled(afw_live::WorldColorFootprint);
   afwseed::SrcCam cam{&src,0,W,H,.1f,false,.6f};afwseed::SStats stats;std::vector<afwseed::Seed> seeds;
   afwseed::seedMap(K{constants},cam,W/2,H/2,cfg,seeds,stats,0);
   std::vector<float> packed(seeds.size()*4);for(size_t i=0;i<seeds.size();i++){auto &s=seeds[i];packed[4*i]=s.u;packed[4*i+1]=s.v;packed[4*i+2]=std::isfinite(s.z)?s.z:1e30f;packed[4*i+3]=s.ok?float(1|(s.sheet?2:0)|(s.fg?4:0))+s.key*.999f:0;}
@@ -56,10 +56,10 @@ int main(int argc,char **argv){
   D3D11_TEXTURE2D_DESC rd{};out->GetDesc(&rd);rd.BindFlags=0;rd.Usage=D3D11_USAGE_STAGING;rd.CPUAccessFlags=D3D11_CPU_ACCESS_READ;ID3D11Texture2D *read=nullptr;check(device->CreateTexture2D(&rd,nullptr,&read));cleanup.push_back(read);ctx->CopyResource(read,out);D3D11_MAPPED_SUBRESOURCE map{};check(ctx->Map(read,0,D3D11_MAP_READ,0,&map));
   int mismatches=0,recovered=0,ghost=0;float maxError=0;
   for(int y=2;y<H-2;y++)for(int x=2;x<W-2;x++){const float *actual=(const float*)((const char*)map.pData+y*map.RowPitch)+4*x;float error=0;for(int c=0;c<3;c++)error=fmaxf(error,fabsf(actual[c]-expected.c[(y*W+x)*3+c]));maxError=fmaxf(maxError,error);mismatches+=error>1.0f/255;bool truth=(axis?y:x)==ridge+shift;recovered+=truth&&actual[0]>.55f;ghost+=!truth&&actual[0]>.55f;}
-  // At the outermost source texel the conservative ridge classifier lacks
-  // the opposite far neighbour. Those cases check padding/CPU parity, not
-  // recovery of information outside the valid image.
-  const int expectedCount=ridge>0 && ridge<extent-1 && ridge+shift>=2 && ridge+shift<extent-2 ? (axis?W-4:H-4) : 0;
+  // The inverse ray can verify a visible edge texel directly. Require
+  // every strip that projects inside the scored region, including an
+  // outermost source texel beside the poisoned allocation padding.
+  const int expectedCount=ridge+shift>=2 && ridge+shift<extent-2 ? (axis?W-4:H-4) : 0;
   ctx->Unmap(read,0);printf("GPU padding %d axis %d shift %d phase %d: recovered %d/%d ghost %d CPU differences %d max %.6f\n",padding,axis,shift,phase,recovered,expectedCount,ghost,mismatches,maxError);failures+=mismatches!=0||recovered!=expectedCount||ghost!=0;
   if(argc>1) {
     for(int pass=0;pass<2;pass++) {

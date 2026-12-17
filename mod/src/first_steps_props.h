@@ -18,6 +18,16 @@ struct Scene {
 inline void katana(Scene &out,const State &state,const Sample &sample){
     const auto &g=state.gear;const auto &right=sample.h[1];
     const auto rail=g.rail();const Point sheath=g.guard();
+    // A moved pickup is separate from the visible sheath. Mark only its
+    // center, and only in exercises where a belt draw is the requested step.
+    if(g.katana.hiltZone.enabled() && !g.blade.onHilt && g.blade.state==sword::S_SHEATHED &&
+       (state.lesson==Lesson::Draw || state.lesson==Lesson::Dance || state.lesson==Lesson::Heavenly ||
+        (state.lesson==Lesson::Standoff && state.phase==1))){
+        const Point p=g.hiltPickup();
+        const float d=std::min(.035f,g.katana.hiltZone.radiusM()*.7f);
+        for(Point v:{Point{d,0,0},Point{0,d,0},Point{0,0,d}})
+            out.segment(Mesh::Round,Finish::Cue,subtract(p,v),add(p,v),.004f,.004f);
+    }
     const float blade=g.metres(g.katana.bladeCm),hilt=g.metres(g.katana.hiltCm);
     out.segment(Mesh::Oval,Finish::Lacquer,add(sheath,mul(rail,-blade)),sheath,.020f,.011f,g.sheathSide());
     out.segment(Mesh::Oval,Finish::Brass,add(sheath,mul(rail,-.012f)),sheath,.022f,.013f,g.sheathSide());

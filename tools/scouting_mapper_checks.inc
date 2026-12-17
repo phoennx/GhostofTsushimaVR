@@ -98,26 +98,27 @@ static bool stScoutMapper() {
     vrin::cfg=cfg;vrin::nowMs=clock;S=shared;
     return pass;
 }
-static bool stLookDownMotion() {   // 0.22.60 looking down the body does not turn to the head (50 deg away, past the 20 / 30 dead zones); looking up again it does; a snap turn still does
+static bool stLookDownMotion() {
     float root[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; const float U[3] = {0, 0, 1}, F[3] = {1, 0, 0};
-    const bool sro = fp::refOk, sho = fp::headOk; const int sbf = g_fp.bodyFollow, sbh = g_fp.bodyHead, ssd = g_fp.bodyStillDown; const float sby = fp::bodyYawCur, sdd = g_fp.headDeadDeg, sbts = g_fp.bodyTurnS, spt = fp::headPitchDeg.load(); const int sln = fp::nLone;
+    const bool sro = fp::refOk, sho = fp::headOk; const int sbf = g_fp.bodyFollow, sbh = g_fp.bodyHead, ssd = g_fp.bodyStillDown; const auto oldAim=fp::torsoAim.exchange(movement_policy::TorsoAim{}); const float sdown=g_fp.headDeadDownDeg; g_fp.headDeadDownDeg=30.f; const float sby = fp::bodyYawCur, sdd = g_fp.headDeadDeg, sbts = g_fp.bodyTurnS, spt = fp::headPitchDeg.load(); const int sln = fp::nLone;
     bool dn = true; const int savedMoveHead=vrin::cfg.moveHead;
-    vrin::cfg.moveHead=1;
-    for (int pass = 0; pass < 4; pass++) {
+    for (int pass = 0; pass < 8; pass++) {
+        vrin::cfg.moveHead = pass!=7;
         g_fp.bodyFollow = 1; g_fp.bodyHead = 1; fp::bodyAlignUntil = 0; /* 0.22.227 not inside a load-in alignment */ g_fp.bodyStillDown = 1; g_fp.headDeadDeg = 20.0f; g_fp.bodyTurnS = 0.35f; fp::refOk = true; fp::headOk = true; fp::refF[0] = 1; fp::refF[1] = 0; fp::nLone = 0; fp::bodyYawCur = 0; fp::headTurning = false; fp::lastRootOk = false;
         fp::headPitchDeg = 0.0f; fp::headF[0] = 1; fp::headF[1] = 0; for (int i = 0; i < 20; i++) { fp::bodyLastMs = GetTickCount64() - 50; fp::bodyStep(root, U, F, true); }
-        const float b0 = fp::bodyYawCur, a = 50.0f / 57.2957795f; fp::headPitchDeg = -60.0f; fp::headF[0] = cosf(a); fp::headF[1] = sinf(a);
-        for (int i = 0; i < 40; i++) { fp::bodyLastMs = GetTickCount64() - 50; fp::bodyStep(root, U, F, true); }
-        if (pass==3) for(int i=0;i<40;++i) {
+        const float b0 = fp::bodyYawCur, a = (pass<4 ? 25.f : pass%2 ? -70.f : 50.f) / 57.2957795f; fp::headPitchDeg = -60.0f; fp::headF[0] = cosf(a); fp::headF[1] = sinf(a);
+        if (pass<6) for (int i = 0; i < 40; i++) { fp::bodyLastMs = GetTickCount64() - 50; fp::bodyStep(root, U, F, true); }
+        if (pass==3 || pass>=6) for(int i=0;i<40;++i) {
             root[12]+=g_cfg.unitsPerM*.08f;
             fp::bodyLastMs=GetTickCount64()-50; fp::bodyStep(root,U,F,true);
         }
         const float bDown = fp::bodyYawCur - b0;
-        if (pass == 0) { fp::headPitchDeg = 0.0f; for (int i = 0; i < 40; i++) { fp::bodyLastMs = GetTickCount64() - 50; fp::bodyStep(root, U, F, true); } dn &= fabsf(bDown) < 1.0f / 57.2957795f && fabsf(fp::bodyYawCur - a) < 2.0f / 57.2957795f; }
+        if(pass>=4) dn &= fabsf(bDown-a)<2.f/57.2957795f;
+        else if (pass == 0) { fp::headPitchDeg = 0.0f; for (int i = 0; i < 40; i++) { fp::bodyLastMs = GetTickCount64() - 50; fp::bodyStep(root, U, F, true); } dn &= fabsf(bDown) < 1.0f / 57.2957795f && fabsf(fp::bodyYawCur - a) < 2.0f / 57.2957795f; }
         else { if(pass==1)vrin::turnSeq++;else ++g_manualBodyCenter;
             for (int i = 0; i < 40; i++) { fp::bodyLastMs = GetTickCount64() - 50; fp::bodyStep(root, U, F, true); } dn &= fabsf(bDown) < 1.0f / 57.2957795f && fabsf(fp::bodyYawCur - a) < 2.5f / 57.2957795f; }
-        logf("   body-still-looking-down pass %d: before %.1f, turned while down %.1f, after %.1f deg (the head at 50)", pass, b0 * 57.2957795f, bDown * 57.2957795f, fp::bodyYawCur * 57.2957795f); }
+        logf("   body-still-looking-down pass %d: before %.1f, turned while down %.1f, after %.1f deg (the head at %.1f)", pass, b0 * 57.2957795f, bDown * 57.2957795f, fp::bodyYawCur * 57.2957795f, a*57.2957795f); }
     vrin::cfg.moveHead=savedMoveHead;
-    fp::refOk = sro; fp::headOk = sho; g_fp.bodyFollow = sbf; g_fp.bodyHead = sbh; g_fp.bodyStillDown = ssd; fp::bodyYawCur = sby; g_fp.headDeadDeg = sdd; g_fp.bodyTurnS = sbts; fp::headPitchDeg = spt; fp::nLone = sln; fp::headTurning = false; fp::bodyLastMs = 0; fp::lastRootOk = false; fp::bodyYaw = 0;
-    logf("body-still-looking-down test (looking down 50 deg aside: no turn; looking up: it turns; a snap while down: it turns): %s", dn ? "PASS" : "FAIL"); return dn;
+    fp::refOk = sro; fp::headOk = sho; g_fp.bodyFollow = sbf; g_fp.bodyHead = sbh; g_fp.bodyStillDown = ssd; g_fp.headDeadDownDeg=sdown; fp::torsoAim=oldAim; fp::bodyYawCur = sby; g_fp.headDeadDeg = sdd; g_fp.bodyTurnS = sbts; fp::headPitchDeg = spt; fp::nLone = sln; fp::headTurning = false; fp::bodyLastMs = 0; fp::lastRootOk = false; fp::bodyYaw = 0;
+    logf("body-still-looking-down test (hold 25 deg, follow beyond 30, lift, snap, manual recenter): %s", dn ? "PASS" : "FAIL"); return dn;
 }

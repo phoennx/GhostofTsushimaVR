@@ -1,5 +1,6 @@
 #pragma once
 #include "afw_frame.h"
+#include "afw_anchor_point.h"
 
 namespace afw_input {
 // The same source policy applies to the reconstructed eye and to optional
@@ -21,11 +22,20 @@ template<class R> int source(const R (&p)[2],uint32_t epoch,bool fixed) {
 template<class R> int age(const R& a,const R& b) {
     return int32_t(afw_frame::actual(a.imgFrame,a.imgFlags)-afw_frame::actual(b.imgFrame,b.imgFlags));
 }
-template<class R> bool history(const R& a,const R& b,bool fixed) {
+template<class R> bool history(const R& a,const R& b,bool fixed,bool* jumped=nullptr) {
+    if (jumped) *jumped=false;
     if (fixed || !a.valid || !spatial(b,a.epoch) || a.localOrigin!=b.localOrigin ||
         !b.fence || b.fence>=a.fence || a.tex==b.tex || !b.dW || !b.dH || b.dFrame!=b.imgFrame ||
         !(a.imgFlags & b.imgFlags & GV_SLOT_CUT_VALID) || a.guideCutSerial!=b.guideCutSerial) return false;
     const int ticks=age(a,b);
-    return ticks>=1 && ticks<=4;
+    if (ticks<1 || ticks>4) return false;
+    // Reject B itself on a discontinuity. Falling back to an XR-only motion
+    // estimate would still copy the previous shot into the new one.
+    if (a.ancOk && b.ancOk &&
+        afw_anchor_point::cameraJump(b.ancO,b.ancL,a.ancO,a.ancL,b.raw.p)) {
+        if (jumped) *jumped=true;
+        return false;
+    }
+    return true;
 }
 }

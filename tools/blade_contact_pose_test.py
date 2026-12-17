@@ -68,6 +68,13 @@ bool hitOn=true,strikeOk=true;
 float bladeCutCm=70;
 std::atomic<u64> physicalStroke{1};
 melee::Core core;
+namespace wounded_contact {
+    int reads=0;
+    void scan(u64,melee::V3,melee::V3,melee::V3,bool,const melee::Cfg &rules,const melee::Edge *edge) {
+        assert(rules.rigidArc && edge && edge->source!=melee::Edge::Physical);
+        ++reads;
+    }
+}
 #include "blade_contact_game.inc"
 int calls=0,hits[NR]{},mesh=0;
 static int judgeBlade(@SIG@{
@@ -166,6 +173,7 @@ static int run(int hz,int joint,int mode,bool two,int scenario){
         assert(!bladePose.publish(ticket,result,100));
         assert(calls==baseline+(scenario==5?0:i+1));
         assert(swd::swings==calls && swd::feedback==calls);
+        assert(wounded_contact::reads==calls);
     }
     assert(mesh==before+((scenario==3||scenario==5)?0:steps+1));
     return hits[0]*10+hits[1];

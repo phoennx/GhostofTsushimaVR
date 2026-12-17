@@ -97,6 +97,7 @@ static void splat(const K &k, const Dep &DS, const std::vector<u32> &E, std::vec
     const int w2 = (int)k.sz2(0), h2 = (int)k.sz2(1), mw = (int)k.sz(2), mh = (int)k.sz(3); M.assign((size_t)mw * mh, 0u);
     auto put = [&](int x, int y, u32 v) { if (x >= 0 && y >= 0 && x < mw && y < mh) { u32 &m = M[(size_t)y * mw + x]; if (v > m) m = v; } };
     for (int y = 0; y < h2; y++) for (int x = 0; x < w2; x++) {
+        if (k.k[47]>0.f && k.k[47]*2.f<h2 && std::min(y,h2-1-y)<k.k[47]) continue;
         float d = DS.load(x, y); const float d0 = d;
         if (k.prm2(1) > 1.0f) { float m = d; for (int oy = -1; oy <= 1; oy++) for (int ox = -1; ox <= 1; ox++) m = std::max(m, DS.load(clampi(x + ox, 0, w2 - 1), clampi(y + oy, 0, h2 - 1))); if (m > d * k.prm2(1)) d = m; }
         const u32 em = E[(size_t)y * w2 + x];
@@ -167,6 +168,19 @@ static bool g_psAEdge = false;
 static void ps(const Ctx &x, int px, int py, f3 &cOut, float &dOut, int &srcOut) { g_psAEdge = false;
     const K &k = *x.k; const f2 uv = {(px + 0.5f) / k.sz(0), (py + 0.5f) / k.sz(1)}; const int mxx = (int)k.sz(2) - 1, mxy = (int)k.sz(3) - 1;
     const int mX = std::min((int)(uv.x * k.sz(2)), mxx), mY = std::min((int)(uv.y * k.sz(3)), mxy); const int mode = (int)k.prm(1); const bool hasB = k.prm(2) > 0.5f;
+    const auto atBar=[](float y,float rows,float h) {
+        return rows>0.f && rows*2.f<h && std::min(y,1.f-y)*h<rows+1.f;
+    };
+    const auto heldBar=[&](float y) {
+        return k.k[51]>0.f && k.k[51]*2.f<k.sz2(3) && std::min(y,1.f-y)*k.sz2(3)<
+               k.k[51]+(k.k[51]*k.sz2(1)>k.k[47]*k.sz2(3)?3.f:1.f);
+    };
+    const auto direct=[&](bool bar) {
+        const float d=x.A.d.load(clampi((int)(uv.x*k.sz2(0)),0,(int)k.sz2(0)-1),clampi((int)(uv.y*k.sz2(1)),0,(int)k.sz2(1)-1));
+        dOut=!bar && d<.999f?sat(d*k.dPw()/k.aPw()):0.f;
+        cOut=x.A.c.sample(uv); srcOut=0;
+    };
+    if (atBar(uv.y,k.k[47],k.sz2(1))) { direct(true); return; }
     u32 a = x.MA(mX, mY);
     { u32 nb[8]; int nc = 0, nn = 0; u32 nmax = 0u, nm = 0u; const int iso = k.prm3(3) > 0.5f ? (int)k.prm3(3) : 5;
         for (int j = 0; j < 8; j++) { const int ox = j < 3 ? j - 1 : j < 5 ? (j == 3 ? -1 : 1) : j - 6, oy = j < 3 ? -1 : j < 5 ? 0 : 1; const int qx = mX + ox, qy = mY + oy;
@@ -196,7 +210,9 @@ static void ps(const Ctx &x, int px, int py, f3 &cOut, float &dOut, int &srcOut)
                 if (hasB && own(x, uv, dd, 4.0f * k.prm(0), ub)) src = 1; else { src = 2; ud = {((f == l && l != 0u) ? mX - kl : mX + kr) + 0.5f, mY + 0.5f}; ud = {ud.x / k.sz(2), ud.y / k.sz(3)}; } } } }
     f3 c;
     const int w2 = (int)k.sz2(0), h2 = (int)k.sz2(1);
-    if (src == 1 || src == 3) c = smpB(x.CB(), ub);
+    if (src == 1 || src == 3) {
+        if (heldBar(ub.y)) { direct(false); return; }
+        c = smpB(x.CB(), ub); }
     else { const f3 w = rotR(k, CD_, ray(k, CD_, ud)); const bool inf = !(dd > 1e-30f);
         f3 q = inf ? rotT(k, CA_, w) : rotT(k, CA_, pos(k, CD_) + w * (k.dPw() / dd) - pos(k, CA_));
         if (!(-q.z > 1e-4f)) q = rotT(k, CA_, w);
@@ -208,6 +224,7 @@ static void ps(const Ctx &x, int px, int py, f3 &cOut, float &dOut, int &srcOut)
                 else { const float dH = x.A.d.load(tax, tay); const int tnx = clampi(tax + box, 0, w2 - 1), tny = clampi(tay + boy, 0, h2 - 1); const float dN = x.A.d.load(tnx, tny); const float zA = !(dd > 1e-30f) || !(-q.z > 1e-4f) ? 0.0f : k.aPw() / -q.z;
                     if (k.prm2(2) <= 1.0f && dH > 0.0f && dN > dH && zA * zA > dH * dN) ua = {(tnx + 0.5f) / w2, (tny + 0.5f) / h2};
                     else { const float ln = std::max(1.0f, sqrtf((float)(box * box + boy * boy))); const float stx = -box / ln, sty = -boy / ln; ua = {sat((tax + 0.5f + stx * 2.0f) / w2), sat((tay + 0.5f + sty * 2.0f) / h2)}; } } } }
+        if (src == 1 ? heldBar(ub.y) : atBar(ua.y,k.k[47],k.sz2(1))) { direct(false); return; }
         { const int tcx = std::min((int)(ua.x * w2), w2 - 1), tcy = std::min((int)(ua.y * h2), h2 - 1); g_psAEdge = src != 1 && (x.ET(tcx, tcy) & 2u) != 0u; }   // 0.18.41 research: the other eye's texel sits on its own depth discontinuity (its fringe)
         bool edgeN = false; if (src != 1 && frA) { const int tcx = std::min((int)(ua.x * w2), w2 - 1), tcy = std::min((int)(ua.y * h2), h2 - 1); edgeN = (x.ET(tcx, tcy) & 2u) != 0u; }
         c = src == 1 ? smpB(x.CB(), ub) : edgeN ? x.A.c.sample({(floorf(ua.x * k.sz(0)) + 0.5f) / k.sz(0), (floorf(ua.y * k.sz(1)) + 0.5f) / k.sz(1)}) : smpA(x.A.c, ua); }

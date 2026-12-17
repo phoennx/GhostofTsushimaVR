@@ -1,17 +1,86 @@
 // CPU-only diagnostics. No frame readback or file I/O on the normal present path.
 namespace afw_trace {
+// The first and last wk=0 GPU timestamps bracket only the reconstructed eye,
+// before final swapchain copies. Read the existing range in place after a
+// reported xrEndFrame stall, never queue work, wait or consume the samples.
+struct StallWindow {
+    u64 ready,entered,returned,completed,required;
+    bool rebuilt,reused,captured;
+};
+struct ClockSample {
+    u64 gpu,cpu,qpcHz,qpcNow,before,after;
+};
+struct WarpTiming {double firstMs,lastMs,gapMs;};
+static bool clocks(ClockSample& sample) {
+    LARGE_INTEGER hz{},now{};
+    if(!queue || !QueryPerformanceFrequency(&hz) || hz.QuadPart<=0 ||
+       FAILED(queue->GetClockCalibration(&sample.gpu,&sample.cpu)))return false;
+    // steady_clock and QPC need not have the same epoch. Bound the skew
+    // between their two readings. GetClockCalibration returns CPU ticks in QPC.
+    sample.before=hostCpuUs();
+    if(!QueryPerformanceCounter(&now) || now.QuadPart<0)return false;
+    sample.after=hostCpuUs();
+    sample.qpcHz=u64(hz.QuadPart);
+    sample.qpcNow=u64(now.QuadPart);
+    return true;
+}
+template<class ReadClock>
+static const char* warpTiming(const StallWindow& w,const u64* ticks,u64 gpuHz,ReadClock read,WarpTiming& out) {
+    if(w.entered<w.ready || w.returned<w.entered || w.returned-w.entered<45000)return "invalid stall window";
+    if(w.captured)return "capture reused the command ring";
+    if(w.reused)return "reused previous warp";
+    if(!w.rebuilt || !w.required || !ticks || !gpuHz)return "no timed warp";
+    if(w.completed==UINT64_MAX)return "device removed";
+    if(w.completed<w.required)return "headset commands incomplete at return";
+    for(int i=1;i<afw::kTs;i++)if(ticks[i]<ticks[i-1])return "unordered timestamps";
+    const u64 first=ticks[0],last=ticks[afw::kTs-1];
+    ClockSample s{};
+    if(first==last || !read(s) || !s.qpcHz || s.qpcNow<s.cpu || last>s.gpu ||
+       s.after<s.before || s.after-s.before>250)return "clock calibration unavailable";
+    const double calibrated=double(s.before)+.5*double(s.after-s.before)-double(s.qpcNow-s.cpu)*1e6/s.qpcHz;
+    const double start=calibrated-double(s.gpu-first)*1e6/gpuHz;
+    const double finish=calibrated-double(s.gpu-last)*1e6/gpuHz;
+    if(start+250.<double(w.ready) || finish>double(w.returned)+250. || finish<=start)
+        return "timestamps outside headset frame";
+    out={(start-double(w.entered))/1000.,(finish-double(w.entered))/1000.,(double(w.returned)-finish)/1000.};
+    return nullptr;
+}
+static void reportStall(const StallWindow& w,int slot) {
+    WarpTiming t{};
+    const u64* ticks=afw::tsUsed[slot][0]?afw::tsPtr[slot]:nullptr;
+    if(const char* why=warpTiming(w,ticks,afw::tsFreq,clocks,t))
+        logf("AFW STALL GPU: no estimate (%s)",why);
+    else logf("AFW STALL GPU: other-eye warp %.3f ms, stamps %+.3f to %+.3f ms relative to xrEndFrame entry, %.3f ms from last stamp to return (warp excludes final copies and compositor)",
+              t.lastMs-t.firstMs,t.firstMs,t.lastMs,t.gapMs);
+}
+
 struct Record {u64 present=0,submitted=0,completed=0;LONG generation=0,epoch=0;int eye=0,model=-1;afw::WarpTrace warp;Shown source[2];};
-static Record records[256],frozen[256],previous[2];static bool havePrevious[2]{};
+static Record records[256],frozen[256];
 static u64 head=0;static unsigned pending=0,frozenCount=0;
-static void note(const Shown* pick,int freshEye,LONG epoch,u64 submitted){
+// The full input ring is consumed exclusively by the hostlive afw_pres_dump
+// command. Keep the one-time transition marker in ordinary sessions without
+// copying two complete Shown records or querying another fence per warp.
+struct Summary { LONG epoch{}; int model{},actual{}; bool success{}; GvPose dst{}; };
+static Summary previous[2];
+static bool havePrevious[2]{},announced=false;
+static void note(const Shown* pick,int freshEye,LONG epoch,u64 submitted,bool full=true){
+ if(!full && announced)return;
  for(int e=0;e<2;e++){const auto& w=afw::trace[e];if(!w.called)continue;
-  Record r;r.present=pres::presFrame;r.submitted=submitted;r.completed=ownFence?ownFence->GetCompletedValue():0;r.generation=texGen;r.epoch=epoch;r.eye=e;r.model=freshEye>=0&&e!=freshEye?r3m::lastReason:-1;r.warp=w;
-  const afw::Src* src[2]={&w.a,&w.b};for(int s=0;s<2;s++)for(int p=0;p<2;p++)if(pick[p].valid&&(int)pick[p].tex==src[s]->tex&&pick[p].fence==src[s]->fence)r.source[s]=pick[p];
+  const int model=freshEye>=0&&e!=freshEye?r3m::lastReason:-1;
   bool transition=false;if(havePrevious[e] && previous[e].epoch==epoch){const auto& old=previous[e];
-   transition=r.model!=old.model || r.warp.actual!=old.warp.actual || r.warp.success!=old.warp.success;
-   double deg,mm;pres::delta(r.warp.dst,old.warp.dst,deg,mm);transition=transition||deg>15||mm>250;
+   transition=model!=old.model || w.actual!=old.actual || w.success!=old.success;
+   double deg,mm;pres::delta(w.dst,old.dst,deg,mm);transition=transition||deg>15||mm>250;
   }
-  records[head++&255u]=r;previous[e]=r;havePrevious[e]=true;
+  previous[e]={epoch,model,w.actual,w.success,w.dst};havePrevious[e]=true;
+  if(!full){
+   if(!transition)continue;
+   announced=true;
+   logf("AFW trace: model/resolve/camera transition at present %llu",(unsigned long long)pres::presFrame);
+   return;
+  }
+  Record r;r.present=pres::presFrame;r.submitted=submitted;r.completed=ownFence?ownFence->GetCompletedValue():0;r.generation=texGen;r.epoch=epoch;r.eye=e;r.model=model;r.warp=w;
+  const afw::Src* src[2]={&w.a,&w.b};for(int s=0;s<2;s++)for(int p=0;p<2;p++)if(pick[p].valid&&(int)pick[p].tex==src[s]->tex&&pick[p].fence==src[s]->fence)r.source[s]=pick[p];
+  records[head++&255u]=r;
   if(!pending && !frozenCount && transition){pending=17;logf("AFW trace: model/resolve/camera transition at present %llu; retaining input records around it",(unsigned long long)r.present);}
   if(pending && !--pending){frozenCount=(unsigned)(head<256?head:256);for(unsigned i=0;i<frozenCount;i++)frozen[i]=records[(head-frozenCount+i)&255u];}
  }

@@ -88,7 +88,7 @@ if not a.legacy:
  // tracking reference. Check each eye, then a deliberate look after the entry.
  struct Take{float head,actor,orbit;bool moves;};
  for(Take take: {Take{-124.9f,-133.7f,139.1f,false},Take{-61.7f,-14.1f,117.3f,true}}){
-  scene_transition::TrainingLetterboxFacing facing;facing.owner=7;
+  scene_transition::FirstPersonShot facing;facing.owner=7;
   g_ref=yawPose(29.f);
   GvPose h=yawPose(54.f);
   float hdSnap=wrap(take.head-take.orbit-25.f);

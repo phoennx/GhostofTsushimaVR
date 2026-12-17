@@ -28,21 +28,26 @@ class GripTarget {
     Tick tick{};
     std::array<float,12> basis{};
     std::array<float,3> shift{};
+    float seatCm=0.f;
     std::mutex guard;
 public:
-    bool apply(Tick stamp,const float* node,float* goal){
+    bool apply(Tick stamp,const float* node,float* goal,float *seat=nullptr){
         const std::lock_guard<std::mutex> lock(guard);
         if(!stamp.sameWorld(tick)||stamp.simulation!=tick.simulation||!node||!goal)return false;
         for(unsigned k=0;k<basis.size();++k)if(basis[k]!=node[k])return false;
         for(unsigned k=0;k<3;++k)goal[k]+=shift[k];
+        if(seat)*seat=seatCm;
         return true;
     }
-    void remember(Tick stamp,const float* node,const float* before,const float* after){
+    void remember(Tick stamp,const float* node,const float* before,const float* after,float seat=0.f){
         const std::lock_guard<std::mutex> lock(guard);
         if(!stamp.actor.valid()||!node||!before||!after){tick={};return;}
         if(stamp.sameWorld(tick)&&stamp.simulation<tick.simulation)return;
         tick=stamp;std::memcpy(basis.data(),node,sizeof(basis));
         for(unsigned k=0;k<3;++k)shift[k]=after[k]-before[k];
+        // The station planner can reverse its guide to point toward the
+        // pommel. Preserve that signed offset without projecting it again.
+        seatCm=seat;
     }
 };
 

@@ -7,8 +7,15 @@ namespace afw_ticket_pair {
 // A fixed pair of source pixels should produce the same stereo geometry on
 // repeat presents. Re-deriving IPD and cant from a newer predicted head pose
 // introduces float jitter, invalidating the exact AFW resolve-cache key.
+// Store the actual locate target separately from the display time of the
+// frame that issued it. A subsequent lead correction cannot recover either.
+struct Time {
+    int64_t display{},target{};
+    uint32_t generation{},epoch{};
+};
 struct Pair {
     uint32_t ticket{},origin{};
+    Time time{};
     GvPose eye[2]{};
     float fov[2][4]{};
 };
@@ -17,14 +24,28 @@ struct History {
     // ticket. Either sample may already have been consumed by the renderer.
     struct Slot { Pair current{},early{}; };
     Slot pairs[128]{};
-    void publish(uint32_t ticket,uint32_t origin,const GvPose (&eye)[2],const float (&fov)[2][4]) {
+    void publish(uint32_t ticket,uint32_t origin,const GvPose (&eye)[2],const float (&fov)[2][4],Time time={}) {
         if(!ticket)return;
         Slot& slot=pairs[ticket&127];
         Pair& p=slot.current;
         if(p.ticket==ticket && p.origin==origin)slot.early=p;
         else slot.early.ticket=0;
-        p.ticket=ticket; p.origin=origin;
+        p.ticket=ticket; p.origin=origin; p.time=time;
         std::memcpy(p.eye,eye,sizeof p.eye); std::memcpy(p.fov,fov,sizeof p.fov);
+    }
+    // The ticket owns timing even when the game levels roll or rebases
+    // the image. Only a same-ticket Turbo refresh with a different time
+    // needs an exact raw eye to disambiguate the two publications.
+    const Time* timing(uint32_t ticket,uint32_t origin,int a,const GvPose& raw) const {
+        const Slot& s=pairs[ticket&127];
+        if(!ticket || unsigned(a)>=2 || s.current.ticket!=ticket || s.current.origin!=origin)return nullptr;
+        const auto& t=s.current.time;
+        if(s.early.ticket!=ticket || (t.display==s.early.time.display && t.target==s.early.time.target &&
+            t.generation==s.early.time.generation && t.epoch==s.early.time.epoch))return &t;
+        const bool first=!std::memcmp(&raw,&s.early.eye[a],sizeof raw);
+        const bool last=!std::memcmp(&raw,&s.current.eye[a],sizeof raw);
+        if(first==last)return nullptr;
+        return first ? &s.early.time : &t;
     }
     const Pair* find(uint32_t ticket,uint32_t origin,int a,const GvPose& raw,const float* currentFov) const {
         const Slot& slot=pairs[ticket&127];

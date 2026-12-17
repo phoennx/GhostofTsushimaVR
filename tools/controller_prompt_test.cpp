@@ -1,11 +1,126 @@
 #include "../mod/src/native_prompt_draw.h"
+#include "../mod/src/chain_prompt.h"
+#include "../mod/src/spring_prompt.h"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
 using namespace native_prompt;
 using namespace vrprompt;
 static void check(bool value,const char* message){if(!value){std::fprintf(stderr,"FAIL %s\n",message);std::exit(1);}}
+#include <atomic>
+#include <cstring>
+// Exercise the same native draw adapter used on both eyes, even before the
+// optional controller icon table has arrived.
+namespace fixture {
+using u8=uint8_t; using LONG=long;
+struct GvShared{int inActive=1;LONG promptSeq=0;vrprompt::Map controllerPrompts{};vrprompt::Localized controllerPromptNames{};};
+static GvShared fs,*S=&fs;
+static std::atomic<int>g_jinMode{1},g_flatRender{0};
+static std::atomic<uint64_t> c_present{7};
+static bool g_playFlat=false, act=false;
+bool activityBody(){return act;}
+static void logf(const char*,...){}
+uint64_t GetTickCount64(){return 10;}
+static const void *blockedCopy=nullptr;
+bool safeCopy(void* d,const void*s,size_t n){
+    if(!d || !s || d==blockedCopy)return false;
+    std::memcpy(d,s,n);return true;
+}
+bool readable(const void*p,size_t){return p;}
+template<class A,class F> bool gvRead(A*,F f){f();return true;}
+namespace ui{
+int fpBlockReason(){return 0;}
+bool watch=false;
+unsigned springDraws=0;
+bool watchSpring(){return watch;}
+void springSeen(){++springDraws;}
+}
+namespace vrin{
+struct {bool enabled=true;}cfg;
+bool third=false,cine=false;
+std::atomic<bool>assnOn{true};
+bool vrOwnsPrompts(){check(cfg.enabled && S->inActive,"no controller routing while inactive");return true;}
+bool manualThird(){return third;}
+bool cinematicInput(){return cine;}
+bool padFlatCtx(bool a,int b){return a||b;}
+bool ordinarySeen=false,chainSeen=false;
+void observeActions(uint64_t,uint64_t,int,bool o,bool c){ordinarySeen=o;chainSeen=c;}
+native_prompt::Route currentPromptRoute(const vrprompt::Map&){return native_prompt::ordinary();}
+}
+#include "../mod/src/native_prompt_game.inc"
+static void draws(){
+    auto draw=[](const char16_t *text,bool hidden=false,bool x=false,bool y=false,bool spring=false){
+        vrin::ordinarySeen=vrin::chainSeen=false;
+        Character chars[96]{};Line ln{};Layout layout{};
+        for(;*text;++text)chars[layout.count++]={uint16_t(*text),uint16_t(*text>=0xf000?0x8000:1)};
+        layout.chars=chars;layout.lines=&ln;layout.lineCount=1;ln.end=layout.count;
+        const auto orig=layout;Character copy[96];std::memcpy(copy,chars,sizeof chars);
+        void* renderer[3]{};auto *native=reinterpret_cast<u8*>(&layout);
+        for(int eye=0;eye<2;++eye){
+            bool skip=!hidden;
+            const unsigned before=ui::springDraws;
+            auto* out=game_prompts::build(reinterpret_cast<u8*>(renderer),native,skip);
+            check(ui::springDraws==before+unsigned(spring),"stamp only the watched spring heading on each draw");
+            check(out==native && skip==hidden,"suppress only complete crawler prompt in gameplay");
+            check(vrin::ordinarySeen==x && vrin::chainSeen==y,"live labels reach input");
+            check(!std::memcmp(&layout,&orig,sizeof layout)&&!std::memcmp(chars,copy,sizeof chars),"input remains native for second eye");
+        }
+    };
+    for(int seq:{0,2}){
+        fs.promptSeq=seq;
+        const auto* end=u"\uf30a END SUFFERING";
+        const auto* question=u"Reflect on\u2026.";
+        draw(question);
+        ui::watch=true;
+        for(bool enabled:{false,true})for(int active:{0,1}){
+            vrin::cfg.enabled=enabled;fs.inActive=active;
+            const bool controllers=enabled && active;
+            draw(question,false,false,false,true);
+            draw(u"Reflect on serenity");
+            draw(u"Reflect on\u2026.\nMy father");
+            draw(end,controllers);
+            draw(u"Assassinate\uf30bChain Assassinate",false,controllers,controllers);
+        }
+        vrin::cfg.enabled=true;fs.inActive=1;
+        vrin::third=true;draw(question,false,false,false,true);vrin::third=false;
+        blockedCopy=game_prompts::scratch.originalChars;draw(question);blockedCopy=nullptr;
+        game_prompts::scratch.busy=true;draw(question);game_prompts::scratch.busy=false;
+        ui::watch=false;
+        draw(end,true);draw(u"END\nSUFFERING",true);
+        draw(u"Assassinate\uf30bChain Assassinate",false,true,true);
+        draw(u"Assassinate\r\nChain Assassinate",false,true,true);
+        draw(u"Press to continue\nChain Assassinate");
+        draw(u"X Assassinate later");draw(u"\uf30a");draw(u"End Suffering\uf30a Supplies");
+        draw(u"Chain\nAssassinate",false,false,true);
+        draw(u"\uf30a Critical Strike",false,true);
+        for(auto b:{&g_playFlat,&vrin::third,&vrin::cine,&act}){
+            *b=true;draw(end);draw(u"Assassinate");*b=false;
+        }
+        fs.inActive=0;draw(end);fs.inActive=1;
+        g_flatRender=1;draw(end);g_flatRender=0;
+        vrin::cfg.enabled=false;draw(end);vrin::cfg.enabled=true;
+        vrin::assnOn=false;draw(u"Chain Assassinate");draw(end,true);vrin::assnOn=true;
+    }
+}
+}
 int main(){
+    fixture::draws();
+    auto prompts=[](const char16_t* p){
+        Character chars[96]{};int n=0;
+        for(;*p;++p){check(n<96,"test input");chars[n++]={uint16_t(*p),uint16_t(*p>=0xf000?0x8000:1)};}
+        return chain_prompt::inspect(chars,n);
+    };
+    check(prompts(u"\uf30a END SUFFERING").onlyFinish(),"button plus crawler text");
+    check(prompts(u"End Their Suffering\uf238").onlyFinish(),"crawler text plus button");
+    check(prompts(u"\u7d50\u675f\u75db\u82e6").onlyFinish(),"localized exact label");
+    check(prompts(u"Assassinate\uf30bChain Assassinate").chain,"chain persists");
+    check(prompts(u"Assassinate\uf30bChain Assassinate").ordinary,"opener persists");
+    check(!prompts(u"\uf30a").onlyFinish(),"button alone");
+    check(!prompts(u"End Suffering\uf30a Supplies").onlyFinish(),"unrelated loot in mixed draw");
+    check(!prompts(u"End Suffering\uf30a Assassinate").onlyFinish(),"separate actions");
+    check(!prompts(u"Press X to End Suffering").onlyFinish(),"sentence");
+    check(!prompts(u"Kunai Assassinate").ordinary && !prompts(u"Assassinate").chain,"no substring grants");
+    check(!prompts(u"Critical Strike").chain && prompts(u"Critical Strike").ordinary,"ordinary critical");
     const char* touch="/interaction_profiles/oculus/touch_controller";
     const char* index="/interaction_profiles/valve/index_controller";
     check(identify(touch,"Oculus Touch Controller","SteamVR/OpenXR : playstation_vr2")==Family::Sense,"PSVR2 Touch emulation");

@@ -37,7 +37,8 @@ using Bind=uintptr_t(*)(void*,void*,void*,void*,void*,void*,unsigned char,const 
 using Descriptor=int(*)(void*);
 static Bind originalBind=nullptr;
 static Descriptor originalDescriptor=nullptr;
-static void (*descriptorObserver)(void*,int,uintptr_t)=nullptr;
+using DescriptorObserver=void(*)(void*,int,uintptr_t);
+static std::atomic<DescriptorObserver> descriptorObserver{nullptr};
 static thread_local headwear_runtime::Scope scope;
 static thread_local bool binding=false;
 struct GpuPair {
@@ -117,9 +118,12 @@ static bool create(GpuPair &p,unsigned eye,const headwear_runtime::Palette &v){
 }
 static int descriptor(void *handle){
     const uintptr_t caller=(uintptr_t)__builtin_return_address(0)-(uintptr_t)g_base;
+    // Avoid touching per-thread substitution state for unrelated descriptors.
+    auto observe=descriptorObserver.load(std::memory_order_acquire);
+    if(!observe && !headwear_runtime::Scope::paletteCaller(caller)) return originalDescriptor(handle);
     const int replacement=scope.select((uintptr_t)handle,caller);
     const int value=replacement>=0?replacement:originalDescriptor(handle);
-    if(descriptorObserver)descriptorObserver(handle,value,caller);
+    if(observe)observe(handle,value,caller);
     return value;
 }
 static uintptr_t bind(void *ctx,void *renderer,void *bindingPtr,void *extra,void *partPtr,
@@ -128,6 +132,20 @@ static uintptr_t bind(void *ctx,void *renderer,void *bindingPtr,void *extra,void
     const auto priorBound=headwear_clip::bound;headwear_clip::bound={};
     const auto priorScope=scope;scope={};
     // A nested binder must not inherit the outer hat's descriptor replacements.
+#ifdef GOTVR_GAME_MODULE
+    if(!binding){
+        if(part_view::bound.block)part_view::bound.block=nullptr;
+        const auto i=part_view::interested(bindingPtr,partPtr,meshPtr,extra,moving!=0);
+        if(i!=part_view::invalid){
+            binding=true;
+            headwear_motion::capture.armed=true;
+            const auto result=originalBind(ctx,renderer,bindingPtr,extra,partPtr,meshPtr,moving,origin);
+            part_view::finish(i,ctx,renderer,bindingPtr,extra,partPtr,meshPtr);
+            scope=priorScope;binding=false;
+            return result;
+        }
+    }
+#endif
     if(binding||!on.load(std::memory_order_relaxed)||g_playFlat||g_cfg.xr!=4){
         const auto result=originalBind(ctx,renderer,bindingPtr,extra,partPtr,meshPtr,moving,origin);
         if(binding)headwear_clip::bound=priorBound;
@@ -308,16 +326,23 @@ static void install(){
 #if defined(GOTVR_ISOLATED_VR_TEST) || defined(GOTVR_SCRIPTED_OBSERVER)
     diagnostic=true;
 #endif
-    if(!requested&&!diagnostic)return;
+    bool parts=false;
+#ifdef GOTVR_GAME_MODULE
+    parts=!g_playFlat&&g_cfg.xr==4&&GetPrivateProfileIntW(L"gotvr",L"vr_dismemberment",1,ini)!=0;
+#endif
+    if(!requested&&!parts&&!diagnostic)return;
     const u8 ds[]={0x40,0x53,0x48,0x83,0xec,0x50,0x4c,0x8b,0x01,0x48,0x8b,0xd9};
     if(memcmp(g_base+GV_RVA(0x7e1ff0),ds,sizeof ds))return;
     auto status=MH_CreateHook(g_base+GV_RVA(0x7e1ff0),(void*)descriptor,(void**)&originalDescriptor);
     if(status!=MH_OK)return;
-    if(!requested||g_playFlat||g_cfg.xr!=4)return;
+    if((!requested&&!parts)||g_playFlat||g_cfg.xr!=4)return;
     const u8 bs[]={0x48,0x8b,0xc4,0x55,0x41,0x55,0x48,0x8d,0xa8,0x68,0xff,0xff,0xff};
     if(memcmp(g_base+GV_RVA(0xaad450),bs,sizeof bs)){logf("HATS: binder signature mismatch; left hidden");return;}
     status=MH_CreateHook(g_base+GV_RVA(0xaad450),(void*)bind,(void**)&originalBind);
-    on=status==MH_OK;logf("HATS: separate first-person headwear %s; offset %.1f cm; native settings preserved",MH_StatusToString(status),offsetCm);
-    if(on.load())headwear_clip::install();
+    on=requested&&status==MH_OK;if(requested)logf("HATS: separate first-person headwear %s; offset %.1f cm; native settings preserved",MH_StatusToString(status),offsetCm);
+    if(status==MH_OK)headwear_clip::install();
+#ifdef GOTVR_GAME_MODULE
+    if(parts&&status==MH_OK&&headwear_clip::installed)part_view::install(originalDescriptor);
+#endif
 }
 }

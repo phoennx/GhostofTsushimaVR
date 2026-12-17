@@ -35,7 +35,7 @@ int main(){
  const int W=320,H=192;unsigned cases=0,badInside=0,badOutside=0,inside=0,outside=0;
  unsigned detailFailures[2]{},detailPixels[2]{};float peak[2]{};
  double detailChange[5][2]{}; unsigned detailSamples[5][2]{};
- for(int eye=0;eye<2;++eye)for(float baseYaw:{-0.12f,0.f,0.12f,3.f})for(float baseShift:{0.f,0.004f})for(float z:{0.f,.4f,4.f})for(int path=0;path<5;++path){
+ for(int eye=0;eye<2;++eye)for(float baseYaw:{-0.12f,0.f,0.12f,3.f})for(float baseShift:{0.f,0.004f,-0.059f,-0.016f,0.008f,0.0081f,0.016f,0.060f})for(float z:{0.f,.4f,4.f})for(int path=0;path<5;++path){
   if(path && (baseYaw!=0 || baseShift!=0 || z!=.4f))continue;
   bool filter=true;
   float yaw=baseYaw,shift=baseShift,shiftZ=0;

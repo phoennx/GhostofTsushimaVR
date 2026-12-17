@@ -124,12 +124,17 @@ static void refreshCarriedForView(){
     u8 *hero=heroPtr();
     if(!hero||hero!=node||hero!=katanaHero||katanaEpoch!=rigEpoch.load()||rigKind.load()!=655)return;
     SwordPub sp{};
-    if(swordSnapshot(sp)<0||!sp.carrySheath||!sp.owner.matches(rigOwner(hero,655)))return;
+    if(swordSnapshot(sp)<0||!sp.owner.matches(rigOwner(hero,655)))return;
+    // Belt returns can also run after the native gadget pass. Refresh the
+    // existing, verified attachments only while the tracked grip is returning.
+    const bool belt=!sp.carrySheath && sp.state==sword::S_SHEATHING && sp.onHilt && !sp.looseBlade &&
+        sp.joint==591 && sp.blade==592 && sp.gameBlade==katana_gadget::handJoint && sp.holdW[1]>=.99f;
+    if(!sp.carrySheath&&!belt)return;
     const auto refresh=[&](uintptr_t entity,uintptr_t expected,int slot,int joint){
         uintptr_t def=0;int actual=-1;
         if(entity&&katanaRead(entity+0x28,&def,sizeof def)&&def&&(!expected||def==expected)&&
-           katanaRead(def+0x330,&actual,sizeof actual)&&actual==slot)
-            refreshCaseIfStale(entity,hero,joint);
+           katanaRead(def+0x330,&actual,sizeof actual)&&actual==slot&&(!belt||jointWorldOk(hero,joint)))
+            refreshCaseIfStale(entity,hero,joint,belt);
     };
     refresh(katanaSeen.casing,katanaSeen.caseDefinition,katana_gadget::caseSlot,katana_gadget::hipJoint);
     // The same tick may have transferred the katana between its hip and hand

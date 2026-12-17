@@ -59,10 +59,14 @@ inline void request(Exchange* view,const Request& r){
     if(!view)return;
     InterlockedIncrement(&view->requestSeq);MemoryBarrier();view->request=r;view->requestedAt=GetTickCount64();MemoryBarrier();InterlockedIncrement(&view->requestSeq);
 }
-inline bool readRequest(Exchange* view,Request& out,LONG* observed=nullptr){
+inline bool readRequest(Exchange* view,Request& out,LONG* observed=nullptr,bool* expired=nullptr){
+    if(expired)*expired=false;
     if(!view)return false;LONG seq=view->requestSeq;if(seq&1)return false;MemoryBarrier();out=view->request;const uint64_t at=view->requestedAt;MemoryBarrier();
     if(observed)*observed=seq;
-    return view->requestSeq==seq&&GetTickCount64()-at<=180&&out.w>=16&&out.h>=16&&out.w<=maxWidth&&out.h<=maxHeight;
+    if(view->requestSeq!=seq || out.w<16 || out.h<16 || out.w>maxWidth || out.h>maxHeight)return false;
+    const uint64_t now=GetTickCount64();
+    if(expired)*expired=now>=at && now-at>180;
+    return now-at<=180;
 }
 template<class Resource> inline bool namedObject(ID3D12Device* dev,const wchar_t* path,Resource** result){
     HANDLE shared=nullptr;if(FAILED(dev->OpenSharedHandleByName(path,GENERIC_ALL,&shared)))return false;

@@ -14,9 +14,17 @@ struct Context {
 struct History {
     Context context{};
     uint32_t ticket=0,age=0;
-    uint64_t pickedUs=0;
-    void note(Context c,uint32_t t,uint32_t frame,uint64_t now) {
-        context=c;ticket=t;age=frame-t;pickedUs=now;
+    uint64_t pickedUs=0,fence=0;
+    void note(Context c,uint32_t t,uint32_t frame,uint64_t now,uint64_t sourceFence=0) {
+        context=c;ticket=t;age=frame-t;pickedUs=now;fence=sourceFence;
+    }
+    // A completed flat/theatre image supersedes this world even when it
+    // has no pose ticket. Flat images have no captured LOCAL origin either.
+    // Older menu slots in the triple buffer must never cancel a later wait.
+    bool leftWorld(Context c,uint64_t f,uint64_t completed,bool flat,bool theatre) const {
+        return (flat || theatre) && fence && f>fence && f<=completed && completed!=UINT64_MAX &&
+               c.generation==context.generation && c.epoch==context.epoch && c.fixedEye==context.fixedEye &&
+               (flat || c.origin==context.origin);
     }
     uint32_t due(Context c,uint32_t frame,uint64_t now) const {
         if (!ticket || !age || age>4 || !context.same(c) || now-pickedUs>=50000) return 0;
@@ -33,6 +41,27 @@ inline uint32_t budget(uint32_t configured,int64_t periodNs,uint64_t waitUs) {
     if (us>waitUs/2) us=uint32_t(waitUs/2);
     return us>=250 ? us : 0;
 }
+// Only reserve observed Windows timer wake latency, never time the game took
+// to signal its fence. Short, polling, fixed-eye and manual-lead waits retain
+// their full allowance. All candidates still go through the normal scan.
+struct TimerWake {
+    Context context{};
+    int64_t period=0;
+    uint32_t meanUs=0;
+    uint32_t reserve(Context c,int64_t ns,uint64_t remainingUs) {
+        if (!context.same(c) || ns!=period) {context=c;period=ns;meanUs=0;}
+        if (remainingUs<1200 || c.fixedEye || meanUs<=80) return 0;
+        const uint32_t us=meanUs>=260 ? 180 : meanUs-80;
+        return us>remainingUs/10 ? uint32_t(remainingUs/10) : us;
+    }
+    void note(uint64_t target,uint64_t woke) {
+        // Ignore early returns and scheduler stalls. Learn the overrun
+        // relative to the actual alarm, not to the unadjusted deadline.
+        if (woke<target || woke-target>1000) return;
+        const uint32_t late=uint32_t(woke-target);
+        meanUs=(7*meanUs+(late>500 ? 500 : late)+4)/8;
+    }
+};
 struct Scan {
     bool ready=false;
     uint64_t pending=0;

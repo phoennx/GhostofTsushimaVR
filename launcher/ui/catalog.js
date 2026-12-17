@@ -75,19 +75,19 @@ window.GOTVR_SCHEMES = {
   frame: {name: 'Steam Frame controllers', labels: {LX: 'D-pad down', LY: 'D-pad up (or left / right)', LM: 'View', RA: 'A', RB: 'B (or X / Y)', LT: 'Left trigger', RT: 'Right trigger', LG: 'Left grip', RG: 'Right grip', LS: 'Left stick', RS: 'Right stick', LSC: 'Left stick click', RSC: 'Right stick click', RECENTER: 'Recenter in SteamVR, or F11'},
     note: 'Laid out the way SteamVR itself maps Touch games onto the Frame controller: the D-pad\'s bottom button is X and its other three are Y; View is the menu; A is A and the other three right buttons are B. The bumpers are free.', needsNewHost: true},
   pimax: {name: 'Pimax controllers', labels: {LX: 'X (lower left button)', LY: 'Y (upper left button)', LM: 'Menu: hold the left trigger + Y', RA: 'A (lower right button)', RB: 'B (upper right button)', LT: 'Left trigger', RT: 'Right trigger', LG: 'Left grip', RG: 'Right grip', LS: 'Left stick', RS: 'Right stick', LSC: 'Left stick click', RSC: 'Right stick click', RECENTER: 'Recenter in Pimax Play / SteamVR, or F11'},
-    note: 'SteamVR presents Pimax\'s controllers to games as Index controllers, so the lower and upper buttons work as on Index. They have no trackpad, so the pause menu is a button hold: with nothing in your hands, hold the left trigger and Y (the upper left button) for two seconds (on by itself with SteamVR; otherwise turn on Pause menu by button hold under Settings › Controls). You can also give "Menu button" a button in SteamVR → Manage controller bindings → Ghost of Tsushima VR. If the grips do not answer, set Valve Index grip force to 0 there.'},
+    note: 'Pimax controllers can appear as Touch or Index depending on the runtime. Check their pitch under VRIK / World. They have no trackpad, so the pause menu is a button hold: with nothing in your hands, hold the left trigger and Y (the upper left button) for two seconds (on by itself with SteamVR; otherwise turn on Pause menu by button hold under Settings › Controls). You can also give "Menu button" a button in SteamVR → Manage controller bindings → Ghost of Tsushima VR. If the grips do not answer, set Valve Index grip force to 0 there.'},
 };
 // What each canonical control does (summary for the diagram).
 window.GOTVR_BUTTON_JOBS = {
-  LX: 'Heal (tap) · item wheel (hold) · assassinate while the game offers it · with a ranged weapon: bow ↔ blowgun',
-  LY: 'Chain assassination while the game offers one (no quick attack) · in menus: the game\'s Y · with the bow: half bow ↔ long bow',
+  LX: 'Heal (tap) · item wheel (hold) · assassinate while the game offers it · bow ↔ blowgun · previous item while holding a ghost weapon or throwable',
+  LY: 'Chain assassination while the game offers one (no quick attack) · in menus: the game\'s Y · half bow ↔ long bow · next item while holding a ghost weapon or throwable',
   LM: 'Pause menu',
   RA: 'Jump',
-  RB: 'Dodge · holding a throwable: next item',
+  RB: 'Dodge',
   LT: 'Focus · when Standoff appears, tap with an empty left hand · with the bow: Concentration',
   RT: 'Interact / pick up · with the katana: charge a heavy attack',
-  LG: 'Grab: bow (left shoulder), sheath, throwables',
-  RG: 'Grab: katana hilt, arrows (right shoulder), throwables',
+  LG: 'Grab the bow, sheath, ghost weapons or throwables',
+  RG: 'Grab the katana hilt, arrows, ghost weapons or throwables',
   LS: 'Move · click: sprint',
   RS: 'Snap turn · click: crouch · with the bow: arrow / dart type',
 };
@@ -116,6 +116,34 @@ const customSizeNote = s => { const w = +s.render_width || 0, h = +s.render_heig
   if (!customSizeOk(w) || !customSizeOk(h)) return 'Your INI holds a custom size the mod does not use (both width and height must be 512 to 8192). Choose Custom to set it, or any listed size to clear it.';
   if (s.render_size === '0') return 'Your INI holds a custom size, but "Use the game\'s size" is chosen, so it is not used. Choose Custom to use it.';
   return `Custom size, used from the next launch: ${w} × ${h} per eye.`; };
+// The four [controls] values of each custom sphere are a group. See vrinput.h,
+// bow.h, throw.h and the katana draw check in gotvr.cpp. An incomplete group or
+// radius 0 leaves that item's original geometry and calibration in control.
+const grabZones = window.GOTVR_GRAB_ZONES = {
+  category: 'Combat', label: 'Grab zones', id: 'grab-zones',
+  help: 'Move and resize the grab zones for your katana, bow, arrows, ghost weapons and throwables on a 3D body.',
+  targets: [
+    {id: 'katana', label: 'Katana', hint: 'Press the right grip to draw. Your left hand still grabs the sheath at your hip.'},
+    {id: 'bow', label: 'Bow', hint: 'Press the left grip with the katana sheathed.'},
+    {id: 'arrow', label: 'Arrows', hint: 'Press the right grip while holding the bow.'},
+    {id: 'hip', label: 'Ghost weapons', hint: 'Either grip for kunai, sticky bombs or smoke bombs.'},
+    {id: 'pouch', label: 'Throwables', hint: 'Either grip for wind chimes, firecrackers or black powder bombs.'},
+  ],
+  axes: [
+    {id: 'x', start: 'Left', end: 'Right', min: -100, max: 100},
+    {id: 'y', start: 'Down', end: 'Up', min: -150, max: 75},
+    {id: 'z', start: 'Back', end: 'Front', min: -100, max: 100},
+    {id: 'radius', start: 'Radius', end: '', min: 2, max: 60},
+  ],
+  key: (target,axis) => 'grab_' + target + '_' + axis + '_cm',
+};
+const grabFields = grabZones.targets.flatMap(target => grabZones.axes.map(axis => {
+  const key = grabZones.key(target.id, axis.id);
+  return G(key, {id: key, section: 'controls', label: target.label + ' · ' + axis.start + (axis.end ? ' / ' + axis.end : ''),
+    category: grabZones.category, type: 'number', hidden: true, restart: true, unit: 'cm', step: .5,
+    min: axis.id === 'radius' ? 0 : axis.min, max: axis.max, help: target.hint});
+}));
+grabZones.keywords = [...grabFields.map(f => f.key), ...grabZones.targets.map(t => t.hint), 'quiver pouch holster'].join(' ');
 window.GOTVR_SETTINGS = [
   // Audio
   G('sound_swing_gain', {id: 'sound_swing_gain', label: 'Light sword swing', category: 'Audio', type: 'range',
@@ -160,13 +188,6 @@ window.GOTVR_SETTINGS = [
     source: 'mod/src/host.cpp / pair_late_warp',
     help: 'Updates both eyes for your latest head position. On in new profiles. If movement stutters, turn this off and restart the game.',
     warn: s => s.mode === 'afw' || (s.mode === 'custom' && s.vr_afw === '1') ? 'AFW uses its own reprojection.' : sameFrame(s) && +s.vr_frame_generation > 0 ? 'Inactive while OFXR generates frames.' : ''}),
-  G('cutscene_bars_scale', {id: 'cutscene_bars_scale', label: 'Letterbox bar multiplier', category: 'Picture', type: 'number', unit: '×', min: 1, max: 4, step: 0.1, fallback: '1.5', source: 'mod/src/gotvr.cpp / camlb', restart: true,
-    help: 'Size of the game’s cutscene bars. 1× is the original size; 1.5× is the default. Applies at next launch.'}),
-  G('foveated_rendering', {id: 'foveated_rendering', label: 'Fixed foveated shading', category: 'Picture', type: 'select', options: [['0', 'Off'], ['1', 'Light'], ['2', 'Medium'], ['3', 'Strong']], help: 'Shades less near the edges of each eye. Separate from Cheeky foveated DLSS.'}),
-  G('vr_lod_fov_fix', {id: 'vr_lod_fov_fix', label: 'Distant detail in VR', category: 'Picture', type: 'select', fallback: '1',
-    options: [['1', 'Full · the flat game’s distances'], ['0.75', 'High · three quarters of the way'], ['0.5', 'Medium · half way'], ['0.25', 'Low · a quarter of the way'], ['0', 'Off · the game’s own cut for a wide view (fastest)']],
-    help: 'The game draws distant things in less detail - or not at all - the wider the picture is, and the headset’s picture is very wide: far objects vanish or turn into rough shapes. Full gives them the distances of the flat game. Lower settings are faster.'}),
-  // Picture · frame generation and foveated DLSS
   G('vr_frame_generation', {id: 'vr_frame_generation', group: 'Frame generation', label: 'Frame generation (OFXR)', category: 'Picture', type: 'select', options: [['0', 'Off'], ['1', 'OFXR optical flow'], ['2', 'OFXR DLSSG · compatible GPU'], ['3', 'FidelityFX interpolation · experimental']],
     help: 'Generated frames between the game\'s frames, inside the VR host. Native same-frame stereo only; the host turns it off in AER, AFW and menus.',
     showsWhenLocked: s => s.$ofxr && !sameFrame(s) ? '0' : null,
@@ -194,19 +215,23 @@ window.GOTVR_SETTINGS = [
   G('fx_vignette', {id: 'fx_vignette', label: 'Combat vignette', category: 'Comfort', type: 'toggle', help: 'The mod\'s combat edge effects (damage, block and parry flashes).'}),
   G('fx_low_health', {id: 'fx_low_health', label: 'Low-health warning', category: 'Comfort', type: 'toggle', help: 'The heartbeat vignette at low health.'}),
   // Combat
+  G('vr_dismemberment', {id: 'vr_dismemberment', label: 'Dismemberment', category: 'Combat', type: 'toggle', fallback: '1', restart: true,
+    help: 'Fast, clean killing blows on humanoid enemies can sever the head, upper arm, forearm, hand, thigh, lower leg, or foot. Requires Blood in the game settings. Damage and combat timing stay the same.'}),
   G('vr_combat_difficulty', {id: 'vr_combat_difficulty', label: 'VR combat difficulty (timing only)', category: 'Combat', type: 'select', fallback: 'default', restart: true,
     options: [['default', 'Default'], ['easy', 'Easy'], ['hard', 'Hard']],
     help: 'Default uses your current combat timings. Easy extends block and parry windows by 25% and requires 5 degrees less blade crossing. Hard shortens the windows by 20% and requires 5 degrees more. Applies at next launch.'}),
+  ...grabFields,
   // VRIK / World
   G('fp_hat_visible', {id: 'fp_hat_visible', group: 'Body', label: 'Show equipped hat', category: 'VRIK / World', type: 'toggle', fallback: '0', help: 'Show your equipped hat in first person while keeping Jin’s face hidden. Restart the game after changing this setting.'}),
   G('fp_hat_offset_y_cm', {id: 'fp_hat_offset_y_cm', group: 'Body', label: 'Hat height adjustment', category: 'VRIK / World', type: 'number', min: -50, max: 50, step: 0.5, unit: 'cm', fallback: '0', help: 'Raise or lower the visible hat. Positive values raise it. Requires Show equipped hat; restart after changing this setting.'}),
   G('environment_collisions', {id: 'environment_collisions', group: 'Body', label: 'Hand and sword collisions', category: 'VRIK / World', type: 'toggle', fallback: '1', help: 'Stop your hands and sword at solid surfaces and Jin’s body. Contact produces vibration and sound. Restart the game after changing this setting.'}),
-  G('fp_hand_side_cm', {id: 'fp_hand_side_cm', group: 'Hands (unarmed)', label: 'Hand position · side', unit: 'cm', category: 'VRIK / World', type: 'number', min: -15, max: 15, step: 0.5, calibration: true, help: 'Where Jin\'s hand sits on your controller, left / right.'}),
-  G('fp_hand_up_cm', {id: 'fp_hand_up_cm', group: 'Hands (unarmed)', label: 'Hand position · up', unit: 'cm', category: 'VRIK / World', type: 'number', min: -15, max: 15, step: 0.5, calibration: true, help: 'Up / down.'}),
-  G('fp_hand_back_cm', {id: 'fp_hand_back_cm', group: 'Hands (unarmed)', label: 'Hand position · back', unit: 'cm', category: 'VRIK / World', type: 'number', min: -15, max: 15, step: 0.5, calibration: true, help: 'Back toward your wrist / forward.'}),
-  G('fp_hand_pitch_deg', {id: 'fp_hand_pitch_deg', group: 'Hands (unarmed)', label: 'Hand rotation · pitch', unit: '°', category: 'VRIK / World', type: 'number', min: -90, max: 90, step: 1, calibration: true, help: 'Tilt up / down.'}),
-  G('fp_hand_yaw_deg', {id: 'fp_hand_yaw_deg', group: 'Hands (unarmed)', label: 'Hand rotation · yaw', unit: '°', category: 'VRIK / World', type: 'number', min: -90, max: 90, step: 1, calibration: true, help: 'Turn left / right.'}),
-  G('fp_hand_roll_deg', {id: 'fp_hand_roll_deg', group: 'Hands (unarmed)', label: 'Hand rotation · roll', unit: '°', category: 'VRIK / World', type: 'number', min: -90, max: 90, step: 1, calibration: true, help: 'Roll about the forearm.'}),
+  G('grip_relative', {id: 'grip_relative', group: 'Hands and held items', label: 'Apply hand adjustments to held items', category: 'VRIK / World', type: 'toggle', fallback: '1', calibration: true, help: 'Move and rotate held items with your hand calibration. Off applies changes to empty hands only. Hold Shift to reverse any hand hotkey.'}),
+  G('fp_hand_side_cm', {id: 'fp_hand_side_cm', group: 'Hands and held items', label: 'Hand position · side', unit: 'cm', category: 'VRIK / World', type: 'number', min: -15, max: 15, step: 0.5, calibration: true, fallback: '-1', help: 'Move the grip toward the thumb or little finger. F3 in game.'}),
+  G('fp_hand_up_cm', {id: 'fp_hand_up_cm', group: 'Hands and held items', label: 'Hand position · up', unit: 'cm', category: 'VRIK / World', type: 'number', min: -15, max: 15, step: 0.5, calibration: true, fallback: '5', help: 'Move the grip toward the back of the hand or the palm. F2 in game.'}),
+  G('fp_hand_back_cm', {id: 'fp_hand_back_cm', group: 'Hands and held items', label: 'Hand position · back', unit: 'cm', category: 'VRIK / World', type: 'number', min: -15, max: 20, step: 0.5, calibration: true, fallback: '6', help: 'Move the grip toward the wrist or forward. F1 in game.'}),
+  G('fp_hand_pitch_deg', {id: 'fp_hand_pitch_deg', group: 'Hands and held items', label: 'Hand rotation · pitch', unit: '°', category: 'VRIK / World', type: 'number', min: -180, max: 180, step: 1, calibration: true, fallback: '20', help: 'Tilt the hand up or down. Use this to raise or lower the sword tip. F4 in game.'}),
+  G('fp_hand_yaw_deg', {id: 'fp_hand_yaw_deg', group: 'Hands and held items', label: 'Hand rotation · yaw', unit: '°', category: 'VRIK / World', type: 'number', min: -180, max: 180, step: 1, calibration: true, fallback: '10', help: 'Turn the hand and sword tip left or right. F5 in game.'}),
+  G('fp_hand_roll_deg', {id: 'fp_hand_roll_deg', group: 'Hands and held items', label: 'Hand rotation · roll', unit: '°', category: 'VRIK / World', type: 'number', min: -180, max: 180, step: 1, calibration: true, fallback: '-10', help: 'Twist the wrist and blade around the grip. For the direction of the tip, adjust pitch or yaw. F6 in game.'}),
   G('world_scale', {id: 'world_scale', group: 'World', label: 'World scale', unit: '×', category: 'VRIK / World', type: 'number', min: 0.5, max: 2, step: 0.05, fallback: '1.0', help: '1.0 uses the default scale. Higher values make the world feel larger.'}),
   G('player_height_cm', {id: 'player_height_cm', group: 'World', label: 'Your height', unit: 'cm', category: 'VRIK / World', type: 'number', min: 0, max: 230, step: 1, fallback: '0', help: 'Set your standing view height. 0 keeps the existing view height. Jin’s standing reference is 169 cm.'}),
   G('fp_eye_up_cm', {id: 'fp_eye_up_cm', group: 'World', label: 'Viewpoint height adjustment', unit: 'cm', category: 'VRIK / World', type: 'number', min: -60, max: 40, step: 1, fallback: '0', help: 'Raise or lower the viewpoint relative to Jin’s animated head. 0 keeps the game height. Physical head movement remains tracked.'}),
@@ -259,6 +284,13 @@ window.GOTVR_SETTINGS = [
   G('vr_runtime', {id: 'vr_runtime', label: 'OpenXR runtime', category: 'System', type: 'select', options: [['auto', 'System default'], ['steamvr', 'SteamVR'], ['virtualdesktop', 'Virtual Desktop / VDXR'], ['oculus', 'Meta / Oculus'], ['custom', 'Custom manifest…']], help: 'For GoTVRHost only. Does not change Windows\' default runtime. With SteamVR chosen, Play starts SteamVR first when it is not running.'}),
   G('xr_runtime_json', {id: 'xr_runtime_json', label: 'Custom runtime manifest', category: 'System', type: 'text', help: 'Path to a runtime\'s manifest .json, used only with Custom.', locked: s => s.vr_runtime !== 'custom' ? 'Choose Custom manifest first.' : ''}),
   G('xr_display_hz', {id: 'xr_display_hz', label: 'Headset refresh rate', category: 'System', type: 'select', dynamicOptions: 'refresh', help: 'The rates your headset offers. The runtime confirms it at start.'}),
+  G('cutscene_bars_scale', {id: 'cutscene_bars_scale', label: 'Letterbox bar multiplier', category: 'Graphics', group: 'VR rendering', type: 'number', unit: '×', min: 1, max: 4, step: 0.1, fallback: '1.5', source: 'mod/src/gotvr.cpp / camlb', restart: true,
+    help: 'Size of the game’s cutscene bars. 1× is the original size; 1.5× is the default. Applies at next launch.'}),
+  G('foveated_rendering', {id: 'foveated_rendering', label: 'Fixed foveated shading', category: 'Graphics', group: 'VR rendering', type: 'select', options: [['0', 'Off'], ['1', 'Light'], ['2', 'Medium'], ['3', 'Strong']], help: 'Shades less near the edges of each eye. Separate from Cheeky foveated DLSS.'}),
+  G('vr_lod_fov_fix', {id: 'vr_lod_fov_fix', label: 'Distant detail in VR', category: 'Graphics', group: 'VR rendering', type: 'select', fallback: '1',
+    options: [['1', 'Full · the flat game’s distances'], ['0.75', 'High · three quarters of the way'], ['0.5', 'Medium · half way'], ['0.25', 'Low · a quarter of the way'], ['0', 'Off · the game’s own cut for a wide view (fastest)']],
+    help: 'The game draws distant things in less detail - or not at all - the wider the picture is, and the headset’s picture is very wide: far objects vanish or turn into rough shapes. Full gives them the distances of the flat game. Lower settings are faster.'}),
+  // Picture · frame generation and foveated DLSS
   // Graphics · launcher-managed DLSS runtime and GoTVR's per-eye NGX hint.
   // Both live in [gotvr]. Neither owns the game's AA or quality selection.
   G('dlss_latest_override', {id: 'dlss_latest_override', group: 'NVIDIA DLSS for VR', label: 'DLSS runtime override', category: 'Graphics', type: 'select', fallback: '1', restart: true,
@@ -329,14 +361,13 @@ window.GOTVR_SETTINGS = [
 // OpenXR defines the grip pose on the HAND (palm centre, along the closed fingers), so a runtime that follows it gives every controller the same values.
 // Known exception: on Valve Index controllers SteamVR's OpenXR grip pose is pitched about 28 degrees up from the hand-grip frame its own render-model
 // files describe (OpenComposite's Index profile applies exactly that 28 degree correction about the side axis; its Touch, Vive wand and Reverb G2 profiles
-// apply none). Pimax's own controllers are presented to games as Index controllers. A positive fp_hand_pitch_deg turns the hand down, so those two start
-// 28 degrees above the Quest value. These are STARTING values for a headset that has none of its own yet - not verified on the hardware; each headset's
-// values are then kept separately (changed only by you: F1-F3 position / F4-F6 rotation, or these rows).
+// apply none). A Pimax headset does not establish which controllers, runtime or emulation mode are in use.
+// Start new Pimax profiles without the Index bias. Saved profiles always win, including those with a custom pitch.
 window.GOTVR_HAND_KEYS = ['fp_hand_pitch_deg', 'fp_hand_yaw_deg', 'fp_hand_roll_deg', 'fp_hand_back_cm', 'fp_hand_up_cm', 'fp_hand_side_cm'];
 // touch2 (Quest 2 / 3S Touch): Quest 3 Touch Plus's grip axis points about 10 - 15 degrees outward from the hand where the older Touch points along it
 // (Meta community reports: "around 10 degrees right on the right controller, left on the left"; a -15 degree correction made Quest 3 feel like Quest 2).
 // The owner's Quest 3 calibration holds fp_hand_yaw_deg 10 for exactly that (mirrored per hand, grip_relative.h), so Touch starts with yaw 10 lower.
-window.GOTVR_HAND_DELTA = {touch: [0, 0, 0, 0, 0, 0], touch2: [0, -10, 0, 0, 0, 0], sense: [0, 0, 0, 0, 0, 0], frame: [0, 0, 0, 0, 0, 0], index: [28, 0, 0, 0, 0, 0], pimax: [28, 0, 0, 0, 0, 0]};
+window.GOTVR_HAND_DELTA = {touch: [0, 0, 0, 0, 0, 0], touch2: [0, -10, 0, 0, 0, 0], sense: [0, 0, 0, 0, 0, 0], frame: [0, 0, 0, 0, 0, 0], index: [28, 0, 0, 0, 0, 0], pimax: [0, 0, 0, 0, 0, 0]};
 window.GOTVR_CATEGORIES = ['Picture', 'Graphics', 'Comfort', 'Combat', 'VRIK / World', 'Audio', 'Controls', 'System', 'Recordings'];
 
 // ---------------------------------------------------------------- the controls guide
@@ -344,6 +375,7 @@ window.GOTVR_CATEGORIES = ['Picture', 'Graphics', 'Comfort', 'Combat', 'VRIK / W
 window.GOTVR_CONTROLS = [
   {id: 'basics', title: 'Getting started', intro: 'Movement follows where your headset looks. The face buttons keep the game\'s own jobs.', items: [
     ['VR tutorial', 'At the main menu, hold the button shown in your headset for one second (Y on Quest) to enter the practice room.'],
+    ['Grab zones', 'Reach into the zone, then squeeze the grip. To move or resize a zone, open Settings › Combat › Edit grab zones. Your buttons stay the same.'],
     ['Move', 'Push {LS}. Movement goes where you look.'],
     ['Sprint', 'Click {LSC} while moving.'],
     ['Turn', 'Flick {RS} left or right to snap turn.'],
@@ -370,7 +402,7 @@ window.GOTVR_CONTROLS = [
     ['Objective and HUD', 'Raise your left hand to the side of your head and pull {LT}.'],
   ]},
   {id: 'katana', title: 'Katana and defense', intro: 'The katana rides in its sheath on your left hip. The blade only cuts when you really swing it.', items: [
-    ['Draw', 'Reach across to the hilt at your left hip with your right hand, hold {RG} and pull. A light rumble while it slides out. Your left hand can steady the sheath with {LG}.'],
+    ['Draw', 'Reach into the katana zone with your right hand, hold {RG} and pull. By default, the zone follows the hilt at your left hip. You’ll feel a light rumble as the blade slides out. You can steady the sheath with {LG}.'],
     ['Carry the sheath', 'As adult Jin, hold {LG} on the sheath at your left hip and double-tap {LT}. Keep {LG} held to carry it. Take the hilt with {RG} and draw from its new position. The same trigger combinations still activate unlocked mythical moves. Let go of {LG} to return the sheath to your belt.'],
     ['Shake the sword loose', 'With the sword seated and your right hand free, tip the sheath opening downward and give it a quick up-and-down bump. Squeeze {RG} around the loose hilt to catch it.'],
     ['Attack', 'Swing. Speed and follow-through count; the first centimetres above the guard do not cut.'],
@@ -381,14 +413,14 @@ window.GOTVR_CONTROLS = [
     ['Sheathe', 'Bring the tip to the sheath mouth at your left hip, line it up and push it home. A light buzz while it slides, a heavier one when it seats. Let go part-way and it slides home.'],
   ]},
   {id: 'mythic', title: 'Mythic moves, standoffs and stances', intro: 'Each move appears only once you have unlocked it in the game.', items: [
-    ['Standoff', 'When the Standoff prompt appears, tap {LT} with your empty left hand. Hold the hilt at your left hip with {RG} and draw as the enemy attacks.'],
+    ['Standoff', 'When the Standoff prompt appears, tap {LT} with your empty left hand. Hold {RG} in the katana zone and draw as the enemy attacks.'],
     ['Heavenly Strike', 'Once unlocked: with the katana sheathed, hold {RT} as you draw. Jin dashes to the enemy you face with an unblockable strike. Costs 1 resolve.'],
     ['Dance of Wrath', 'Once unlocked: with the katana sheathed, hold {LT} and {RT} together as you draw. Jin strikes the first enemy; each new swing dashes to the next, up to three. Costs 3 resolve.'],
     ['Ghost Stance', 'When the game\'s meter is full: click {LSC} and {RSC} together. Every katana blow kills, and the katana stays in your hand until it ends.'],
   ]},
   {id: 'bow', title: 'Bow and blowgun', items: [
-    ['Take the bow', 'Reach over your left shoulder with your left hand and hold {LG}. The katana must be sheathed.'],
-    ['Take an arrow', 'Reach over your right shoulder with your right hand and hold {RG}.'],
+    ['Take the bow', 'With your katana sheathed, reach into the bow zone and hold {LG}. The default is over your left shoulder.'],
+    ['Take an arrow', 'While holding the bow, reach into the arrow zone and hold {RG}. The default is over your right shoulder.'],
     ['Nock, draw, release', 'Bring the arrow to the bow, pull back, and open your right hand ({RG}) to shoot.'],
     ['Concentration', 'With the bow raised, hold {LT} to slow time.'],
     ['Arrow type', 'With the bow raised, push {RS} toward an arrow type.'],
@@ -396,10 +428,11 @@ window.GOTVR_CONTROLS = [
     ['Bow ↔ blowgun', 'With a ranged weapon raised, press {LX}.'],
     ['Blowgun', 'Raise the blowgun to your mouth and fire with {RT}. Push {RS} to change darts.'],
   ]},
-  {id: 'throw', title: 'Kunai and ghost weapons', items: [
-    ['Kunai', 'Reach to your right hip with an empty hand and hold its grip button. Swing and let go to throw; let go without swinging to put it back.'],
-    ['Ghost weapons', 'Reach behind your lower back with an empty hand (a tick in the controller tells you you are there) and hold its grip button. Throw it like a kunai.'],
-    ['Next ghost weapon', 'While holding one, press {RB}.'],
+  {id: 'throw', title: 'Ghost weapons and throwables', intro: 'Use either free hand. Reach into the zone before squeezing the grip. Move either zone in Settings › Combat › Edit grab zones.', items: [
+    ['Ghost weapons', 'By default, grab kunai, sticky bombs and smoke bombs at your right hip.'],
+    ['Throwables', 'By default, grab wind chimes, firecrackers and black powder bombs from your back pouch. A pulse tells you when your hand enters the zone.'],
+    ['Switch items', 'While holding an item, press {LX} for the previous item or {LY} for the next one in that zone.'],
+    ['Throw or put away', 'Swing and release the grip to throw. Release without swinging to put the item back.'],
   ]},
   {id: 'calibration', title: 'Calibration', items: [
     ['Hand placement', 'Settings → VRIK / World moves Jin\'s unarmed hands on your controllers.'],

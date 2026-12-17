@@ -25,7 +25,11 @@ held=re.search(r'const bool held=training_sword::held\(.*?;',s,re.S).group(0)
 # Extract production ownership expressions and the complete existing native
 # input branch, including InputGate. The unrelated game's acquisition and
 # side effects are instrumented; button mappings are not reimplemented.
-beg=v.index('const bool nativeActivity=activityBody()&&!ctxFlat;')
+choice_state=v[v.index('struct ChoicePad {'):v.index('// Both the regular mapper and an already-connected')]
+choice_read=v[v.index('const auto choice=ChoicePad::current();',v.index('static bool build(XINPUT_GAMEPAD')):v.index('static input_context::MenuRelease menuRelease;')]
+prompt=(a.input_source.parent/'native_prompt_route.inc').read_text()
+choice_route=prompt[prompt.index('static native_prompt::Route currentPromptRoute('):prompt.index('    if(!menu && cinematicInput())')]+'    return route;\n}'
+beg=v.index('const bool nativeActivity=')
 end=v.index('// Context ownership',beg)
 ownership=v[beg:end]
 child=re.search(r'const bool (\w+)\s*=\s*(?:trainingCinematic|cinematicInput)\(\).*?;',v)
@@ -62,6 +66,7 @@ static bool padOnly=false,nativePad=false;
 #include "training_thrust.h"
 #include "training_sword.h"
 #include "scripted_activity.h"
+#include "native_prompt_art.h"
 #include "ladder_policy.h"
 #include "input_context.h"
 #include "menu_gesture.h"
@@ -95,7 +100,7 @@ namespace vrin {bool trainingCinematic();bool cinematicInput();}
 namespace cbt {namespace trainingNative {static u32 filterTap(u32 force,u64){return force;}}}
 '''
 fixture=r'''
-constexpr u32 GV_BTN_PRIMARY=1,GV_BTN_SECONDARY=2,GV_BTN_MENU=4,GV_BTN_STICK=8,GV_BTN_GRIP=16;
+constexpr u32 GV_BTN_PRIMARY=1,GV_BTN_SECONDARY=2,GV_BTN_MENU=4,GV_BTN_STICK=8,GV_BTN_GRIP=32,GV_BTN_FRAME_PAD=512;
 constexpr u32 XB_A=0x1000,XB_B=0x2000,XB_X=0x4000,XB_Y=0x8000,XB_START=0x10,XB_LB=0x100,XB_RB=0x200,XB_L3=0x40,XB_R3=0x80;
 // 30 Nov scene_stick_chord: the scene mapping's L3 + R3 (both sticks pressed); its log line needs a logf here
 static int ghostChordMs=250,sceneStickChord=1;static std::atomic<u64> nSceneChord{0};template<class...T>static void logf(const char*,T&&...){}
@@ -117,7 +122,6 @@ static std::atomic<bool> sceneFacingPending{false};
 static int turns=0,cancellations=0,overlays=0;
 static bool gameplayFacingReady(){return true;}static void alignViewToGame(){++turns;}
 static void ovPublish(bool*,bool){++overlays;}static void cancelContextActions(){++cancellations;}
-@INACTIVE@
 static u64 clockNow=1000;static u64 GetTickCount64(){return clockNow;}
 struct {float dead=.1f;bool enabled=true;bool menuGest=false,menuGestSteam=true,steamRuntime=false;int menuGestMs=2000;} cfg;
 struct {int xr=4;} g_cfg;
@@ -125,9 +129,27 @@ struct {int xr=4;} g_cfg;
 static std::atomic<int> headYawOk{0},gameYawOk{0};
 static std::atomic<float> headYawNow{0},gameYaw{0},headPitchNow{0},gamePitch{0};
 static float bowPitchSign=1;
-static float wrap180(float x){return x;}
+@WRAP@
 @RADIAL@
 @AXIS@
+using XINPUT_GAMEPAD=Pad;
+static bool chosenSpring=false,chosenHaiku=false,directGaze=false,gotHead=true;
+static u32 throwRoom=0,hv=1;
+static struct{float q[4]{0,0,0,1};}head;
+static void localLook(float yaw,float pitch){
+ const float half=.00872664626f,y=yaw*half,p=pitch*half;
+ head.q[0]=cosf(y)*sinf(p);head.q[1]=sinf(y)*cosf(p);
+ head.q[2]=-sinf(y)*sinf(p);head.q[3]=cosf(y)*cosf(p);
+}
+static bool springChoiceInput(){return chosenSpring;}
+static bool haikuChoiceInput(){return chosenHaiku;}
+static bool haikuGazeInput(){return chosenHaiku&&directGaze;}
+static bool manualThird(){return padOnly;}
+namespace ui{static int fpBlockReason(){return 2;}}
+static bool padFlatCtx(bool f,int reason){return f||reason==2;}
+@CHOICE_STATE@
+@CHOICE_ROUTE@
+@INACTIVE@
 using vrin::trainingCinematic;
 using vrin::cinematicInput;
 static bool build(Pad &g,Hand (&hd)[2],bool ctxFlat){
@@ -135,6 +157,7 @@ static bool build(Pad &g,Hand (&hd)[2],bool ctxFlat){
  @MENU_DECL@
  memset(&g,0,sizeof g);
  @ENABLED@
+ @CHOICE_READ@
  @LIVE@
  const auto &physical=hd;
  @WAND_STATE@
@@ -155,6 +178,7 @@ static u32 forced(bool flat){
  return fm;
 }
 static bool feedback(){const bool live=true,ctxFlat=false;Hand hd[2];
+ const bool choiceActive=ChoicePad::current()!=ChoicePad::Other;
  @CHILD@
  @FEEDBACK@
  return contactAllowed[0]||contactAllowed[1];
@@ -286,6 +310,91 @@ int main(){
  sceneStickChord=0;h[0]={};h[1]={};clockNow=lastSmpT=31000;g={};build(g,h,false);h[0].buttons=h[1].buttons=GV_BTN_STICK;clockNow=lastSmpT=31100;g={};
  check(build(g,h,false)&&!(g.wButtons&(XB_L3|XB_R3)),"scene_stick_chord 0: as before, nothing");sceneStickChord=1;h[0]={};h[1]={};
  g_activityMode=scripted_activity::None;neutral();
+ // A native cinematic can precede or follow a choice without a gameplay
+ // poll between them. Camera-only flat flags must not hand sticks to menus.
+ g_activityMode=scripted_activity::None;fp::rigKind=655;g_cineCur=1;g_jinMode=6;
+ headYawOk=gameYawOk=1;localLook(35,-26);gameYaw=88;gamePitch=12;
+ clockNow=lastSmpT=40000;h[0]={};h[1]={};neutral();
+ auto input=[&](u32 left,u32 right,bool cameraFlat=true,float lt=0,float rt=0){
+     clockNow+=10;lastSmpT=clockNow;
+     h[0]={};h[1]={};h[0].buttons=left;h[1].buttons=right;
+     h[0].trigger=lt;h[1].trigger=rt;
+     h[0].stick[0]=1;h[0].stick[1]=-.5f;h[1].stick[0]=1;h[1].stick[1]=.75f;
+     g={};return build(g,h,cameraFlat);
+ };
+ auto quiet=[&](const Pad& p){return !p.sThumbLX&&!p.sThumbLY&&!p.sThumbRX&&!p.sThumbRY;};
+ auto strongerPad=[&](){
+     Pad p=g;p.sThumbLX=30000;p.sThumbLY=-31000;p.sThumbRX=32000;p.sThumbRY=-29000;
+     p.bLeftTrigger=41;p.bRightTrigger=172;p.wButtons|=XB_START;
+     filterChoiceSticks(p,g);
+     check(p.wButtons==(g.wButtons|XB_START)&&p.bLeftTrigger==41&&p.bRightTrigger==172,
+           "activity stick filter preserves physical triggers and buttons");
+     return p;
+ };
+ check(input(0,GV_BTN_PRIMARY,false)&&g.wButtons==XB_A,"ordinary native cinematic A before question");
+ chosenHaiku=directGaze=true;g_activityMode=scripted_activity::Haiku;
+ check(input(0,GV_BTN_PRIMARY)&&!g.wButtons&&quiet(g),"camera-only prompt quarantines carried cinematic A");
+ check(input(0,GV_BTN_PRIMARY,false)&&!g.wButtons,"changing render camera cannot manufacture a fresh confirmation");
+ input(0,0);check(input(0,GV_BTN_PRIMARY)&&g.wButtons==XB_A&&quiet(g)&&quiet(strongerPad()),"fresh A and no virtual or physical stick override");
+ check(!feedback(),"no contact feedback during question");
+ input(0,0);check(input(GV_BTN_PRIMARY,0)&&g.wButtons==XB_X,"native haiku also maps left controls");
+ chosenHaiku=directGaze=false;chosenSpring=true;g_activityMode=scripted_activity::None;
+ check(input(GV_BTN_PRIMARY,0,true,.5f,.8f)&&!g.wButtons&&quiet(g),"haiku to spring requires new X");
+ check(g.bLeftTrigger==127&&g.bRightTrigger==204,"native triggers remain analog on choice handoff");
+ input(0,0);
+ for(bool cameraFlat:{true,false}){
+     check(input(GV_BTN_PRIMARY,0,cameraFlat)&&g.wButtons==XB_X&&quiet(g)&&quiet(strongerPad()),"spring X survives camera ownership without stick drift");
+     input(0,0,cameraFlat);
+     check(input(GV_BTN_SECONDARY,0,cameraFlat)&&g.wButtons==XB_Y,"spring Y remains a native selection");
+     input(0,0,cameraFlat);
+ }
+ auto frame=[](u32 key){return GV_BTN_FRAME_PAD|(key<<16)|(key==XB_A?GV_BTN_PRIMARY:GV_BTN_SECONDARY);};
+ check(input(0,frame(XB_X))&&g.wButtons==XB_X,"Frame spring X does not also emit B");
+ check(input(0,frame(XB_Y))&&g.wButtons==XB_Y,"Frame spring Y is independent of the B alias");
+ act=0;input(0,frame(XB_Y));act=1;
+ check(input(0,frame(XB_Y))&&!g.wButtons,"focus return does not replay a held Frame key");
+ check(input(0,frame(XB_X|XB_Y))&&g.wButtons==XB_X,"held Frame Y does not suppress a fresh X");
+ input(0,0);
+ vrprompt::Map map{};auto &r=map.hand[1];r.family=vrprompt::Family::Frame;
+ using C=vrprompt::Control;using K=vrprompt::Key;using B=native_prompt::Button;
+ r.key[unsigned(C::PadX)]=K::X;r.key[unsigned(C::PadY)]=K::Y;
+ auto route=currentPromptRoute(map);
+ check(route.slots[unsigned(B::X)].control==C::PadX&&route.slots[unsigned(B::Y)].control==C::PadY,
+       "native spring prompt art points at actual Frame face buttons");
+ r.key[unsigned(C::PadY)]=K::None;route=currentPromptRoute(map);
+ check(route.slots[unsigned(B::Y)].control==C::Secondary&&route.slots[unsigned(B::Y)].hand==0,
+       "unbound Frame Y retains the left-hand shortcut");
+ g_jinMode=1;g_cineCur=0;
+ check(input(0,frame(XB_Y),false)&&g.wButtons==XB_Y&&!feedback(),"spring can own input without an accompanying cinematic or activity body");
+ chosenSpring=false;
+ check(!input(0,frame(XB_Y),false)&&!(h[1].buttons&GV_BTN_SECONDARY),"held choice cannot become a gameplay dodge");
+ input(0,0,false);
+ check(!input(0,GV_BTN_PRIMARY,true)&&!quiet(strongerPad()),"genuine flat menus keep normal pad and stick controls");
+ chosenHaiku=true;g_activityMode=scripted_activity::Haiku;
+ check(input(0,0)&&quiet(g),"fallback is neutral despite entry head tilt and both deflected sticks");
+ gamePitch=20;gameYaw=100;headPitchNow=20;headYawNow=100;
+ check(input(0,0)&&quiet(g),"entrance camera movement alone cannot steer");
+ localLook(37,-24);
+ check(input(0,0)&&g.sThumbRX<-5400&&g.sThumbRY>5400&&!g.sThumbLX&&!g.sThumbLY,
+       "small intentional fallback motions exceed the native 20/127 dead zone with correct signs");
+ auto merged=strongerPad();
+ check(merged.sThumbRX==g.sThumbRX&&merged.sThumbRY==g.sThumbRY&&!merged.sThumbLX&&!merged.sThumbLY,
+       "fallback ignores even a stronger physical right stick");
+ gameYaw=102;gamePitch=22;headYawNow=102;headPitchNow=22;
+ check(input(0,0)&&quiet(g),"native catch-up returns to neutral");
+ localLook(179,-5);++throwRoom;
+ check(input(0,0)&&quiet(g),"recenter starts with a neutral new reference");
+ localLook(-179,-5);check(input(0,0)&&g.sThumbRX==-axis(.22f),"short signed yaw across the seam");
+ gotHead=false;check(input(0,0)&&quiet(g),"invalid tracking cannot drive a stick");gotHead=true;
+ check(input(0,0)&&quiet(g),"first recovered pose is neutral");
+ head.q[1]=NAN;check(input(0,0)&&quiet(g)&&quiet(strongerPad()),"invalid quaternion rejects both stick sources");
+ localLook(-179,90);check(input(0,0)&&quiet(g),"near-vertical tracking has no stable yaw");
+ localLook(0,0);check(input(0,0)&&quiet(g),"recovered orientation centers without an impulse");
+ localLook(-10,-5);check(input(0,0)&&g.sThumbRX>5400&&g.sThumbRY< -5400,"right and down are the opposite signs");
+ directGaze=true;localLook(20,60);
+ check(input(0,frame(XB_A))&&g.wButtons==XB_A&&quiet(g)&&quiet(strongerPad()),"direct picker ignores all sticks but preserves Frame confirm");
+ chosenHaiku=directGaze=false;g_activityMode=scripted_activity::None;neutral();
+ std::puts("PASS haiku and spring input, camera-only context, handoffs, Frame aliases, fallback and merged pad");
  std::puts("PASS actual child/adult cinematic input/equipment/forced press/face/feedback branches; gameplay and menu controls");
 }
 '''
@@ -295,6 +404,8 @@ out=root/'build/tests/training-cinematic-input';out.mkdir(parents=True,exist_ok=
 cpp=out/'test.cpp';exe=out/'test.exe'
 fixture=fixture.replace('ACTUAL_FORCED',function(v,'static u32 forcedButtons(u64 now,u64 guardEnd)'))
 fixture=fixture.replace('@INACTIVE@',function(v,'static void inactiveController('))
+fixture=fixture.replace('@WRAP@',function(v,'static float wrap180(float a) {'))
+fixture=fixture.replace('@CHOICE_STATE@',choice_state).replace('@CHOICE_ROUTE@',choice_route).replace('@CHOICE_READ@',choice_read)
 cpp.write_text(pre+'\n'+wrapper+'\n'+input_wrapper+'\n'+context+'\n'+fixture)
 compiler=a.compiler/'clang++.exe' if a.compiler.is_dir() else a.compiler
 subprocess.run([str(compiler),'-std=c++17','-O2','-static','-I',str(root/'mod/src'),str(cpp),'-o',str(exe)],check=True)

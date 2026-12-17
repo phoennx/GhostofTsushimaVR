@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include "../mod/src/guard_brace.h"
 
 // Use the real game-thread adapter and clock policy. Only the native actor
 // database, simulation state and final animation dispatch are test doubles.
@@ -83,6 +84,14 @@ static bool playBlock(u8 *actor,u64 hash,const GuardKey *key,bool previous){
     if(s.otherRefusal){std::strcpy(pbWhy,"no usable animation");return false;}
     s.started=nowMs;s.stroke=key->stroke;++s.starts;
     return true;
+}
+namespace brace {
+static int attack(u8 *en){return phase(en);}
+static int scheduleCount;
+static guard_brace::Intent lastIntent;
+static void schedule(int,const GuardKey&,guard_brace::Intent intent,u64){
+    ++scheduleCount;lastIntent=intent;
+}
 }
 #include "../mod/src/guard_response_game.inc"
 
@@ -486,7 +495,9 @@ static void run(){
     std::puts("PASS production playback: interleaved actors, stop callback retires old/new handles, natural retirement, timeout, recycled identity, clip and slot isolation");
 }
 }
+#include "guard_brace_test.inc"
 int main(){
+    braceTest::run();
     firstOpponent();reboundReceipts();nativeReceipts();deadlines();safety();
     playback::run();
     std::puts("PASS production guard response adapter with mock native animation: fresh/consumed receipts, rapid guards, bounded busy retry, expiry, identity, guard break, attacks, timing and mode gates at 30-165 Hz");

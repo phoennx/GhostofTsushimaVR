@@ -2,7 +2,7 @@
 // DLSS's bias-current-colour mask (NVSDK_NGX_Parameter_DLSS_Input_Bias_Current_Color_Mask, R8 at render size, 1 = trust this frame's colour).
 // gotvr.ini dlss_hero_bias, default 0 (no default changes without a capture number); near.txt "hbias N" live:
 //   0 off;
-//   1 the guide's rule - this tick's hero texels (twin A, nhero.h: Jin's batches drawn again with this eye's camera, unjittered), no dilation;
+//   1 the guide's rule - this tick's hero texels (twin A, nhero.h: Jin's batches drawn again on this eye's depth raster), no dilation;
 //   2 1 + the trail band: where this eye's previous mask was, carried along the vectors DLSS is given to where that history lands now, minus
 //     this tick's hero (audit 1921 note 8b: the texels the hand just left) - only when the vectors are mvfix's own (a known state);
 //   3 / 4 research: 2 on the left / right eye only (the other eye is the control inside one capture);
@@ -17,19 +17,23 @@ static ID3D12Device *dev = nullptr; static ID3D12RootSignature *rs = nullptr; st
 static bool tried = false, ready = false; static ID3D12Resource *mask[2] = {}, *prev[2][2] = {}, *stB = nullptr, *rbB = nullptr, *dummy = nullptr; static u32 *rbP = nullptr; static u32 mw = 0, mh = 0;
 static D3D12_RESOURCE_STATES maskSt[2] = {D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS}; static bool prevValid[2] = {false, false}; static int prevCur[2] = {0, 0};   /* ping-pong: prev[e][prevCur] holds the newest mask */
 static std::atomic<u64> nEval{0}, nSet{0}, nOff{0}, nNoTwin{0}, nOtherEye{0}, nOldTick{0}, nSize{0}, nNoInit{0}, nNoOccl{0}, nSetFail{0}, nNoPrev{0}, nBadParams{0}, nNoReproj{0}; static std::atomic<bool> sizeLogged{false}; static u32 setIdx = 0;
+// The motion vectors cover two alternating renders of one eye. The
+// previous raw mask must belong to exactly that render and camera history.
+struct Prior {nh::RasterTag tag;float px[2];};
+static Prior history[2]{};
 static const char *kName = "DLSS.Input.Bias.Current.Color.Mask";
 static const char kCs[] =
-    "cbuffer K : register(b0) { uint4 sz; float4 prm; };\n"   // sz = w, h, stats, mode; prm.x = tolerance, prm.y = use the previous (reprojected), prm.z = occlusion test on
+    "cbuffer K : register(b0) { uint4 sz; float4 prm; };\n"   // sz = w, h, stats/occlusion flags, mode; prm = tolerance, use previous, previous minus current jitter in pixels
     "Texture2D<float> TA : register(t0); Texture2D<float> ZS : register(t1); Texture2D<float> PO : register(t2); Texture2D<float2> MV : register(t3);\n"
     "RWTexture2D<unorm float> M : register(u0); RWTexture2D<unorm float> P : register(u1); RWBuffer<uint> ST : register(u2);\n"
-    "bool hero(int2 p) { float za = TA.Load(int3(p, 0)); if (!(za > 1e-7)) return false; if (prm.z < 0.5) return true; float zs = ZS.Load(int3(p, 0)); return za >= zs * (1.0 - prm.x); }\n"
+    "bool hero(int2 p) { float za = TA.Load(int3(p, 0)); if (!(za > 1e-7)) return false; if ((sz.z & 2u) == 0u) return true; float zs = ZS.Load(int3(p, 0)); return za >= zs * (1.0 - prm.x); }\n"
     "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) {\n"
     "  if (id.x >= sz.x || id.y >= sz.y) return; int2 mx = int2(sz.xy) - 1;\n"
     "  float c = hero(int2(id.xy)) ? 1.0 : 0.0;\n"   // audit 1921 note 8b: no dilation
-    "  float pv = 0.0; if (prm.y > 0.5) { float2 mv = MV.Load(int3(id.xy, 0)); int2 q = int2(floor(float2(id.xy) + 0.5 - mv * float2(sz.xy)));\n"   // mvfix's vectors: this - previous in uv; the history at p came from p - mv
+    "  float pv = 0.0; if (prm.y > 0.5) { float2 mv = MV.Load(int3(id.xy, 0)); int2 q = int2(floor(float2(id.xy) + 0.5 - mv * float2(sz.xy) + prm.zw));\n"   // mvfix's vectors: this - previous in uv; the history at p came from p - mv
     "    if (all(q >= 0) && all(q <= mx)) pv = PO.Load(int3(q, 0)); }\n"
     "  float trail = (pv > 0.5 && c < 0.5) ? 1.0 : 0.0; float m = sz.w == 5u ? 1.0 : sz.w == 1u ? c : max(c, trail); M[id.xy] = m; P[id.xy] = c;\n"
-    "  if (sz.z > 0u && ((id.x | id.y) & 7u) == 0u) { uint o; InterlockedAdd(ST[0], 1u, o); if (c > 0.5) InterlockedAdd(ST[1], 1u, o); if (m > 0.5) InterlockedAdd(ST[2], 1u, o); if (trail > 0.5) InterlockedAdd(ST[3], 1u, o);\n"
+    "  if ((sz.z & 1u) != 0u && ((id.x | id.y) & 7u) == 0u) { uint o; InterlockedAdd(ST[0], 1u, o); if (c > 0.5) InterlockedAdd(ST[1], 1u, o); if (m > 0.5) InterlockedAdd(ST[2], 1u, o); if (trail > 0.5) InterlockedAdd(ST[3], 1u, o);\n"
     "    if (TA.Load(int3(id.xy, 0)) > 1e-7) InterlockedAdd(ST[4], 1u, o); } }\n";   // 1 texel in 8 x 8: sampled, hero now, masked, the trail band (hero before, not now), twin A drawn at all
 static void barrier(ID3D12GraphicsCommandList *gl, ID3D12Resource *r, D3D12_RESOURCE_STATES a, D3D12_RESOURCE_STATES b) { if (a == b || !r) return; D3D12_RESOURCE_BARRIER br{}; br.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; br.Transition.pResource = r; br.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES; br.Transition.StateBefore = a; br.Transition.StateAfter = b; gl->ResourceBarrier(1, &br); }
 static DXGI_FORMAT srvOfDepth(DXGI_FORMAT f) { switch (f) { case DXGI_FORMAT_R32G8X24_TYPELESS: case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS; case DXGI_FORMAT_D32_FLOAT: return DXGI_FORMAT_R32_FLOAT; case DXGI_FORMAT_R32_TYPELESS: case DXGI_FORMAT_R32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
@@ -81,6 +85,9 @@ static Tok before(void *cmd, void *params, int e, bool mvOurs) {   // mvOurs: th
     if (!md || (md == 3 && e != 0) || (md == 4 && e != 1)) { nOff++; prevValid[e] = false; return t; }   // research 3 / 4: the left / right eye only (a paired A/B inside one capture)
     if (!cmd || !params || !readable(params, 8)) { nBadParams++; return t; } void **vt = *(void ***)params; if (!vt || !readable(vt, 16 * 8)) { nBadParams++; return t; }
     ID3D12GraphicsCommandList *gl = (ID3D12GraphicsCommandList *)cmd;
+    // The private depth's write state and the sampled output's graphics
+    // state both require a DIRECT list. Never transition either on compute.
+    if(gl->GetType()!=D3D12_COMMAND_LIST_TYPE_DIRECT){nBadParams++;prevValid[e]=false;return t;}
     if (!ready) { ID3D12Device *d = nullptr; if (FAILED(gl->GetDevice(IID_PPV_ARGS(&d))) || !d) { nNoInit++; return t; } const bool ok = init(d); d->Release(); if (!ok) { nNoInit++; return t; } }
     AcquireSRWLockShared(&nh::lk);   // audit 1921 note 9: the twins are replaced under nh::lk by the batch jobs
     struct Un { ~Un() { ReleaseSRWLockShared(&nh::lk); } } un;
@@ -98,7 +105,21 @@ static Tok before(void *cmd, void *params, int e, bool mvOurs) {   // mvOurs: th
     if (!sized(w, h)) { nSize++; return t; }
     ID3D12Resource *mv = nullptr; const bool wantPrev = md == 2 || md == 3 || md == 4; if (wantPrev && mvOurs) ((FnGetR)vt[9])(params, "MotionVectors", &mv);
     if (wantPrev && !mv) nNoReproj++;
-    const bool usePrev = wantPrev && mv && prevValid[e]; if (wantPrev && mv && !prevValid[e]) nNoPrev++;
+    const auto& tag=nh::rasterTag;
+    const float x=nh::rasterA[0]*w*.5f,y=-nh::rasterA[1]*h*.5f;
+    const bool current=tag.known && !tag.fixed && tag.frame==nh::repFrame.load() &&
+        afw_source_view::validOffset(x,y) && zf!=DXGI_FORMAT_UNKNOWN;
+    const Prior& old=history[e];
+    bool usePrev=wantPrev && mv && current && prevValid[e] &&
+        tag.frame-old.tag.frame==2u && tag.phase==old.tag.phase &&
+        tag.epoch==old.tag.epoch && tag.cut==old.tag.cut;
+    if(usePrev) {
+        const auto d=mv->GetDesc();
+        usePrev=d.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE2D && d.Width==w && d.Height==h &&
+            d.SampleDesc.Count==1 && d.DepthOrArraySize==1 &&
+            (d.Format==DXGI_FORMAT_R16G16_FLOAT || d.Format==DXGI_FORMAT_R16G16_TYPELESS);
+    }
+    if(wantPrev && mv && !usePrev) nNoPrev++;
     const int rd = prevCur[e], wr = 1 - rd;   // read the newest previous, write this one into the other
     const u32 set = (setIdx++ % 8) * 7; D3D12_CPU_DESCRIPTOR_HANDLE h0 = heap->GetCPUDescriptorHandleForHeapStart(); h0.ptr += (SIZE_T)set * step; auto at = [&](u32 i) { D3D12_CPU_DESCRIPTOR_HANDLE hh = h0; hh.ptr += (SIZE_T)i * step; return hh; };
     D3D12_SHADER_RESOURCE_VIEW_DESC sv{}; sv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; sv.Texture2D.MipLevels = 1;
@@ -108,18 +129,22 @@ static Tok before(void *cmd, void *params, int e, bool mvOurs) {   // mvOurs: th
     if (usePrev) { sv.Format = DXGI_FORMAT_R16G16_FLOAT; dev->CreateShaderResourceView(mv, &sv, at(3)); } else { sv.Format = DXGI_FORMAT_R32_FLOAT; dev->CreateShaderResourceView(dummy, &sv, at(3)); }
     D3D12_UNORDERED_ACCESS_VIEW_DESC uv{}; uv.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D; uv.Format = DXGI_FORMAT_R8_UNORM; dev->CreateUnorderedAccessView(mask[e], nullptr, &uv, at(4)); dev->CreateUnorderedAccessView(prev[e][wr], nullptr, &uv, at(5));
     D3D12_UNORDERED_ACCESS_VIEW_DESC ub{}; ub.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; ub.Format = DXGI_FORMAT_R32_UINT; ub.Buffer.NumElements = 16; dev->CreateUnorderedAccessView(stB, nullptr, &ub, at(6));
-    barrier(gl, nh::twin[1], D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); barrier(gl, mask[e], maskSt[e], D3D12_RESOURCE_STATE_UNORDERED_ACCESS); maskSt[e] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+    barrier(gl, nh::twin[1], nh::twinState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); barrier(gl, mask[e], maskSt[e], D3D12_RESOURCE_STATE_UNORDERED_ACCESS); maskSt[e] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     barrier(gl, prev[e][rd], prevSt[e][rd], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE); prevSt[e][rd] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     barrier(gl, prev[e][wr], prevSt[e][wr], D3D12_RESOURCE_STATE_UNORDERED_ACCESS); prevSt[e][wr] = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     ID3D12DescriptorHeap *hs[1] = {heap}; gl->SetDescriptorHeaps(1, hs); gl->SetComputeRootSignature(rs); gl->SetPipelineState(pso);
-    float k[8]; u32 *ku = (u32 *)k; ku[0] = w; ku[1] = h; ku[2] = 1; ku[3] = (u32)(md == 5 ? 5 : md == 1 ? 1 : 2); k[4] = 0.002f; k[5] = usePrev ? 1.0f : 0.0f; k[6] = zf != DXGI_FORMAT_UNKNOWN ? 1.0f : 0.0f; k[7] = 0.0f;
+    // Motion is in unjittered UV. Remove the current raster shift before
+    // projecting back, then add the previous shift once on its own grid.
+    float k[8]; u32 *ku=(u32*)k;ku[0]=w;ku[1]=h;ku[2]=zf!=DXGI_FORMAT_UNKNOWN ? 3u : 1u;
+    ku[3]=(u32)(md==5?5:md==1?1:2);k[4]=.002f;k[5]=usePrev?1.f:0.f;
+    k[6]=usePrev?old.px[0]-x:0.f;k[7]=usePrev?old.px[1]-y:0.f;
     gl->SetComputeRoot32BitConstants(0, 8, k, 0); D3D12_GPU_DESCRIPTOR_HANDLE g0 = heap->GetGPUDescriptorHandleForHeapStart(); g0.ptr += (UINT64)set * step; gl->SetComputeRootDescriptorTable(1, g0);
     gl->Dispatch((w + 7) / 8, (h + 7) / 8, 1);
     D3D12_RESOURCE_BARRIER ua[2]{}; ua[0].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ua[0].UAV.pResource = mask[e]; ua[1].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ua[1].UAV.pResource = prev[e][wr]; gl->ResourceBarrier(2, ua);
-    barrier(gl, nh::twin[1], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COMMON);
+    barrier(gl, nh::twin[1], D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nh::twinState);
     barrier(gl, mask[e], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)); maskSt[e] = (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     barrier(gl, stB, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE); gl->CopyBufferRegion(rbB, 0, stB, 0, 64); barrier(gl, stB, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
-    prevValid[e] = true; prevCur[e] = wr;
+    prevValid[e]=current; prevCur[e]=wr; history[e]={tag,{x,y}};
     ID3D12Resource *was = nullptr; const bool hadOld = ((FnGetR)vt[9])(params, kName, &was) == 1;
     ((FnSetR)vt[1])(params, kName, mask[e]); ID3D12Resource *chk = nullptr;
     if (((FnGetR)vt[9])(params, kName, &chk) == 1 && chk == mask[e]) { t.set = true; t.was = hadOld ? was : nullptr; nSet++; } else nSetFail++;

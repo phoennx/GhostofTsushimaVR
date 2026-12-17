@@ -4,7 +4,7 @@
 #include <cstdio>
 using namespace afwref;
 int main(){
- const int W=256,H=128;int failures=0,recovered=0;
+ const int W=256,H=128;int failures=0,recovered=0,missing=0;
  for(float slope:{-2.f,-1.f,0.f,1.f,2.f})for(float distance:{.18f,.3f,.5f})for(int side:{-1,1}){
  float k[128]{};for(int c=0;c<3;c++){float*p=k+20*c;p[3]=.1f;p[4]=p[9]=p[14]=1;p[16]=-1;p[17]=1;p[18]=1;p[19]=-1;}
  k[0]=-.032f*side;k[20]=k[40]=.032f*side;for(int i=60;i<68;i++)k[i]=(i%2)?H:W;
@@ -17,7 +17,9 @@ int main(){
  int eligible=0,holes=0;for(int y=0;y<H;y++)for(int x=0;x<W;x++){float z;if(!hit(k[40],x,y,.012f,z))continue; // exclude true silhouette disocclusions
   f3 w=pos(K{k},CD_)+ray(K{k},CD_,{(x+.5f)/W,(y+.5f)/H})*z;f2 uv=proj(K{k},CA_,w-pos(K{k},CA_));if(uv.x<.02f||uv.x>.98f||uv.y<.02f||uv.y>.98f)continue;
   eligible++;const auto i=3*(y*W+x);bool before=old.c[i]>=.9f,after=o.c[i]>=.9f;failures+=before&&!after;recovered+=!before&&after;holes+=!after;}
+ missing+=holes;
  printf("slope %.1f distance %.2f side %d interior %d holes %d\n",slope,distance,side,eligible,holes);
  }
- printf("Guide edge rescue: %d recovered interior pixels, %d regressions; remaining holes reported above are unresolved.\n",recovered,failures);return failures||recovered!=6?1:0;
+ printf("Guide edge rescue recovered %d interior pixels, %d regressions, %d holes remaining.\n",recovered,failures,missing);
+ return failures||missing||recovered!=10?1:0;
 }

@@ -97,8 +97,7 @@ static void install() {
     logf("HEADWEAR PROBE: passive palette-upload hook %s; inactive until requested",MH_StatusToString(status));
     if(headwear::originalDescriptor){
         originalDescriptor=headwear::originalDescriptor;
-        headwear::descriptorObserver=descriptor;
-        logf("HEADWEAR PROBE: passive palette-descriptor observer attached; inactive until requested");
+        logf("HEADWEAR PROBE: passive palette-descriptor observer available; inactive until requested");
     }
 }
 static bool pointer(u64 p) {return p>0x10000 && p<0x7fffffff0000ull && !(p&7) &&
@@ -163,6 +162,7 @@ static void collect(u8 **range,void **renderer) {
 }
 static void poll() {
     if(descriptorPending&&GetTickCount64()>=descriptorUntil.load()){
+        headwear::descriptorObserver=nullptr;
         AcquireSRWLockExclusive(&lock);descriptorUntil=0;
         for(unsigned i=0;i<descriptorCount;++i){const auto &d=descriptors[i];
             logf("HEADWEAR DESCRIPTOR: caller=%llx frame=%u native=%u phase=%d previous=%u index=%d binding=%llx palette=%llx handle=%llx binding_source=last_seen",
@@ -192,7 +192,8 @@ static void poll() {
     if((request==2||request==3) && originalUpload && !descriptorPending) {
         AcquireSRWLockExclusive(&lock);paletteReady=0;ownedBinding=0;count=0;frame=0;pending=true;
         until=GetTickCount64()+4000;paletteUntil=until.load();
-        if(request==3&&originalDescriptor){descriptorCount=0;descriptorPending=true;descriptorUntil=until.load();}
+        if(request==3&&originalDescriptor){descriptorCount=0;descriptorPending=true;descriptorUntil=until.load();
+            headwear::descriptorObserver=descriptor;}
         ReleaseSRWLockExclusive(&lock);
         logf("HEADWEAR PALETTE: one owned palette upload; read-only");return;
     }
