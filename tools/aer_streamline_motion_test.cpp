@@ -13,7 +13,7 @@
 #include <cstdint>
 using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;
 using Microsoft::WRL::ComPtr;
-static std::atomic<int> g_mvFix{1},g_mvAer{1},g_mvRigid{0},g_mvSum{1},g_mvMoveBit{0},g_afw{0},g_zPhase{-1};
+static std::atomic<int> g_mvFix{1},g_mvAer{1},g_mvRigid{0},g_mvSum{1},g_mvMoveBit{0},g_mvBias{1},g_afw{0},g_zPhase{-1};
 static std::atomic<u32> g_renderEpoch{7};static std::atomic<u64> c_engineCuts{2};
 static u32 frame=40;static u32 frameCtr(){return frame;}
 static const u8* activeCamera=nullptr;static u64 camA(){return (u64)activeCamera;}

@@ -92,7 +92,7 @@ static void setImg(void *params, void **vt, const char *key, ID3D12Resource *img
     else if (vt[0]) { typedef void (*FnSetV)(void *, const char *, void *); ((FnSetV)vt[0])(params, key, static_cast<void *>(img)); }
 }
 // the evaluate (render thread), right before oNgxEval for eye e
-static Tok before(void *cmd, void *params, int e, bool mvOurs, bool sl = false) {   // mvOurs: the "MotionVectors" parameter is mvfix's own output (NON_PIXEL_SHADER_RESOURCE, this - previous in uv)
+static Tok before(void *cmd, void *params, int e, bool mvOurs, bool sl) {   // mvOurs: the "MotionVectors" parameter is mvfix's own output (NON_PIXEL_SHADER_RESOURCE, this - previous in uv)
     Tok t; const int md = mode.load(); if (e < 0 || e > 1) return t; nEval++;
     if (!md || (md == 3 && e != 0) || (md == 4 && e != 1)) { nOff++; prevValid[e] = false; return t; }   // research 3 / 4: the left / right eye only (a paired A/B inside one capture)
     if (!cmd || !params || !readable(params, 8)) { nBadParams++; return t; } void **vt = *(void ***)params; if (!vt || !readable(vt, 16 * 8)) { nBadParams++; return t; }
@@ -161,7 +161,7 @@ static Tok before(void *cmd, void *params, int e, bool mvOurs, bool sl = false) 
     setImg(params, vt, kName, mask[e], sl); ID3D12Resource *chk = nullptr;
     if (getImg(params, vt, kName, chk, sl) && chk == mask[e]) { t.set = true; t.was = hadOld ? was : nullptr; nSet++; } else nSetFail++;
     return t; }
-static void after(void *params, const Tok &t, bool sl = false) { if (!t.set || !params) return; void **vt = *(void ***)params; setImg(params, vt, kName, t.was, sl); }
+static void after(void *params, const Tok &t, bool sl) { if (!t.set || !params) return; void **vt = *(void ***)params; setImg(params, vt, kName, t.was, sl); }
 static void log10s() {
     static u64 lastAt = 0; const u64 now = GetTickCount64(); if (lastAt && now - lastAt < 9500) return; lastAt = now;   // called every second
     static u64 l[13]; const u64 c[13] = {nEval.load(), nSet.load(), nOff.load(), nNoTwin.load(), nOldTick.load(), nOtherEye.load(), nNoOccl.load(), nSize.load(), nNoInit.load(), nSetFail.load(), nNoPrev.load(), nBadParams.load(), nNoReproj.load()};

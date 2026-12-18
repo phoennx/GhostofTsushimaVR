@@ -439,7 +439,7 @@ static ID3D12Device *dev = nullptr; static ID3D12RootSignature *rs = nullptr; st
 // two vector images (a pass's result waits in one for this eye's evaluate while the next pass may already write the other); their states as recorded
 static ID3D12Resource *outT[2] = {}; static D3D12_RESOURCE_STATES outSt[2] = {D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON}; static u32 oW = 0, oH = 0; static DXGI_FORMAT oFmt = DXGI_FORMAT_UNKNOWN;
 static ID3D12Resource *biasT[2] = {}; static D3D12_RESOURCE_STATES biasSt[2] = {D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON};
-static std::atomic<int> biasOn{1};
+static std::atomic<int> &biasOn = g_mvBias;   // dlss_afw_bias_mask (gotvr.ini)
 static ID3D12Resource *zTs[2] = {}; static u32 zW = 0, zH = 0;   // the depth plane, copied (R32, COPY_DEST between passes); 0.22.74 two: this tick's and the one before (AER)
 static ID3D12Resource *stB = nullptr, *zeroB = nullptr, *rbB = nullptr, *cbR = nullptr; static u32 *rbP = nullptr; static u8 *cbRP = nullptr;   /* 0.22.77 cbR: the rigid segments per set (1 KB each) */
 static bool tried = false, ready = false; static u32 setIdx = 0; static u64 nDisp = 0;
