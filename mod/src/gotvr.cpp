@@ -978,7 +978,7 @@ static void loadConfig() {
     g_cfg.histReset = GetPrivateProfileIntW(L"gotvr", L"history_reset", g_cfg.xr == 3 ? 1 : 0, ini);
     g_feedbackTrial.store(GetPrivateProfileIntW(L"gotvr",L"combat_feedback_trial",1,ini)!=0);
     spectator_game::limitComposition=GetPrivateProfileIntW(L"gotvr",L"desktop_mirror_30fps",1,ini)!=0;
-    g_recordSingleEye=GetPrivateProfileIntW(L"gotvr",L"desktop_mirror_single_eye",0,ini)!=0;
+    g_recordSingleEye=GetPrivateProfileIntW(L"gotvr",L"desktop_mirror_single_eye",1,ini)!=0;
     g_cfg.mirrorWide = GetPrivateProfileIntW(L"gotvr", L"desktop_mirror_widescreen", 1, ini)!=0;
     { const int mode = GetPrivateProfileIntW(L"gotvr", L"particle_upright_basis", 2, ini); psysbasis::on = mode >= 0 && mode <= 2 ? mode : 2; }   /* 0.22.241 default 2: the owner's setting, in every build */ // 0 native, 1 roll-free, 2 axial candidate; read only
     g_cfg.mirrorLeft = GetPrivateProfileIntW(L"gotvr", L"monitor_left_eye", 1, ini);

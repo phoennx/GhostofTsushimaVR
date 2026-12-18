@@ -47,6 +47,7 @@
 #include "afw_ticket_pair.h"
 static afw_ticket_pair::History afwTicketPairs;
 #include "afw_late_pick.h"
+#include "afw_gpu_wait.h"
 #include "afw_pacing.h"
 #include "afw_pose_signal.h"
 static afw_pacing::Lead afwLead;
@@ -299,13 +300,27 @@ static afw_layer_lease::Pick borrowAfwLayer(const afw_layer_lease::Source& a,u32
 }
 static Shown shown[2];   // what each eye's swapchain currently shows (declared pose/fov)
 
+static bool g_afwGpuWait = true;
+static u64 g_submitWaitGameFence = 0;
+static afw_gpu_wait::Stats g_afwGpuWaitStats{};
 static ID3D12GraphicsCommandList *beginCl() {
     ring = (ring + 1) % 3;
     // frame() established completion before entering this frame.
     alloc[ring]->Reset(); cl->Reset(alloc[ring], nullptr); return cl;
 }
 static bool submitCl() {
+    const u64 waitGameFence = g_submitWaitGameFence;
+    g_submitWaitGameFence = 0;
     const HRESULT closed=cl->Close();
+    if (waitGameFence && gameFence) {
+        const u64 nowDone = gameFence->GetCompletedValue();
+        if (afw_gpu_wait::shouldQueueWait(waitGameFence, nowDone)) {
+            queue->Wait(gameFence, waitGameFence);
+            ++g_afwGpuWaitStats.gpuWaits;
+        } else {
+            ++g_afwGpuWaitStats.alreadyDone;
+        }
+    }
     ID3D12CommandList *lists[]={cl};
     queue->ExecuteCommandLists(1,lists);
     ownVal[ring]=ownNext++;
@@ -837,7 +852,7 @@ using namespace afw_late_pick;
 static History history;
 static TimerWake wake;
 static u64 waits, adopted, waitUs, maxUs, onFence, overBudget, maxOverUs, futureSkipped;
-static u32 waitForDue(Context context,u64 start,u32 limit,XrTime display,XrDuration period) {
+static u32 waitForDue(Context context,u64 start,u32 limit,XrTime display,XrDuration period,bool gpuWait=false) {
     const u64 now=hostCpuUs(),deadline=start+limit;
     const u32 current=(u32)S->poseFrame;
     const u32 due=history.due(context,current,now);
@@ -864,6 +879,7 @@ static u32 waitForDue(Context context,u64 start,u32 limit,XrTime display,XrDurat
             ((S->afwDebug&16)!=0)!=context.fixedEye) break;
         const u64 done=gameFence->GetCompletedValue();
         if (done==UINT64_MAX) break;
+        const u64 readyLimit=afw_gpu_wait::fenceLimit(done,gpuWait);
         Scan scan;bool leftWorld=false;
         for (int e=0;e<(context.fixedEye?1:2);++e) for (int b=0;b<3;++b) {
             auto &slot=S->slot[e][b];
@@ -875,7 +891,7 @@ static u32 waitForDue(Context context,u64 start,u32 limit,XrTime display,XrDurat
             })) continue;
             if (ix>=GV_TEXCOUNT || !tex[ix]) continue;
             if (history.leftWorld(candidate,f,done,flags&GV_SLOT_FLAT,flags&GV_SLOT_THEATER)) leftWorld=true;
-            scan.consider(context,candidate,due,ticket,f,done,valid && dtex[ix]);
+            scan.consider(context,candidate,due,ticket,f,readyLimit,valid && dtex[ix]);
         }
         const u64 t=hostCpuUs();
         if (leftWorld || scan.ready || t>=deadline) break;
@@ -1003,7 +1019,7 @@ static void pickRuntime() {
     wchar_t ini[MAX_PATH]; swprintf(ini, MAX_PATH, L"%ls\\gotvr.ini", g_dir);
     obsView={};
     obsView.keepWide=GetPrivateProfileIntW(L"gotvr",L"obs_keep_recording_overscan",0,ini)!=0;
-    turboRequested=GetPrivateProfileIntW(L"gotvr",L"xr_turbo",0,ini)!=0;
+    turboRequested=GetPrivateProfileIntW(L"gotvr",L"xr_turbo",1,ini)!=0;
     turboEvenPacing=GetPrivateProfileIntW(L"gotvr",L"xr_even_pacing",0,ini)!=0;
     g_menuProjectionNonNative = (int)GetPrivateProfileIntW(L"gotvr", L"menu_projection_non_native", 2, ini);   // default 2: the owner's setting
     { wchar_t t[32]; GetPrivateProfileStringW(L"gotvr", L"index_grip_force_full", L"0.45", t, 32, ini); const float v = (float)_wtof(t); xin::gripForceFull = std::isfinite(v) && v >= 0.0f && v <= 1.0f ? v : 0.45f; }   // 0.22.250
@@ -1031,7 +1047,9 @@ static void pickRuntime() {
       logf("AFW: transparency composite %s (afw_trans_cover: where the game's transparent passes (45 .. 56) drew - smoke, mist, sparks, glows - this eye's own last render turned by rotation only, not the other eye's through the background's depth)", g_afwTrans ? "ON" : "off");
       if (!GetPrivateProfileStringW(L"gotvr", L"afw_late_v", L"", t, 32, ini)) { WritePrivateProfileStringW(L"gotvr", L"afw_late_warp", L"0", ini); WritePrivateProfileStringW(L"gotvr", L"afw_late_v", L"2", ini); }   // 0.18.9 off once
       g_srcOwn1 = GetPrivateProfileIntW(L"gotvr", L"afw_src_own_record", 0, ini) != 0 ? 1 : 0;   /* 0.18.59 */
-      g_afwMirrorNativeOnly = GetPrivateProfileIntW(L"gotvr", L"desktop_mirror_single_eye", 0, ini) != 0;
+      g_afwGpuWait = GetPrivateProfileIntW(L"gotvr", L"afw_gpu_wait", 1, ini) != 0;
+      logf("AFW: cross-process GPU fence wait %s (afw_gpu_wait: allows 1 in-flight AFW spatial frame via queue->Wait)", g_afwGpuWait ? "ON" : "off");
+      g_afwMirrorNativeOnly = GetPrivateProfileIntW(L"gotvr", L"desktop_mirror_single_eye", 1, ini) != 0;
       g_afwMatchGrid = GetPrivateProfileIntW(L"gotvr", L"afw_r3_match_grid", 1, ini) != 0;
       g_afwImageSpace = GetPrivateProfileIntW(L"gotvr", L"afw_r3_image_space", 1, ini) != 0;
       g_afwDepthPhase = GetPrivateProfileIntW(L"gotvr", L"afw_r3_depth_phase", 1, ini) != 0;
@@ -1515,11 +1533,18 @@ static void frame() {
     // begin must remain after xrWaitFrame because it clears this selection.
     borrowed_images::retire();
     if(ownFence && afwHudReaders.pending())afwHudReaders.retire(*S,ownFence->GetCompletedValue());
-    // Do not reset an allocator still executing after a slow GPU frame. Check
-    // before xrWaitFrame/acquiring any images so no OpenXR frame is left open.
+    // Do not reset an allocator still executing after a slow GPU frame. Wait on
+    // the GPU fence event briefly instead of a coarse Sleep(1) deferral, before
+    // xrWaitFrame/acquiring any images so no OpenXR frame is left open.
     if(ownFence && ownFence->GetCompletedValue()<ownVal[(ring+1)%3]) {
-        ++hostAllocatorDeferrals;
-        S->hostBeat=(LONG64)GetTickCount64(); Sleep(1); return;
+        const u64 need=ownVal[(ring+1)%3];
+        if(ownEv && SUCCEEDED(ownFence->SetEventOnCompletion(need, ownEv))) WaitForSingleObject(ownEv, 2);
+        if(ownFence->GetCompletedValue()<need) {
+            ++hostAllocatorDeferrals;
+            S->hostBeat=(LONG64)GetTickCount64(); return;
+        }
+        borrowed_images::retire();
+        if(afwHudReaders.pending())afwHudReaders.retire(*S,ownFence->GetCompletedValue());
     }
     static bool depthContinuous=false;
     const bool previousDepth=depthContinuous;
@@ -1616,6 +1641,7 @@ static void frame() {
         eyeblit::paperWhite>=40 && eyeblit::paperWhite<=1000);
     const float afwWhite=g_eyeBlit ? eyeblit::paperWhite : 0.0f;
     const auto afwFormat=g_eyeBlit ? DXGI_FORMAT_R10G10B10A2_UNORM : texFmt;
+    const bool afwPreparing=first_afw::device && !warpResourcesAvailable && S->mode==4;
     const bool lateAllowed=S->afwOn && g_afwLatePickUs && useGame && gameFresh && gameFence && views && headOk &&
         originTimeValid && fs.shouldRender && focused && beginResult==XR_SUCCESS && !haveEarly && warpResourcesAvailable &&
         dtex[0] && afwColorReady && !S->content[2] && transitionRead && !transition.phase;
@@ -1623,9 +1649,10 @@ static void frame() {
     u32 waitedTicket=0;
     if (lateAllowed) {
         const u32 limit=afw_late_pick::budget(g_afwLatePickUs,fs.predictedDisplayPeriod,frameWaitDone-frameCpuStart);
-        if (limit) waitedTicket=latepick::waitForDue(lateContext,frameWaitDone,limit,fs.predictedDisplayTime,fs.predictedDisplayPeriod);
+        if (limit) waitedTicket=latepick::waitForDue(lateContext,frameWaitDone,limit,fs.predictedDisplayTime,fs.predictedDisplayPeriod,g_afwGpuWait && !afwPreparing);
     } else if (latepick::history.ticket) {latepick::history={};latepick::wake={};}
     Shown cand[2][3]; u64 done = gameFence ? gameFence->GetCompletedValue() : 0;
+    const bool afwGpuWait = g_afwGpuWait && S->afwOn && useGame && gameFresh && gameFence && done != UINT64_MAX && !afwPreparing;
     // Inspect metadata without claiming GPU images in every rendering mode.
     // The chosen native pair or independent eye is borrowed and revalidated below.
     u32 observedFrame[2][3]{};
@@ -1635,7 +1662,8 @@ static void frame() {
         if(!gvRead(&src.seq,[&]{reservedTex=src.tex;}) || reservedTex>=GV_TEXCOUNT) return;
         u32 sourceSeq=0;
         bool got = gvRead(&src.seq, [&] { sourceSeq=(u32)src.seq; sl.tex = src.tex; sl.gen = src.gen; sl.fence = src.fence; sl.frame = src.frame; sl.pose = src.pose; memcpy(sl.fov, src.fov, 16); sl.flags = src.flags; sl.ticket = src.ticket; sl.dW = src.dW; sl.dH = src.dH; sl.dFrame = src.dFrame; sl.dNear = src.dNear; sx = S->slotX[e][b];if(sl.flags&GV_SLOT_CUT_VALID)o.surface=S->surface[e][b];sourceEpoch=S->slotEpoch[e][b];sourceOrigin=S->slotLocalOrigin[e][b]; });
-        if (got && sl.tex==reservedTex && sl.fence && sl.fence <= done && (LONG)sl.gen == texGen && sl.tex < GV_TEXCOUNT && tex[sl.tex]) { o.source={u32(e),u32(b),sourceSeq,sl.gen,sourceEpoch,sl.frame,sl.tex,sl.fence,sourceOrigin};o.valid = true;o.epoch=sourceEpoch;o.localOrigin=sourceOrigin; o.tex = sl.tex; o.frame = sl.frame; o.fence = sl.fence; o.pose = sl.pose; memcpy(o.fov, sl.fov, 16); o.flags = sl.flags; o.ticket = sl.ticket; o.dW = sl.dW; o.dH = sl.dH; o.dFrame = sl.dFrame; o.dNear = sl.dNear; o.raw = sx.raw; memcpy(o.ancO, sx.ancO, 12); memcpy(o.ancL, sx.ancL, 36); o.ancOk = sx.ancOk; o.rebFrame = sx.rebFrame; o.imgPose = sl.pose; memcpy(o.imgFov, sl.fov, 16); o.imgFrame = sl.frame; o.imgFlags = sl.flags; o.imgTicket = sl.ticket; o.grip[0] = sx.grip[0]; o.grip[1] = sx.grip[1]; o.gripOk = sx.gripOk;o.handsStill=sx.gripPad!=0; o.mvW = sx.mvW; o.mvH = sx.mvH; o.mvFrame = sx.mvFrame; o.guideMs = sx.guideMs; memcpy(o.guideJitter,sx.guideJitter,sizeof o.guideJitter); o.guideJitterValid=sx.guideJitterValid!=0; o.guideCutSerial=sx.guideCutSerial; }
+        const bool spatialAfw = got && sl.tex < GV_TEXCOUNT && !(sl.flags & (GV_SLOT_FLAT | GV_SLOT_THEATER | GV_SLOT_NATIVE)) && sl.dW && sl.dH && sl.dFrame == sl.frame && dtex[sl.tex];
+        if (got && sl.tex==reservedTex && afw_gpu_wait::allowSlot(sl.fence, done, afwGpuWait, spatialAfw) && (LONG)sl.gen == texGen && sl.tex < GV_TEXCOUNT && tex[sl.tex]) { o.source={u32(e),u32(b),sourceSeq,sl.gen,sourceEpoch,sl.frame,sl.tex,sl.fence,sourceOrigin};o.valid = true;o.epoch=sourceEpoch;o.localOrigin=sourceOrigin; o.tex = sl.tex; o.frame = sl.frame; o.fence = sl.fence; o.pose = sl.pose; memcpy(o.fov, sl.fov, 16); o.flags = sl.flags; o.ticket = sl.ticket; o.dW = sl.dW; o.dH = sl.dH; o.dFrame = sl.dFrame; o.dNear = sl.dNear; o.raw = sx.raw; memcpy(o.ancO, sx.ancO, 12); memcpy(o.ancL, sx.ancL, 36); o.ancOk = sx.ancOk; o.rebFrame = sx.rebFrame; o.imgPose = sl.pose; memcpy(o.imgFov, sl.fov, 16); o.imgFrame = sl.frame; o.imgFlags = sl.flags; o.imgTicket = sl.ticket; o.grip[0] = sx.grip[0]; o.grip[1] = sx.grip[1]; o.gripOk = sx.gripOk;o.handsStill=sx.gripPad!=0; o.mvW = sx.mvW; o.mvH = sx.mvH; o.mvFrame = sx.mvFrame; o.guideMs = sx.guideMs; memcpy(o.guideJitter,sx.guideJitter,sizeof o.guideJitter); o.guideJitterValid=sx.guideJitterValid!=0; o.guideCutSerial=sx.guideCutSerial; }
         o.valid=xr_local_origin::image(o.valid,(o.flags&GV_SLOT_FLAT)!=0,o.localOrigin,displayOrigin,originTimeValid);
         if(got&&sl.tex==reservedTex){observedFrame[e][b]=sl.frame;}
     };
@@ -1664,7 +1692,6 @@ static void frame() {
     // While the AFW worker owns its PSOs, continue showing complete menu
     // or native pairs. Alternate phases share pair tags despite being from
     // different instants. Neither may replace just one eye of the menu.
-    const bool afwPreparing=first_afw::device && !warpResourcesAvailable && S->mode==4;
     if(afwPreparing)for(auto& eye:cand)for(auto& image:eye)
         if(!(image.flags&(GV_SLOT_FLAT|GV_SLOT_THEATER|GV_SLOT_NATIVE)))image.valid=false;
     const bool afwWant = S->afwOn && useGame && views && dtex[0] && afwColorReady && !afwPreparing;
@@ -2332,7 +2359,8 @@ static void frame() {
                     afw::views(texGen, tex, dtex, afwFormat, mtex);
                     const float agree = S->afwAgree > 0.0f && S->afwAgree < 1.0f ? S->afwAgree : 0.03f;
                     afw::HSrc HS; const afw::HSrc *hsp = nullptr;   // 0.18.43 nh: the game's native hero layer for this eye with A's image (same fence)
-                    const afw_layer_lease::Source layerSource{(u32)texGen,sa.epoch,sa.imgFrame,(u32)afwA,sa.fence,done};
+                    const u64 layerDone = afwGpuWait && sa.fence > done ? sa.fence : done;
+                    const afw_layer_lease::Source layerSource{(u32)texGen,sa.epoch,sa.imgFrame,(u32)afwA,sa.fence,layerDone};
                     if(g_afwNativeHands && layOpen) {
                         const auto hero=borrowAfwLayer(layerSource,GV_LAYER_HERO,false,[](const GvLayer&){return true;});
                         if(hero.index>=0) {
@@ -2616,6 +2644,13 @@ static void frame() {
     const bool mirrorFlat=mirrorSource.valid && (mirrorSource.flags&(GV_SLOT_FLAT|GV_SLOT_THEATER));
     if(!deferMirror) spectator_host::captureEyes(c,pick,acq,afwA,mirrorFlat,
         useGame&&gameFresh&&!presentationHold&&!fgRepeat&&!first_steps_host::room.active,displayOrigin);
+    g_submitWaitGameFence = 0;
+    if (gameFence && done != UINT64_MAX) {
+        for (int e = 0; e < 2; ++e) if (pick[e].valid)
+            g_submitWaitGameFence = afw_gpu_wait::merge(g_submitWaitGameFence,
+                afw_gpu_wait::requiredFence(done, pick[e].fence, true));
+        if (g_submitWaitGameFence) ++g_afwGpuWaitStats.admitted;
+    }
     const bool headsetListQueued=submitCl();                            // work is on the queue BEFORE release (review #1)
     if(uiAcq) uiRetireFence=ownVal[ring];
     // submitCl can fail after execution. Never free a sampled HUD texture on
@@ -3466,6 +3501,13 @@ static void frame() {
                     afwLead.measured?afwLead.absErrorNs/afwLead.measured/1e6:0.,leadNs/1e6);
             }
             afwDelivery.resetWindow();afwLead.resetWindow();
+            if(g_afwGpuWaitStats.admitted){
+                logf("AFW GPU WAIT/5s: %llu in-flight AFW frames admitted (%llu queue->Wait, %llu already complete before submit)",
+                    (unsigned long long)g_afwGpuWaitStats.admitted,
+                    (unsigned long long)g_afwGpuWaitStats.gpuWaits,
+                    (unsigned long long)g_afwGpuWaitStats.alreadyDone);
+                g_afwGpuWaitStats={};
+            }
             if(depthRetained){
                 logf("AFW DEPTH/5s: %llu released depth images reused (exact repeat, no copy)",depthRetained);
                 depthRetained=0;
@@ -3574,6 +3616,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR cmd, int) {
     S->hostPid = GetCurrentProcessId(); logf("attached to game pid %u, mode %u", g_pid, S->mode);
     wrist::load(g_dir); fx::load(g_dir); key::load(g_dir);
     { wchar_t hi[MAX_PATH]; swprintf(hi, MAX_PATH, L"%ls\\gotvr.ini", g_dir); g_hdrEye8 = GetPrivateProfileIntW(L"gotvr", L"vr_hdr_eye_8bit", 1, hi) != 0; }   // 25 Nov (xreyeblit.h)   // v16 the wrist HUD settings (gotvr.ini, next to this exe)
+    {   // Keep the compositor host responsive when game worker threads saturate CPU cores
+        // and ensure sub-millisecond WaitForSingleObject/Sleep wake accuracy.
+        SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    }
+    struct TimerPeriodGuard {
+        typedef UINT(WINAPI *Fn)(UINT);
+        Fn end = nullptr;
+        TimerPeriodGuard() {
+            if (HMODULE mm = LoadLibraryW(L"winmm.dll")) {
+                Fn begin = (Fn)GetProcAddress(mm, "timeBeginPeriod");
+                Fn stop = (Fn)GetProcAddress(mm, "timeEndPeriod");
+                if (begin && stop && begin(1) == 0) end = stop;
+            }
+        }
+        ~TimerPeriodGuard() { if (end) end(1); }
+    } timerPeriodGuard;
     {   // v11 (BUG-69): the host's copies and the runtime's submission must not queue behind a GPU-bound game (playbook ch19
         // host starvation). WDDM GPU scheduling class: HIGH (4), else ABOVE_NORMAL (3).
         typedef LONG(APIENTRY * FnPrio)(HANDLE, int); S->hostGpuPrio = -1;
