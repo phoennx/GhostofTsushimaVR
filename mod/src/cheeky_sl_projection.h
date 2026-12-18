@@ -20,6 +20,12 @@ static bool bridgeAvailable() {
 // Streamline can drive DLSS without Cheeky. This shares the same native
 // evaluation boundary, never a second hook or an engine-owned buffer swap.
 static std::atomic<u64> motionCalls[2]{}, motionSwaps[2]{};
+static std::atomic<int> frameDeltaOn{1};
+struct HeroBiasTok { bool set=false; ID3D12Resource *was=nullptr; };
+using FnHeroBiasBefore = HeroBiasTok (*)(void *, void *, int, bool, bool);
+using FnHeroBiasAfter = void (*)(void *, const HeroBiasTok &, bool);
+static FnHeroBiasBefore heroBiasBefore = nullptr;
+static FnHeroBiasAfter heroBiasAfter = nullptr;
 static bool aerEnabled() {
     return g_cfg.xr==4 && !g_playFlat && !g_zSF && !g_afw.load() && mode.load()==1 &&
            mvfix::enabled.load() && mvfix::aerFix.load();
@@ -110,9 +116,45 @@ static bool matchesOutput(void *params,void *tagged) {
     void *output=nullptr;
     return reinterpret_cast<Get>(vt[8])(params,"Output",&output)==1u && output==tagged;
 }
+struct FrameDelta {
+    void *params=nullptr;
+    float was=0.f;
+    bool fixed=false;
+    FrameDelta(bool active,void *p,int eye) {
+        if(!active || !frameDeltaOn.load(std::memory_order_relaxed) || !p || (eye!=0 && eye!=1) ||
+           g_zPhase.load()>=0 || g_flatRender.load() || !readable(p,sizeof(void*)))return;
+        void **vt=*static_cast<void***>(p);
+        if(!vt || !readable(vt,15*sizeof(void*)) || !vt[6] || !vt[14])return;
+        using GetF=int(*)(void*,const char*,float*);
+        using SetF=void(*)(void*,const char*,float);
+        float ft=0.f;
+        if(((GetF)vt[14])(p,"FrameTimeDeltaInMsec",&ft)!=1)return;
+        LARGE_INTEGER qn{},qf{};
+        if(!QueryPerformanceFrequency(&qf) || qf.QuadPart<=0 || !QueryPerformanceCounter(&qn))return;
+        const double nowMs=(double)qn.QuadPart*1000.0/(double)qf.QuadPart;
+        static double lastEvMs[2]={0.0,0.0};
+        const double dms=lastEvMs[eye]>0.0 ? nowMs-lastEvMs[eye] : 0.0;
+        lastEvMs[eye]=nowMs;
+        if(dms>=2.0 && dms<=200.0) {
+            params=p; was=ft; fixed=true;
+            ((SetF)vt[6])(p,"FrameTimeDeltaInMsec",(float)dms);
+        }
+    }
+    ~FrameDelta() {
+        if(!fixed || !params)return;
+        void **vt=*static_cast<void***>(params);
+        using SetF=void(*)(void*,const char*,float);
+        if(vt && vt[6])((SetF)vt[6])(params,"FrameTimeDeltaInMsec",was);
+    }
+    FrameDelta(const FrameDelta &)=delete;
+    FrameDelta &operator=(const FrameDelta &)=delete;
+};
 struct Motion {
     void *params;
     ID3D12Resource *saved=nullptr;
+    ID3D12Resource *biasSaved=nullptr;
+    bool biasBound=false;
+    HeroBiasTok heroTok{};
     explicit Motion(void *p) : params(p) {}
     Motion(Evaluation &s,void *cmd,void *p) : params(p) {
         if (!s.motion || !aerActive() || s.sourceFrame!=frameCtr() ||
@@ -121,7 +163,11 @@ struct Motion {
         saved=mvfix::before(cmd,params,s.eye,false,true,nullptr,0,0,s.epoch);
         if(saved) motionSwaps[s.eye].fetch_add(1,std::memory_order_relaxed);
     }
-    ~Motion(){if(saved)mvfix::after(params,saved,true);}
+    ~Motion(){
+        if(heroTok.set && heroBiasAfter)heroBiasAfter(params,heroTok,true);
+        if(biasBound)mvfix::afterBias(params,biasSaved,true);
+        if(saved)mvfix::after(params,saved,true);
+    }
     Motion(const Motion &)=delete;
     Motion &operator=(const Motion &)=delete;
 };
@@ -154,7 +200,10 @@ static void afwGuides(const Evaluation& s,void* cmd,void* params,Motion& motion)
     if(resetEval)return;
     if(mode.load()==1 && mvApplyOk() && mvfix::enabled.load() && mvfix::moveBit.load())
         mvfix::markStreamline(cmd,params,s.eye,dep::scratch,dep::sw,dep::sh,dep::seq.load(),s.epoch,
-                             &motion.saved,trans::coverSeq.load()==dep::seq.load());
+                             &motion.saved,trans::coverSeq.load()==dep::seq.load(),
+                             &motion.biasSaved,&motion.biasBound);
+    if(heroBiasBefore)
+        motion.heroTok=heroBiasBefore(cmd,params,s.eye,motion.saved!=nullptr,true);
 }
 static u32 evaluate(void *cmd,void *handle,void *params,void *callback) {
     Evaluation *scope=current;
@@ -167,6 +216,7 @@ static u32 evaluate(void *cmd,void *handle,void *params,void *callback) {
             Motion restore(params);
             const u32 sequence=dep::seq.load();
             afwGuides(*scope,cmd,params,restore);
+            FrameDelta delta(scope->motion && afwGuidesActive(),params,scope->eye);
             auto run=[&]() {
                 if(!scope->projection)return original(cmd,handle,params,callback);
                 render_addons::AfwEvaluationScope afw(cmd,handle,params,scope->eye,scope->sourceFrame,scope->sourceEpoch,

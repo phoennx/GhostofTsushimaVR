@@ -153,7 +153,7 @@ static const char kCs[] =
     "cbuffer K : register(b0) { float4 cu, cv, cw, sz, prm, prm2, ou, ov, ow, su, sv, sw, pu, pv, pw; };\n"   // sz = W, H, 1/W, 1/H; prm = minPx, dNear, extra, apply; prm2.x = stats, .y = mode (0 AFW, 1 AER left, 2 AER right)
     "cbuffer R : register(b1) { float4 iv0, iv1, iv2, iv3, rg; float4 sa[14], sb[14], c0[14], c1[14], c2[14]; };\n"   // 0.22.77 rigidmv.h: inverse VP rows, (n, dMin, on, -), segments, their reprojections
     "Texture2D<float2> MV : register(t0); Texture2D<float> DZ : register(t1); Texture2D<float2> MVP : register(t2); Texture2D<float> DZP : register(t3);\n"
-    "RWTexture2D<float2> O : register(u0); RWBuffer<uint> ST : register(u1); RWTexture2D<uint> Z : register(u2);\n"
+    "RWTexture2D<float2> O : register(u0); RWBuffer<uint> ST : register(u1); RWTexture2D<uint> Z : register(u2); RWTexture2D<unorm float> B : register(u3);\n"
     "float2 camK(float4 a, float4 b, float4 c, float2 uv, float d, out bool ok) { float4 p = float4(uv, d, 1.0); float w = dot(p, c); ok = abs(w) > 1e-6;\n"
     "  return ok ? uv - float2(dot(p, a), dot(p, b)) / w : float2(0, 0); }\n"
     "float2 camAt(float2 uv, float d, out bool ok) { return camK(cu, cv, cw, uv, d, ok); }\n"
@@ -255,24 +255,28 @@ float2 afwHistory(float2 uv,float z,float2 mv,float2 delta,float motion2,out flo
     // unjittered motion or the projection used to subtract the camera.
     float2 at=float2(dot(pos,su),dot(pos,sv))/w-delta*sz.zw+ov.xy;
     if(!(all(at>=0) && all(at<1)))return mv;
-    int2 p=int2(at*sz.xy);
+    float2 atPx=at*sz.xy;
+    int2 p=int2(atPx);
     // Screen-space bars can animate every render. Do not import a
     // donor from either border or publish over a newly revealed row.
     if(p.y<ov.z || p.y>=sz.y-ov.z)return mv;
     float target=z*prm2.w/w;
+    float tol=.025*target;
     float donor=DZP.Load(int3(p,0));
+    bool stepped=false;
     // A moving foreground edge may project between the last covered
     // texel and the sky. Only when the nearest tap is farther away, try
     // the next tap of this footprint. Never step through an occluder.
-    [branch] if(donor>=0 && donor<.975*target && motion2>1) {
-        float2 off=at*sz.xy-(float2(p)+.5);
+    [branch] if(donor>=0 && donor<target-tol && motion2>1) {
+        float2 off=atPx-(float2(p)+.5);
         float2 mag=abs(off);
         if(max(mag.x,mag.y)<=.25)return mv;
         p+=mag.x>mag.y ? int2(sign(off.x),0) : int2(0,sign(off.y));
         if(p.x<0 || p.x>=int(sz.x) || p.y<ov.z || p.y>=sz.y-ov.z)return mv;
         donor=DZP.Load(int3(p,0));
+        stepped=true;
     }
-    if(!(abs(donor-target)<=.025*target))return mv;
+    if(!(abs(donor-target)<=tol))return mv;
     float2 center=(float2(p)+.5)*sz.zw;
     if(!(dot(float4(center,donor,1),pw)>1e-6))return mv;
     bool ok;float2 prev=MVP.Load(int3(p,0))-camK(pu,pv,pw,center,donor,ok);
@@ -281,6 +285,37 @@ float2 afwHistory(float2 uv,float z,float2 mv,float2 delta,float motion2,out flo
     // The displacements need not be identical (acceleration). Reject
     // unrelated surfaces and fade toward the native vector before cutoff.
     if(!ok || !(error2<.36*motion2))return mv;
+    // Occluder-safe 2x2 bilinear blend when the nearest tap is on the surface,
+    // avoiding nearest-texel stepping on thin/curved moving geometry.
+    [branch] if(!stepped) {
+        float2 atCenter=atPx-.5;
+        int2 first=int2(floor(atCenter));
+        float2 fracAt=frac(atCenter);
+        float2 sumPrev=0;float totalW=0;
+        [unroll] for(int j=0;j<2;++j) {
+            [unroll] for(int i=0;i<2;++i) {
+                float wt=(i?fracAt.x:1.0-fracAt.x)*(j?fracAt.y:1.0-fracAt.y);
+                if(wt<=0)continue;
+                int2 q=first+int2(i,j);
+                if(q.x<0 || q.x>=int(sz.x) || q.y<ov.z || q.y>=sz.y-ov.z)continue;
+                if(all(q==p)) { sumPrev+=prev*wt; totalW+=wt; continue; }
+                float zd=DZP.Load(int3(q,0));
+                if(!(abs(zd-target)<=tol))continue;
+                float2 qc=(float2(q)+.5)*sz.zw;
+                if(!(dot(float4(qc,zd,1),pw)>1e-6))continue;
+                bool qok;float2 qprev=MVP.Load(int3(q,0))-camK(pu,pv,pw,qc,zd,qok);
+                if(!qok)continue;
+                float2 qerr=qprev*sz.xy-delta;
+                if(!(dot(qerr,qerr)<.36*motion2))continue;
+                sumPrev+=qprev*wt;totalW+=wt;
+            }
+        }
+        if(totalW>1e-4) {
+            prev=sumPrev/totalW;
+            error=prev*sz.xy-delta;
+            error2=dot(error,error);
+        }
+    }
     float2 full=uv-mv-prev;
     if(!(all(full>=0) && all(full<1) &&
          min(full.y,uv.y)*sz.y>=ov.z && max(full.y,uv.y)*sz.y<sz.y-ov.z))return mv;
@@ -308,6 +343,7 @@ float2 afwHistory(float2 uv,float z,float2 mv,float2 delta,float motion2,out flo
     if(write) {
       Z[p]=Z[p] & ~(ou.w>0 ? 48u:16u);
       if(prm.w>.5)O[p]=MV.Load(int3(p,0));
+      if(prm.w>1.5)B[p]=0.0;
     }
     return;
   }
@@ -336,12 +372,53 @@ float2 afwHistory(float2 uv,float z,float2 mv,float2 delta,float motion2,out flo
   uint bits=Z[p];
   float coherent=0;
   [branch] if(prm.w>.5) {
+    float2 uv=(float2(p)+.5)*sz.zw;
     float2 result=mv;
+    bool noTrans=(ou.x<.5 || (bits&15u)==0);
     // Low four depth bits are meaningful only when this render measured
     // transparency. Leave those pixels with the engine's velocity.
-    [branch] if(valid && z>prm2.z && d2>prm2.y && (ou.x<.5 || (bits&15u)==0))
-      result=afwHistory((float2(p)+.5)*sz.zw,z,mv,delta,d2,coherent);
+    [branch] if(valid && z>prm2.z && d2>prm2.y && noTrans)
+      result=afwHistory(uv,z,mv,delta,d2,coherent);
+    // Analytical 2-tick rigid vectors for VR arms, hands, torso, legs and held weapons.
+    bool rig=false;
+    [branch] if(valid && noTrans && rg.z>.5 && z>rg.y) {
+      float4 q4=(2.0*uv.x-1.0)*iv0+(1.0-2.0*uv.y)*iv1+z*iv2+iv3;
+      if(abs(q4.w)>1e-12) {
+        float3 q=q4.xyz/q4.w; int bi=-1; float bk=1.0;
+        [loop] for(int s=0;s<(int)rg.x;++s) {
+          float3 a=sa[s].xyz, ab=sb[s].xyz-a, ap=q-a;
+          float L=dot(ab,ab); float t=L>1e-12 ? saturate(dot(ap,ab)/L) : 0.0;
+          float k=length(ap-ab*t)/max(sa[s].w,1e-6);
+          if(k<bk) { bk=k; bi=s; }
+        }
+        if(bi>=0) {
+          bool okr; float2 rm=camK(c0[bi],c1[bi],c2[bi],uv,z,okr);
+          float2 dest=uv-rm;
+          if(okr && all(isfinite(rm)) && all(dest>=0) && all(dest<1) &&
+             min(dest.y,uv.y)*sz.y>=ov.z && max(dest.y,uv.y)*sz.y<sz.y-ov.z) {
+            result=rm; rig=true;
+            float2 rdelta=(rm-cam)*sz.xy;
+            if(dot(rdelta,rdelta)>prm.x*prm.x)moved=true;
+          }
+        }
+      }
+    }
     O[p]=result;
+    [branch] if(prm.w>1.5) {
+      float bias=0.0;
+      if(valid && !rig && z>prm2.z && d2>prm2.y && noTrans && coherent<.85) {
+        float dist=saturate(2.0-2.0*prm2.z/z);
+        float speed=saturate((sqrt(d2)-.75)*.4);
+        bias=max(bias,speed*(1.0-coherent)*dist*.85);
+      }
+      if(ou.x>.5 && (bits&15u)!=0) {
+        float cov=float(bits&15u)/15.0;
+        float moveBoost=saturate((sqrt(d2)-.35)*.65);
+        float transWeight=max(moveBoost*.75,saturate((cov-.33)*1.5)*.55);
+        bias=max(bias,cov*transWeight);
+      }
+      B[p]=saturate(bias);
+    }
   }
   // Between-eye head and fabric detail can advance an output pixel
   // before motion merits a full visibility rejection. Carry a weaker
@@ -361,10 +438,12 @@ static CRITICAL_SECTION cs; static std::atomic<int> csInit{0}, csReady{0};   // 
 static ID3D12Device *dev = nullptr; static ID3D12RootSignature *rs = nullptr; static ID3D12PipelineState *pso = nullptr; static ID3D12DescriptorHeap *heap = nullptr; static u32 step = 0;
 // two vector images (a pass's result waits in one for this eye's evaluate while the next pass may already write the other); their states as recorded
 static ID3D12Resource *outT[2] = {}; static D3D12_RESOURCE_STATES outSt[2] = {D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON}; static u32 oW = 0, oH = 0; static DXGI_FORMAT oFmt = DXGI_FORMAT_UNKNOWN;
+static ID3D12Resource *biasT[2] = {}; static D3D12_RESOURCE_STATES biasSt[2] = {D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON};
+static std::atomic<int> &biasOn = g_mvBias;   // dlss_afw_bias_mask (gotvr.ini)
 static ID3D12Resource *zTs[2] = {}; static u32 zW = 0, zH = 0;   // the depth plane, copied (R32, COPY_DEST between passes); 0.22.74 two: this tick's and the one before (AER)
 static ID3D12Resource *stB = nullptr, *zeroB = nullptr, *rbB = nullptr, *cbR = nullptr; static u32 *rbP = nullptr; static u8 *cbRP = nullptr;   /* 0.22.77 cbR: the rigid segments per set (1 KB each) */
 static bool tried = false, ready = false; static u32 setIdx = 0; static u64 nDisp = 0;
-static const u32 kSets = 16, kSlots = 16, kSlotBytes = 128, kPerSet = 7, kNK = 60;
+static const u32 kSets = 16, kSlots = 16, kSlotBytes = 128, kPerSet = 8, kNK = 60;
 static Gate gate;
 static std::atomic<int> &enabled = g_mvFix; static float &rangeM = g_mvRangeM, &minPx = g_mvMinPx;   // gotvr.ini (read at start)
 // per second (the DLSSMV/s line)
@@ -390,7 +469,7 @@ static bool init(ID3D12Device *d) {
     if (FAILED(comp(kCs, sizeof kCs - 1, "mvfix", nullptr, nullptr, "main", "cs_5_0", 0, 0, &bl, &err))) { logf("DLSS AFW motion fix: shader compile failed (%s) -> off", err ? (const char *)err->GetBufferPointer() : "?"); if (err) err->Release(); return false; }
     if (err) err->Release();
     D3D12_DESCRIPTOR_RANGE rg[2]{}; rg[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV; rg[0].NumDescriptors = 4; rg[0].BaseShaderRegister = 0; rg[0].OffsetInDescriptorsFromTableStart = 0;
-    rg[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; rg[1].NumDescriptors = 3; rg[1].BaseShaderRegister = 0; rg[1].OffsetInDescriptorsFromTableStart = 4;
+    rg[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV; rg[1].NumDescriptors = 4; rg[1].BaseShaderRegister = 0; rg[1].OffsetInDescriptorsFromTableStart = 4;
     D3D12_ROOT_PARAMETER rp[3]{}; rp[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS; rp[0].Constants.ShaderRegister = 0; rp[0].Constants.Num32BitValues = kNK; rp[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     rp[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE; rp[1].DescriptorTable.NumDescriptorRanges = 2; rp[1].DescriptorTable.pDescriptorRanges = rg; rp[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     rp[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV; rp[2].Descriptor.ShaderRegister = 1; rp[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;   /* 0.22.77 rigidmv.h */
@@ -419,11 +498,13 @@ static bool tex(ID3D12Resource *&t, u32 w, u32 h, DXGI_FORMAT f, D3D12_RESOURCE_
 // Metadata and calibration can only describe the exact private allocations.
 static u64 afwInputGeneration=0;
 static bool targets(u32 w, u32 h, DXGI_FORMAT f) {
-    if (outT[0] && outT[1] && zTs[0] && zTs[1] && oW == w && oH == h && oFmt == f) return true;
+    if (outT[0] && outT[1] && biasT[0] && biasT[1] && zTs[0] && zTs[1] && oW == w && oH == h && oFmt == f) return true;
     ++afwInputGeneration;
-    for (auto &t : outT) if (t) { taa::bury(t); t = nullptr; } for (auto &t : zTs) if (t) { taa::bury(t); t = nullptr; }   // never freed while a frame in flight may use it
+    for (auto &t : outT) if (t) { taa::bury(t); t = nullptr; } for (auto &t : biasT) if (t) { taa::bury(t); t = nullptr; } for (auto &t : zTs) if (t) { taa::bury(t); t = nullptr; }   // never freed while a frame in flight may use it
     outSt[0] = outSt[1] = D3D12_RESOURCE_STATE_COMMON;
+    biasSt[0] = biasSt[1] = D3D12_RESOURCE_STATE_COMMON;
     bool ok = tex(outT[0], w, h, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON) && tex(outT[1], w, h, f, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)
+           && tex(biasT[0], w, h, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON) && tex(biasT[1], w, h, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON)
            && tex(zTs[0], w, h, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST) && tex(zTs[1], w, h, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
     if (!ok) { logf("DLSS AFW motion fix: images %ux%u failed -> off", w, h); return false; }
     oW = w; oH = h; oFmt = f; zW = w; zH = h; warmFor(90); logf("DLSS AFW motion fix: vector images %ux%u format %d, depth copy R32", w, h, (int)f); return true; }
@@ -552,12 +633,15 @@ static bool getImage(void *params, void **vt, const char *key, ID3D12Resource *&
     image=static_cast<ID3D12Resource *>(p);
     return true;
 }
-static void setMotion(void *params, void **vt, ID3D12Resource *image, bool sl) {
-    if (!sl) ((FnSetR)vt[1])(params,"MotionVectors",image);
+static void setImage(void *params, void **vt, const char *key, ID3D12Resource *image, bool sl) {
+    if (!sl) ((FnSetR)vt[1])(params,key,image);
     else {
         using Set = void (*)(void *,const char *,void *);
-        ((Set)vt[0])(params,"MotionVectors",static_cast<void *>(image));
+        ((Set)vt[0])(params,key,static_cast<void *>(image));
     }
+}
+static void setMotion(void *params, void **vt, ID3D12Resource *image, bool sl) {
+    setImage(params,vt,"MotionVectors",image,sl);
 }
 // Only the main full-grid evaluation can use the cinematic exception.
 static bool fullEvaluation(void *params, void **vt, ID3D12Resource *capturedDepth, unsigned w, unsigned h, bool sl, bool afw=false) {
@@ -673,7 +757,7 @@ static void afwEvaluated(u32 sequence,u32 generation,int eye,bool ok) {
     afwLast[0]=ok ? AfwEvalTick{sequence,generation,afwActiveRows,eye} : AfwEvalTick{};
 }
 static void markStreamline(void *cmd,void *params,int eye,ID3D12Resource *z,u32 w,u32 h,u32 sequence,u32 generation,
-                           ID3D12Resource **saved=nullptr,bool cover=false) {
+                           ID3D12Resource **saved=nullptr,bool cover=false,ID3D12Resource **biasSaved=nullptr,bool *biasBound=nullptr) {
     if(!cmd || !z || !generation || (unsigned)eye>1 || !enabled.load() || !moveBit.load() || !g_afw.load() ||
        !params || !readable(params,sizeof(void*)) || !csReady.load()) return;
     void **vt=*(void***)params;
@@ -724,6 +808,10 @@ static void markStreamline(void *cmd,void *params,int eye,ID3D12Resource *z,u32 
             (u32)p.cnt+1u==(u32)s.cnt && p.seq+1u==sequence && p.aerCamera==s.aerCamera &&
             p.aerEpoch==s.aerEpoch && p.aerCut==s.aerCut && p.letterboxRows==afwLast[0].rows &&
             afwLast[0].follows(sequence,generation,eye) && afwLast[1].follows(sequence-1u,generation,1-eye);
+        ID3D12Resource *existingBias=nullptr;
+        const bool hasBias=sum && biasSaved && biasBound &&
+            getImage(params,vt,"DLSS.Input.Bias.Current.Color.Mask",existingBias,true) && existingBias;
+        const bool wantBias=sum && biasOn.load() && biasSaved && biasBound && biasT[eye] && !hasBias;
         auto *gl=static_cast<ID3D12GraphicsCommandList*>(cmd);
         const u32 set=(setIdx++%kSets)*kPerSet;
         auto at=[&](u32 i){auto handle=heap->GetCPUDescriptorHandleForHeapStart();handle.ptr+=(SIZE_T)(set+i)*step;return handle;};
@@ -734,6 +822,7 @@ static void markStreamline(void *cmd,void *params,int eye,ID3D12Resource *z,u32 
         D3D12_UNORDERED_ACCESS_VIEW_DESC uv{};uv.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;
         ID3D12Resource* output=sum ? outT[eye] : nullptr;
         uv.Format=oFmt;dev->CreateUnorderedAccessView(output,nullptr,&uv,at(4));
+        uv.Format=DXGI_FORMAT_R8_UNORM;dev->CreateUnorderedAccessView(wantBias?biasT[eye]:nullptr,nullptr,&uv,at(7));
         uv.Format=DXGI_FORMAT_R32_UINT;dev->CreateUnorderedAccessView(write?z:nullptr,nullptr,&uv,at(6));
         uv.ViewDimension=D3D12_UAV_DIMENSION_BUFFER;uv.Buffer.NumElements=3;
         dev->CreateUnorderedAccessView(stB,nullptr,&uv,at(5));
@@ -748,8 +837,17 @@ static void markStreamline(void *cmd,void *params,int eye,ID3D12Resource *z,u32 
         // ou.w is local to the marker shader. Require the validated
         // alternating history and never override an explicit threshold.
         k[27]=sum && cover && minPx<=0.f ? s.nearM : 0.f;
+        {
+            float *R=(float*)(cbRP+(size_t)(set/kPerSet)*2048);
+            memset(R,0,(5+5*rigid::kSeg)*16);
+            if(sum && rigidOn.load() && s.rg.ok && s.rg.n>0 && s.rg.n<=rigid::kSeg) {
+                packRigid(s.rg,R);
+                nRigid++;
+            }
+            R[19]=(float)s.letterboxRows;
+        }
         if(sum) {
-            k[19]=1.f;k[21]=fmaxf(.16f,minPx*minPx);k[22]=.5f*k[17];
+            k[19]=wantBias?2.f:1.f;k[21]=fmaxf(.16f,minPx*minPx);k[22]=.5f*k[17];
             k[23]=p.nearM/s.nearM;k[24]=cover?1.f:0.f;
             // Intersection of this eye's current and previous picture
             // with the intervening eye. All three are validated full grids.
@@ -763,6 +861,7 @@ static void markStreamline(void *cmd,void *params,int eye,ID3D12Resource *z,u32 
             barrier(gl,mvCs[cur^1],D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             barrier(gl,zTs[cur^1],D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             barrier(gl,output,outSt[eye],D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            if(wantBias)barrier(gl,biasT[eye],biasSt[eye],D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         }
         barrier(gl,mvCs[cur],D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         barrier(gl,zTs[cur],D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -774,7 +873,7 @@ static void markStreamline(void *cmd,void *params,int eye,ID3D12Resource *z,u32 
         gl->SetDescriptorHeaps(1,hs);gl->SetComputeRootSignature(rs);gl->SetPipelineState(markerPso);
         auto gpu=heap->GetGPUDescriptorHandleForHeapStart();gpu.ptr+=(UINT64)set*step;
         gl->SetComputeRoot32BitConstants(0,sum?kNK:28,k,0);gl->SetComputeRootDescriptorTable(1,gpu);
-        gl->SetComputeRootConstantBufferView(2,cbR->GetGPUVirtualAddress());
+        gl->SetComputeRootConstantBufferView(2,cbR->GetGPUVirtualAddress()+(UINT64)(set/kPerSet)*2048);
         const u32 tile=write?8:128;
         gl->Dispatch((w+tile-1)/tile,(h+tile-1)/tile,1);
         if(write) {
@@ -804,6 +903,22 @@ static void markStreamline(void *cmd,void *params,int eye,ID3D12Resource *z,u32 
                 if(!announced[eye]++)
                     logf("AFW SL motion: validated two-tick object history %ux%u eye %d, frame %u",w,h,eye,(u32)s.cnt);
             } else setMotion(params,vt,motion,true);
+            if(wantBias) {
+                const D3D12_RESOURCE_STATES biasRead=gl->GetType()==D3D12_COMMAND_LIST_TYPE_DIRECT
+                    ? (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
+                    : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+                barrier(gl,biasT[eye],D3D12_RESOURCE_STATE_UNORDERED_ACCESS,biasRead);
+                biasSt[eye]=biasRead;
+                setImage(params,vt,"DLSS.Input.Bias.Current.Color.Mask",biasT[eye],true);
+                ID3D12Resource* checkBias=nullptr;
+                if(getImage(params,vt,"DLSS.Input.Bias.Current.Color.Mask",checkBias,true) && checkBias==biasT[eye]) {
+                    *biasSaved=existingBias;
+                    *biasBound=true;
+                    static unsigned announcedBias[2]{};
+                    if(!announcedBias[eye]++)
+                        logf("AFW SL bias: disocclusion/transparency current-color mask %ux%u eye %d",w,h,eye);
+                } else setImage(params,vt,"DLSS.Input.Bias.Current.Color.Mask",existingBias,true);
+            }
         }
         barrier(gl,mvCs[cur],D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
         barrier(gl,zTs[cur],D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
@@ -877,6 +992,7 @@ static ID3D12Resource *before(void *cmd, void *params, int eye, bool applyOk, bo
         D3D12_UNORDERED_ACCESS_VIEW_DESC ub{}; ub.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; ub.Format = DXGI_FORMAT_R32_UINT; ub.Buffer.NumElements = 24; dev->CreateUnorderedAccessView(stB, nullptr, &ub, at(5));
         if (!dummyZ) tex(dummyZ, 1, 1, DXGI_FORMAT_R32_UINT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
         const bool zOk = zPub && zW2 == oW && zH2 == oH; { D3D12_UNORDERED_ACCESS_VIEW_DESC uz{}; uz.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D; uz.Format = DXGI_FORMAT_R32_UINT; if (zOk || dummyZ) dev->CreateUnorderedAccessView(zOk ? zPub : dummyZ, nullptr, &uz, at(6)); }
+        { D3D12_UNORDERED_ACCESS_VIEW_DESC ubias{}; ubias.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D; ubias.Format = DXGI_FORMAT_R8_UNORM; dev->CreateUnorderedAccessView(nullptr, nullptr, &ubias, at(7)); }
         { const u64 t = GetTickCount64(); if (lastBefore && t - lastBefore > 500) warmFor(30); lastBefore = t; }   // a pause / loading / menu
         const bool warming = warm.load() > 0; if (warming) { warm--; nWarm++; }
         // 0.22.74 AER: the left tick only where its camera part differs from this eye's own (dlss_eye_chain 0); the right tick needs the left tick's copy (the
@@ -914,6 +1030,9 @@ static ID3D12Resource *before(void *cmd, void *params, int eye, bool applyOk, bo
 // after the evaluate: the game's vectors back on its parameters
 static void after(void *params, ID3D12Resource *orig, bool sl=false) {
     if (orig && params) setMotion(params,*(void ***)params,orig,sl);
+}
+static void afterBias(void *params, ID3D12Resource *orig, bool sl=false) {
+    if (params) setImage(params,*(void ***)params,"DLSS.Input.Bias.Current.Color.Mask",orig,sl);
 }
 #endif
 } // namespace mvfix

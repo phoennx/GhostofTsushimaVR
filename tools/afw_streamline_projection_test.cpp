@@ -57,11 +57,12 @@ namespace mvfix {
 static std::atomic<int> moveBit{0};
 static std::atomic<u64> moveSeq{UINT64_MAX};
 static bool fullEvaluation(void*,void**,void*,u32,u32,bool,bool){assert(false);return false;}
-static void markStreamline(void*,void*,int,void*,u32,u32,u32,u32,ID3D12Resource**,bool){assert(false);}
+static void markStreamline(void*,void*,int,void*,u32,u32,u32,u32,ID3D12Resource**,bool,ID3D12Resource** =nullptr,bool* =nullptr){assert(false);}
 static void afwEvaluated(u32,u32,int,bool){assert(false);}
 static std::atomic<int> enabled{1},aerFix{1};
 static ID3D12Resource *before(void*,void*,int,bool,bool,ID3D12Resource*,u32,u32,u32){assert(false);return nullptr;}
 static void after(void*,ID3D12Resource*,bool){assert(false);}
+static void afterBias(void*,ID3D12Resource*,bool){assert(false);}
 }
 #include "../mod/src/cheeky_sl_projection.h"
 static int resource,other;

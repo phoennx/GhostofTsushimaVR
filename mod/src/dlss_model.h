@@ -33,7 +33,7 @@ inline int activePreset(const OptionsV3 &v) {
 // DLLs, Performance/Ultra Performance and unknown hints cannot imply K.
 inline bool centerK(int hint, unsigned mode, unsigned major,unsigned minor) {
     if(hint==11)return supported(11,major,minor);
-    return hint==0 && (major==310 && minor>=3) && (mode==2 || mode==3 || mode==6);
+    return hint==0 && (major>310 || (major==310 && minor>=3)) && (mode==2 || mode==3 || mode==6);
 }
 // Direct NGX uses 0..5. Streamline reserves 0 for Off, and the game's
 // creation-key array stores hints in a third order (DLAA first).

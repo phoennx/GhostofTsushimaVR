@@ -31,8 +31,15 @@ struct ViewSample {
 struct NativePairs {
     using Rows = float[8][4];
 
-    void begin(Rows& rows, uint32_t before, unsigned eye, uint32_t epoch, bool compact=false) {
+    static inline float halton(unsigned i, unsigned base) {
+        float f = 1.f, r = 0.f;
+        while (i > 0u) { f /= float(base); r += f * float(i % base); i /= base; }
+        return r;
+    }
+
+    void begin(Rows& rows, uint32_t before, unsigned eye, uint32_t epoch, bool compact=false, unsigned haltonPhases=0) {
         if (eye > 1) return;
+        const unsigned targetPhases = haltonPhases > 8u ? (haltonPhases > 72u ? 72u : haltonPhases) : 0u;
         if (!entered || epoch != epochId || (haveTick && before != lastTick + 1u)) {
             if (entered) leave(rows);
             epochId = epoch;
@@ -45,8 +52,14 @@ struct NativePairs {
             if (!saved) {
                 std::memcpy(original,rows,sizeof original);
                 saved=true;
-                phase=(before+1u+unsigned(rowOffset))&7u;
-            } else phase=(phase+1u)&7u;
+                phaseCount=targetPhases;
+                phase=phaseCount ? 0u : ((before+1u+unsigned(rowOffset))&7u);
+            } else if (phaseCount != targetPhases) {
+                phaseCount=targetPhases;
+                phase=phaseCount ? 0u : ((before+1u+unsigned(rowOffset))&7u);
+            } else {
+                phase = phaseCount ? ((phase + 1u) % phaseCount) : ((phase + 1u) & 7u);
+            }
             // Latch at pair start. Affect the raster AND NGX lookup together.
             // Both read the same row even if the runtime changes between eyes.
             amplitude=compact?.85f:1.f;
@@ -93,18 +106,21 @@ struct NativePairs {
     bool measuring() const { return entered && rowOffset<0 && !refused; }
     bool active() const { return saved; }
     bool started() const { return entered; }
+    unsigned activePhases() const { return saved ? (phaseCount ? phaseCount : 8u) : 0u; }
 
 private:
     float amplitude=1.f;
     void set(Rows& rows,unsigned i) {
-        rows[i][0]=lastValue[i][0]=amplitude*original[phase][0];
-        rows[i][1]=lastValue[i][1]=amplitude*original[phase][1];
+        const float ox = phaseCount ? (halton(phase + 1u, 2u) - .5f) : original[phase][0];
+        const float oy = phaseCount ? (halton(phase + 1u, 3u) - .5f) : original[phase][1];
+        rows[i][0]=lastValue[i][0]=amplitude*ox;
+        rows[i][1]=lastValue[i][1]=amplitude*oy;
         changed[i]=true;
     }
     bool entered=false,haveTick=false,observed=false,refused=false,saved=false;
     bool changed[8]{};
     int rowOffset=-1;
-    unsigned phase=0,compared=0,seen=0;
+    unsigned phase=0,phaseCount=0,compared=0,seen=0;
     uint32_t epochId=0,lastTick=0,lastObserved=0,leftTick=0,candidates=~uint32_t(0);
     Rows original{};
     float lastValue[8][2]{};

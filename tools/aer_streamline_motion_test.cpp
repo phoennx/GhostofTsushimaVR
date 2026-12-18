@@ -13,7 +13,7 @@
 #include <cstdint>
 using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;
 using Microsoft::WRL::ComPtr;
-static std::atomic<int> g_mvFix{1},g_mvAer{1},g_mvRigid{0},g_mvSum{1},g_mvMoveBit{0},g_afw{0},g_zPhase{-1};
+static std::atomic<int> g_mvFix{1},g_mvAer{1},g_mvRigid{0},g_mvSum{1},g_mvMoveBit{0},g_mvBias{1},g_afw{0},g_zPhase{-1};
 static std::atomic<u32> g_renderEpoch{7};static std::atomic<u64> c_engineCuts{2};
 static u32 frame=40;static u32 frameCtr(){return frame;}
 static const u8* activeCamera=nullptr;static u64 camA(){return (u64)activeCamera;}
@@ -99,7 +99,7 @@ static u32 read(ID3D12Resource *p,bool swapped,unsigned rows=0,u32 outside=0){
     }
     D3D12_RANGE zero{};rb->Unmap(0,&zero);return expected;
 }
-struct Par{void**vt;ID3D12Resource *mv;};
+struct Par{void**vt;ID3D12Resource *mv,*bias=nullptr;};
 static void *vt[16]{};
 static void setMv(void *p,const char *name,ID3D12Resource *mv){need(!strcmp(name,"MotionVectors"),"parameter name");((Par*)p)->mv=mv;}
 static int getMv(void *p,const char *name,ID3D12Resource **mv){if(strcmp(name,"MotionVectors"))return 0;*mv=((Par*)p)->mv;return 1;}
@@ -171,6 +171,7 @@ static bool wrongDepth=false,allowWrite=true;
 static void *opaqueTable[16]{};
 static unsigned opaqueGet(void *p,const char *key,void **v) {
     if(!strcmp(key,"MotionVectors"))*v=static_cast<Par*>(p)->mv;
+    else if(!strcmp(key,"DLSS.Input.Bias.Current.Color.Mask")){*v=static_cast<Par*>(p)->bias;return *v?1:0;}
     else if(!strcmp(key,"Depth"))*v=wrongDepth?foreign.Get():dz.Get();
     else if(!strcmp(key,"Color"))*v=foreign.Get();
     else if(!strcmp(key,"Output"))*v=foreign.Get();
@@ -178,7 +179,9 @@ static unsigned opaqueGet(void *p,const char *key,void **v) {
     return 1;
 }
 static void opaqueSet(void *p,const char *name,void *mv) {
-    if(allowWrite)setMv(p,name,static_cast<ID3D12Resource*>(mv));
+    if(!allowWrite)return;
+    if(!strcmp(name,"DLSS.Input.Bias.Current.Color.Mask"))static_cast<Par*>(p)->bias=static_cast<ID3D12Resource*>(mv);
+    else setMv(p,name,static_cast<ID3D12Resource*>(mv));
 }
 static int getNumber(void*,const char *name,unsigned *v) {
     if(!strcmp(name,"Reset"))*v=resetFlag;
@@ -217,7 +220,7 @@ static void evaluateOne(int e,bool swap,unsigned rows=0,bool repeat=false) {
     auto n=consumed;
     auto test=[&] {
         need(evaluate(gl.Get(),&viewport,&p,nullptr)==expectedStatus,"original result forwarded");
-        need(consumed==++n && p.mv==expectedSource,"original restored on exit");
+        need(consumed==++n && p.mv==expectedSource && p.bias==nullptr,"original restored on exit");
     };
     test();
     if(repeat){expectedInside=expectedOutside;test();}

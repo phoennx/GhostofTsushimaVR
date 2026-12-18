@@ -198,6 +198,43 @@ static bool balancedPair(unsigned shift, bool sameFrame=false) {
     jit.leave(rows);
     return mask==255 && !std::memcmp(original,rows,sizeof rows);
 }
+static bool haltonQualityPair(unsigned shift, bool compact) {
+    Rows rows{},original{};
+    nativeTable(rows);std::memcpy(original,rows,sizeof rows);
+    aer_jitter::NativePairs jit;
+    const float radius=compact?.85f:1.f;
+    uint32_t seen[2]{};
+    float rasterX=0,rasterY=0;
+    for(unsigned f=0;f<120;++f) {
+        const unsigned eye=f&1u, before=500u+f, c=before+1u;
+        jit.begin(rows,before,eye,9,compact,18u);
+        if(!eye) {
+            rasterX=rows[(c+shift)&7u][0]; rasterY=rows[(c+shift)&7u][1];
+            jit.observe(rows,c,rasterX,rasterY);
+        } else {
+            rasterX=rows[(c+shift)&7u][0]; rasterY=rows[(c+shift)&7u][1];
+        }
+        if(f<48)continue;
+        if(!jit.active() || jit.activePhases()!=18u)return false;
+        const auto& evaluated=rows[c&7u];
+        if(evaluated[0]!=rasterX || evaluated[1]!=rasterY)return false;
+        bool matched=false;
+        for(unsigned k=0;k<18u;++k) {
+            const float hx=radius*(aer_jitter::NativePairs::halton(k+1u,2u)-.5f);
+            const float hy=radius*(aer_jitter::NativePairs::halton(k+1u,3u)-.5f);
+            if(std::fabs(rasterX-hx)<1e-6f && std::fabs(rasterY-hy)<1e-6f) {
+                seen[eye]|=1u<<k; matched=true; break;
+            }
+        }
+        if(!matched)return false;
+    }
+    if(seen[0]!=((1u<<18u)-1u) || seen[1]!=((1u<<18u)-1u))return false;
+    // Live switch back to 8 native rows restores original table offsets.
+    jit.begin(rows,620u,0,9,compact,0u);
+    if(jit.activePhases()!=8u)return false;
+    jit.leave(rows);
+    return !jit.active() && !std::memcmp(original,rows,sizeof rows);
+}
 static bool theatreMenu() {
     using aer_jitter::menuRaster;
     if(!menuRaster(true,false,false,false,false) || !menuRaster(false,true,false,false,false) ||
@@ -228,6 +265,7 @@ static bool theatreMenu() {
 int main() {
     if(!theatreMenu())return 3;
     if(!balancedPair(0)||!balancedPair(7)||!balancedPair(0,true)||!balancedPair(7,true))return 2;
+    if(!haltonQualityPair(0,true)||!haltonQualityPair(7,true)||!haltonQualityPair(0,false)||!haltonQualityPair(7,false))return 4;
     bool ok=cutBeforeNativeEffects() && cutBankParity() && cutsceneSequence(0);
     {
         // Both synchronized producers must reach the same startup and filter
