@@ -608,7 +608,7 @@ static float g_bowGripSlipCm = 8.0f;   /* 0.19.91 bow_grip_slip_cm: past this th
 static int g_bowArrowFollow = 0;   /* 0.19.80 bow_arrow_follow; 0.22.26 off and no longer read (owner: "get rid of ... learning the arrow"): it carried any NEW child entity near the game's right hand - this morning one on joint 637, the katana's */
 static int p25ExpOfMode(int m) { return m == 8 ? 0 : m == 5 ? 1 : m == 7 ? 3 : 2; }   /* 0.19.79 dlss_shadow_mode (an F8 step 5-8) -> the pass-25 mode; anything else = 6 */
 static float g_p25Mix = 0.0f;   /* 0.19.70 dlss_shadow_history_mix */ static int g_p25Exp = 0, g_p25Default = 3;   /* 0.19.68 dlss_shadow_history 0 (default) = step 7 for good */   /* 0.19.67 Ctrl+Alt+F8 steps 5-7: pass 25 with the engine's motion vectors / the engine's previous camera / no history */
-static int g_aerTold = 1, g_dlssFrameDelta = 1;   /* 0.22.75 dlss_frame_delta */   /* 0.22.74 dlss_aer_told_fix */ static std::atomic<int> g_mvAer{1};   /* 0.22.74 dlss_aer_object_fix (mvfix.h AER) */ static std::atomic<int> g_mvFix{1}, g_mvSum{1}, g_mvMoveBit{1}, g_mvRigid{1}, g_mvRigidHeld{1};   /* 0.22.77 dlss_rigid_hands; 0.22.115 dlss_rigid_held */ static float g_mvRangeM = 10.0f, g_mvMinPx = 0.0f;   /* 0.22.75 range 3 -> 10 m (faded out by 20), dead-band 0 = 2.5 px at 2160, dlss_afw_motion_sum */   /* 0.22.61 dlss_afw_motion_fix / _range_m / _min_px (mvfix.h) */
+static int g_aerTold = 1, g_dlssFrameDelta = 1;   /* 0.22.75 dlss_frame_delta */   /* 0.22.74 dlss_aer_told_fix */ static std::atomic<int> g_mvAer{1};   /* 0.22.74 dlss_aer_object_fix (mvfix.h AER) */ static std::atomic<int> g_mvFix{1}, g_mvSum{1}, g_mvMoveBit{1}, g_mvRigid{1}, g_mvRigidHeld{1};   /* 0.22.77 dlss_rigid_hands; 0.22.115 dlss_rigid_held */ static float g_mvRangeM = 20.0f, g_mvMinPx = 0.0f;   /* 0.22.75 range 20 m (faded out by 40), dead-band 0 = 2.5 px at 2160, dlss_afw_motion_sum */   /* 0.22.61 dlss_afw_motion_fix / _range_m / _min_px (mvfix.h) */
 static float g_fsrSharpIni = -1.0f;   /* 0.22.252 fsr_sharpness */ static int g_dlssSharpen = 0; static std::atomic<int> g_dlssEyeChain{0};   /* 0.19.99 eye chain OFF by default (v80: objects in one eye only, more jitter) */   /* 0.19.93 dlss_sharpen */
 // 0.22.27 t6 (owner, t5: "Get rid of lighting from foveated rendering anyways"; v82: distant camp lights / fires): passes that never get the shading-rate
 // image, whatever binds there. From the pass table 0x141210930 (decompiled callbacks): 26 = deferred lighting (main 0x609360 -> 0x663B90), 22 = the light
@@ -1086,11 +1086,12 @@ static void loadConfig() {
         // 0.22.75 dlss_frame_delta: alternate-eye / AFW - each eye's DLSS is told the time since that eye's previous evaluate (two ticks) instead of the game's 0 ms (1, 0 = the game's)
         if (!GetPrivateProfileStringW(L"gotvr", L"dlss_frame_delta", L"", q, 16, ini)) WritePrivateProfileStringW(L"gotvr", L"dlss_frame_delta", L"1", ini);
         g_dlssFrameDelta = GetPrivateProfileIntW(L"gotvr", L"dlss_frame_delta", 1, ini) ? 1 : 0;
-        // 0.22.75 (docs/AFW_MASTER_PLAN.md Phase 2): full to 10 m, faded out by 20 m (3 m is a first-person heuristic; enemies stand at 3-10 m); the dead-band 2.5 px at 2160
-        GetPrivateProfileStringW(L"gotvr", L"dlss_afw_motion_range_m", L"10", q, 16, ini); { const float v = (float)_wtof(q); g_mvRangeM = std::isfinite(v) && v >= 0.2f && v <= 100.0f ? v : 10.0f; }
+        // Full to 20 m, faded out by 40 m (afwHistory validates depth + velocity agreement so distant moving enemies stay clean); dead-band 2.5 px at 2160
+        GetPrivateProfileStringW(L"gotvr", L"dlss_afw_motion_range_m", L"20", q, 16, ini); { const float v = (float)_wtof(q); g_mvRangeM = std::isfinite(v) && v >= 0.2f && v <= 100.0f ? v : 20.0f; }
         GetPrivateProfileStringW(L"gotvr", L"dlss_afw_motion_min_px", L"0", q, 16, ini); { const float v = (float)_wtof(q); g_mvMinPx = std::isfinite(v) && v >= 0.0f && v <= 20.0f ? v : 0.0f; }
         // 0.22.75 dlss_afw_motion_sum (Phase 2): the other eye's previous tick's object motion added instead of this tick's doubled (1; 0 = doubled as before)
         g_mvSum = GetPrivateProfileIntW(L"gotvr", L"dlss_afw_motion_sum", 1, ini) ? 1 : 0; g_mvRigid = GetPrivateProfileIntW(L"gotvr", L"dlss_rigid_hands", 1, ini) ? 1 : 0;   /* 0.22.77 */ g_mvRigidHeld = GetPrivateProfileIntW(L"gotvr", L"dlss_rigid_held", 1, ini) ? 1 : 0;   /* 0.22.115 */
+        mvfix::biasOn = GetPrivateProfileIntW(L"gotvr", L"dlss_afw_bias_mask", 1, ini) ? 1 : 0;
         // 0.22.75 afw_moving_bit (docs/AFW_MASTER_PLAN.md Phase 3): what moves on its own is marked in the depth sent to the host - its warp never fills it from this eye's older image
         g_mvMoveBit = GetPrivateProfileIntW(L"gotvr", L"afw_moving_bit", 1, ini) ? 1 : 0; }
       { wchar_t q[8]; if (!GetPrivateProfileStringW(L"gotvr", L"dlss_sharpen", L"", q, 8, ini)) WritePrivateProfileStringW(L"gotvr", L"dlss_sharpen", L"0", ini); g_dlssSharpen = GetPrivateProfileIntW(L"gotvr", L"dlss_sharpen", 0, ini) ? 1 : 0; }   /* 0.19.93 */
@@ -3476,6 +3477,11 @@ static void menuTick(bool flat) {
         if (announcements++<4) logf("DLSS menu: calibrated mono background jitter, one native offset per frame (radius 0.85)");
     }
 }
+// 0.22.74 (docs/DLSS_STEREO_PLAN.md 3.2, audit B3 / B15): the Halton phase count from the quality mode (8 x (output / render)^2: Quality 18, Balanced 24,
+// Performance 32, DLAA 8) unless dlss_jitter_phases sets one; the scale measured again when the game makes its DLSS feature again or the render size changes
+static std::atomic<int> autoPhases{0}, remeasure{0};
+static int phases() { const int a = autoPhases.load(); return g_dlssJitPhases > 0 ? g_dlssJitPhases : a > 0 ? a : 18; }
+static int phasesFor(unsigned w, unsigned ow) { if (w < 64 || ow < w) return 0; const double r = (double)ow / (double)w; int n = (int)lround(8.0 * r * r); return n < 8 ? 8 : n > 72 ? 72 : n; }
 static void beginAerNative(int eye, bool sameFrame=false) {
     const bool afw=g_afw.load()!=0;
     const int route=afw ? (g_afwFixedEye ? 3 : 2) : int(sameFrame);
@@ -3489,23 +3495,42 @@ static void beginAerNative(int eye, bool sameFrame=false) {
     const bool compact=sl ? (slCenterK.load() && (slMode==2 || slMode==3)) :
                             ngxTemporalK.load(std::memory_order_relaxed);
     // Alternating AFW advances the native eight-row table on every tick,
-    // so each K history used only its even or odd half. Pair table rows
+    // so each history used only its even or odd half. Pair table rows
     // before rasterization, leaving both camera passes and de-jitter intact.
+    // On modern Streamline DLSS, pair for all presets/modes (decoupled from
+    // K's 0.85 excursion shrink) and use scale-matched Halton phases (e.g. 18
+    // for DLSS Quality) through the engine's own table.
     // Fixed AFW already samples all eight rows on its single source eye.
     if (g_dlssJitPairs || (!afw && !sameFrame && !g_aerTold) || (sameFrame && !compact) ||
         gameUpMethod.load(std::memory_order_relaxed)==2 || !S ||
-        (afw && (!compact || sameFrame || g_afwFixedEye)) || !havePair ||
+        (afw && ((!sl && !compact) || sameFrame || g_afwFixedEye)) || !havePair ||
         !active() || !hostFresh() || !S->imagesOk || S->gameRefuse) { leaveAerNative(); return; }
+    unsigned haltonPhases = 0;
+    if (afw && !g_afwFixedEye && g_dlssJitPhases != 8) {
+        const int *rsz = rsOv ? rsOv : (g_base && readable(g_base + RVA_RSIZE, 8) ? reinterpret_cast<const int *>(g_base + RVA_RSIZE) : nullptr);
+        int computed = 0;
+        if (sl) {
+            const unsigned outW = unsigned((slOptionsKey.load() >> 16) & 0xffffu);
+            if (rsz && rsz[0] >= 64 && outW > (unsigned)rsz[0]) computed = phasesFor((unsigned)rsz[0], outW);
+        } else {
+            computed = autoPhases.load();
+        }
+        if (computed > 8) haltonPhases = (unsigned)computed;
+    }
     const bool wasActive=aerNative.active();
     // The native right view is re-entered in the same tick. It consumes the
     // left view's table directly. AER instead repeats that phase next tick.
     // K tests at both 1288 and 1472 -> 2208: reduce excursion before raster,
     // never change just the upscaler offset or scale a projection twice.
-    aerNative.begin(nativeRows(),static_cast<u32>(counter()),static_cast<unsigned>(eye),g_renderEpoch.load(),compact);
+    aerNative.begin(nativeRows(),static_cast<u32>(counter()),static_cast<unsigned>(eye),g_renderEpoch.load(),compact,haltonPhases);
     aerPairsApplied.store(aerNative.active(),std::memory_order_relaxed);
     if (!wasActive && aerNative.active()) {
         static unsigned announcements=0;
-        if(announcements++<6) logf("DLSS %s: calibrated native jitter; both eyes sample the same eight game offsets, one per pair (radius %.2f)",afw?"AFW":sameFrame?"native stereo":"AER",compact?.85:1.0);
+        const unsigned nPh = aerNative.activePhases();
+        if (announcements++<6) {
+            if (nPh > 8) logf("DLSS %s: calibrated native-table jitter; both eyes share %u Halton phases, one per pair (radius %.2f)",afw?"AFW":sameFrame?"native stereo":"AER",nPh,compact?.85:1.0);
+            else logf("DLSS %s: calibrated native jitter; both eyes sample the same eight game offsets, one per pair (radius %.2f)",afw?"AFW":sameFrame?"native stereo":"AER",compact?.85:1.0);
+        }
     }
 }
 static void observeAerNative(float jx,float jy,aer_jitter::NativePairs& sequence=aerNative) {
@@ -3517,11 +3542,6 @@ static void observeAerNative(float jx,float jy,aer_jitter::NativePairs& sequence
 static float orig[8][4]; static bool origOk = false, wrote = false;   // 0.19.59 the game's own table, kept before the first write and put back when the pairing is switched off live (Ctrl+Alt+F8)
 static void putBack(const char *why) { if (origOk && wrote && !tabOv) { for (int r = 0; r < 8; r++) memcpy(row(r), orig[r], 16); wrote = false; logf("dlss: %s - the game's own jitter table put back", why); } }
 static void reset() { lastCnt = onAt = 0x7FFFFFFF; pair = 0; hx[0] = hx[1] = hy[0] = hy[1] = 0; state = 0; kx = ky = 0; nCal = nBadCal = 0; nRaw = 0; mW = mH = 0; ph[0] = ph[1] = 0; }
-// 0.22.74 (docs/DLSS_STEREO_PLAN.md 3.2, audit B3 / B15): the Halton phase count from the quality mode (8 x (output / render)^2: Quality 18, Balanced 24,
-// Performance 32, DLAA 8) unless dlss_jitter_phases sets one; the scale measured again when the game makes its DLSS feature again or the render size changes
-static std::atomic<int> autoPhases{0}, remeasure{0};
-static int phases() { const int a = autoPhases.load(); return g_dlssJitPhases > 0 ? g_dlssJitPhases : a > 0 ? a : 18; }
-static int phasesFor(unsigned w, unsigned ow) { if (w < 64 || ow < w) return 0; const double r = (double)ow / (double)w; int n = (int)lround(8.0 * r * r); return n < 8 ? 8 : n > 72 ? 72 : n; }
 // the game thread, at the eye's projection (hSlot43): jx / jy = the game's own P20 / P21 jitter -> ox / oy = the jitter to use
 static void project(int eye, float jx, float jy, float &ox, float &oy) {
     ox = jx; oy = jy; if (eye < 0 || eye > 1) return;
@@ -3753,7 +3773,7 @@ static bool mvApplyOk() { return g_afw.load() && g_dlssEyeChain.load() && !g_afw
 static bool mvAerOk() { return !g_afw.load() && g_mvAer.load() != 0; }   // 0.22.74 alternate-eye without AFW (mvfix.h AER)
 static bool mvWanted() { return g_cfg.xr == 4 && g_zPhase.load() < 0 && mvfix::enabled.load() != 0 && (mvApplyOk() || mvfix::meas.load() || mvAerOk()); }
 } // namespace dlss
-namespace hbm { struct Tok { bool set = false; ID3D12Resource *was = nullptr; }; static Tok before(void *cmd, void *params, int e, bool mvOurs); static void after(void *params, const Tok &t); }   // 0.22.184 (0.22.179) N-DLSS-M (dlsshm.h)
+namespace hbm { struct Tok { bool set = false; ID3D12Resource *was = nullptr; }; static Tok before(void *cmd, void *params, int e, bool mvOurs, bool sl = false); static void after(void *params, const Tok &t, bool sl = false); }   // 0.22.184 (0.22.179) N-DLSS-M (dlsshm.h)
 namespace dlss {
 static u32 evalOne(void *cmd, void *h, void *params, void *cb, int e) {
     const bool afwContext=GetCurrentThreadId()==t_tick.load() && g_cfg.xr==4 && g_afw.load() && g_cur.valid && g_cur.afwRender && !g_cur.flat;
@@ -4126,14 +4146,23 @@ static int submitSlConstants(const void *raw,const void *frame,const void *vp,co
             if(first)last=result==0 ? Cut{tick,epoch,options,eye,serial,success} : Cut{};
             return result;
         }
-        if(last.eye!=1-eye || last.tick+1u!=tick || last.epoch!=epoch || last.serial!=serial ||
-           last.options!=options || last.success+1u!=nSlEyeOk[1-eye].load())
-            return oSetConst(raw,frame,target);
+        const bool mirrorCut=last.eye==1-eye && last.tick+1u==tick && last.epoch==epoch &&
+            last.serial==serial && last.options==options && last.success+1u==nSlEyeOk[1-eye].load();
+        const u64 prevStamp=slEvalStamp[eye].load();
+        const u32 ageMs=(prevStamp && (prevStamp>>32)==options) ? ((u32)GetTickCount64()-(u32)prevStamp) : 0u;
+        const bool staleEye=ageMs>250u && ageMs<600000u;
+        if(!mirrorCut && !staleEye)return oSetConst(raw,frame,target);
         SlFrameV2 local;memcpy(&local,raw,sizeof local);local.reset=1;
         const int result=oSetConst(&local,frame,target);
-        static unsigned noted=0;
-        if(!result && ++noted<=8)
-            logf("AFW SL: cut %llu reset on other viewport, eye %d frame %u",serial,eye,tick);
+        if(!result) {
+            if(mirrorCut) {
+                static unsigned noted=0;
+                if(++noted<=8)logf("AFW SL: cut %llu reset on other viewport, eye %d frame %u",serial,eye,tick);
+            } else {
+                static unsigned staleNoted=0;
+                if(++staleNoted<=8)logf("AFW SL: eye %d history %u ms stale -> reset viewport at frame %u",eye,ageMs,tick);
+            }
+        }
         return result;
     }
     if(!raw || !frame || !g_aerTold || g_zPhase.load()>=0 || !slModern.load() ||
@@ -37415,6 +37444,14 @@ static DWORD WINAPI worker(void *) {
     }
     if (g_cfg.xr && g_cfg.xr != 4) dlss::install(); // stock FG gate also covers legacy mono/alternate-eye modes
     if (g_cfg.xr == 4) {
+        dlss::sl_fovea::frameDeltaOn.store(g_dlssFrameDelta, std::memory_order_relaxed);
+        dlss::sl_fovea::heroBiasBefore = [](void *cmd, void *params, int eye, bool mvOurs, bool sl) -> dlss::sl_fovea::HeroBiasTok {
+            const hbm::Tok t = hbm::before(cmd, params, eye, mvOurs, sl);
+            return {t.set, t.was};
+        };
+        dlss::sl_fovea::heroBiasAfter = [](void *params, const dlss::sl_fovea::HeroBiasTok &t, bool sl) {
+            hbm::after(params, hbm::Tok{t.set, t.was}, sl);
+        };
         dlss::mode = g_cfg.dlssMode == 3 ? 0 : g_cfg.dlssMode; dlss::install();   // SR remapping still obeys dlss_per_eye; stock FG gate always installed
         dlss::fsr::install();   // 0.22.252 the game's FSR per eye (passes through unless the per-eye chain is on and the game runs FSR)
         regov::report();

@@ -79,8 +79,20 @@ static bool sized(u32 w, u32 h) {
     mw = w; mh = h; logf("DLSSHM: masks %ux%u (R8) per eye, two previous each", w, h); return true; }
 // struct Tok: declared in gotvr.cpp before the evaluate hook
 typedef int (*FnGetR)(void *, const char *, ID3D12Resource **); typedef void (*FnSetR)(void *, const char *, ID3D12Resource *);
+static bool getImg(void *params, void **vt, const char *key, ID3D12Resource *&out, bool sl) {
+    if (!sl) return vt[9] && ((FnGetR)vt[9])(params, key, &out) == 1;
+    typedef int (*FnGetV)(void *, const char *, void **);
+    void *p = nullptr;
+    if (!vt[8] || ((FnGetV)vt[8])(params, key, &p) != 1) return false;
+    out = static_cast<ID3D12Resource *>(p);
+    return true;
+}
+static void setImg(void *params, void **vt, const char *key, ID3D12Resource *img, bool sl) {
+    if (!sl) { if (vt[1]) ((FnSetR)vt[1])(params, key, img); }
+    else if (vt[0]) { typedef void (*FnSetV)(void *, const char *, void *); ((FnSetV)vt[0])(params, key, static_cast<void *>(img)); }
+}
 // the evaluate (render thread), right before oNgxEval for eye e
-static Tok before(void *cmd, void *params, int e, bool mvOurs) {   // mvOurs: the "MotionVectors" parameter is mvfix's own output (NON_PIXEL_SHADER_RESOURCE, this - previous in uv)
+static Tok before(void *cmd, void *params, int e, bool mvOurs, bool sl = false) {   // mvOurs: the "MotionVectors" parameter is mvfix's own output (NON_PIXEL_SHADER_RESOURCE, this - previous in uv)
     Tok t; const int md = mode.load(); if (e < 0 || e > 1) return t; nEval++;
     if (!md || (md == 3 && e != 0) || (md == 4 && e != 1)) { nOff++; prevValid[e] = false; return t; }   // research 3 / 4: the left / right eye only (a paired A/B inside one capture)
     if (!cmd || !params || !readable(params, 8)) { nBadParams++; return t; } void **vt = *(void ***)params; if (!vt || !readable(vt, 16 * 8)) { nBadParams++; return t; }
@@ -95,7 +107,7 @@ static Tok before(void *cmd, void *params, int e, bool mvOurs) {   // mvOurs: th
     if (nh::repFrame.load() != frameCtr()) { nOldTick++; prevValid[e] = false; return t; }   // no hero draw this tick (AER, a probe tick, no set)
     if (nh::eyeA != e) { nOtherEye++; prevValid[e] = false; return t; }
     const u32 w = (u32)nh::twDesc.Width, h = nh::twDesc.Height;
-    ID3D12Resource *zs = nullptr; ((FnGetR)vt[9])(params, "Depth", &zs);
+    ID3D12Resource *zs = nullptr; getImg(params, vt, "Depth", zs, sl);
     DXGI_FORMAT zf = DXGI_FORMAT_UNKNOWN;
     if (zs) { const D3D12_RESOURCE_DESC zd = zs->GetDesc();
         if (zd.Width != w || zd.Height != h) { if (!sizeLogged.exchange(true)) logf("DLSSHM: DLSS's depth is %llux%u (format %d), the twin %ux%u - refused, no mask (audit 1921 note 7)", (unsigned long long)zd.Width, zd.Height, (int)zd.Format, w, h); nSize++; prevValid[e] = false; return t; }
@@ -103,7 +115,7 @@ static Tok before(void *cmd, void *params, int e, bool mvOurs) {   // mvOurs: th
     if (zf == DXGI_FORMAT_UNKNOWN) nNoOccl++;
     if (md == 5) zf = DXGI_FORMAT_UNKNOWN;   // the negative control: all 1 - no test needed
     if (!sized(w, h)) { nSize++; return t; }
-    ID3D12Resource *mv = nullptr; const bool wantPrev = md == 2 || md == 3 || md == 4; if (wantPrev && mvOurs) ((FnGetR)vt[9])(params, "MotionVectors", &mv);
+    ID3D12Resource *mv = nullptr; const bool wantPrev = md == 2 || md == 3 || md == 4; if (wantPrev && mvOurs) getImg(params, vt, "MotionVectors", mv, sl);
     if (wantPrev && !mv) nNoReproj++;
     const auto& tag=nh::rasterTag;
     const float x=nh::rasterA[0]*w*.5f,y=-nh::rasterA[1]*h*.5f;
@@ -145,11 +157,11 @@ static Tok before(void *cmd, void *params, int e, bool mvOurs) {   // mvOurs: th
     barrier(gl, mask[e], D3D12_RESOURCE_STATE_UNORDERED_ACCESS, (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)); maskSt[e] = (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     barrier(gl, stB, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE); gl->CopyBufferRegion(rbB, 0, stB, 0, 64); barrier(gl, stB, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     prevValid[e]=current; prevCur[e]=wr; history[e]={tag,{x,y}};
-    ID3D12Resource *was = nullptr; const bool hadOld = ((FnGetR)vt[9])(params, kName, &was) == 1;
-    ((FnSetR)vt[1])(params, kName, mask[e]); ID3D12Resource *chk = nullptr;
-    if (((FnGetR)vt[9])(params, kName, &chk) == 1 && chk == mask[e]) { t.set = true; t.was = hadOld ? was : nullptr; nSet++; } else nSetFail++;
+    ID3D12Resource *was = nullptr; const bool hadOld = getImg(params, vt, kName, was, sl);
+    setImg(params, vt, kName, mask[e], sl); ID3D12Resource *chk = nullptr;
+    if (getImg(params, vt, kName, chk, sl) && chk == mask[e]) { t.set = true; t.was = hadOld ? was : nullptr; nSet++; } else nSetFail++;
     return t; }
-static void after(void *params, const Tok &t) { if (!t.set || !params) return; void **vt = *(void ***)params; ((FnSetR)vt[1])(params, kName, t.was); }
+static void after(void *params, const Tok &t, bool sl = false) { if (!t.set || !params) return; void **vt = *(void ***)params; setImg(params, vt, kName, t.was, sl); }
 static void log10s() {
     static u64 lastAt = 0; const u64 now = GetTickCount64(); if (lastAt && now - lastAt < 9500) return; lastAt = now;   // called every second
     static u64 l[13]; const u64 c[13] = {nEval.load(), nSet.load(), nOff.load(), nNoTwin.load(), nOldTick.load(), nOtherEye.load(), nNoOccl.load(), nSize.load(), nNoInit.load(), nSetFail.load(), nNoPrev.load(), nBadParams.load(), nNoReproj.load()};

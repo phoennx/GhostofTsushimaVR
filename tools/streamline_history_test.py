@@ -154,6 +154,7 @@ int main(){
     model(10,10,false);check(!hist1(),"model changed with same dimensions revokes history");
     model(13,-1,false);dlssMinor=5;model(12,12,false);model(13,13,false);
     model(0,-1,false);v3.preset[1]=0;model(0,-1,true);
+    check(dlss_model::centerK(0,3,311,0) && dlss_model::centerK(0,3,400,0),"future DLSS major versions keep centerK");
     v3.mode=1;model(0,-1,false);
     v3.mode=3; model(11,11,true);fresh();
     g_zPhase=-1;g_afw=0;g_dlssJitPairs=0;jit::aerPairsApplied=true;
@@ -187,6 +188,12 @@ int main(){
         if(evaluate)run(e,0,7);
     };
     afwTick(0,true,true,true);afwTick(1,false,false,true);afwTick(0,false,false,false);
+    // A pause/stall >250 ms on an eye without an engine cut resets its stale viewport.
+    now+=300;
+    afwTick(1,false,false,true);
+    afwTick(0,false,false,true);
+    afwTick(1,false,false,false);
+    afwTick(0,false,false,false);
     afwTick(1,true,true,true);afwTick(0,false,false,true);afwTick(1,false,false,false);
     afwTick(0,false,true,true);afwTick(1,false,false,false); // not a camera cut
     afwTick(0,true,true,true);afwTick(1,false,true,true);afwTick(0,false,false,false);
@@ -248,6 +255,32 @@ int main(){
         g_afwFixedEye=0;
     }
     ngxTemporalK=false;jit::beginAerNative(0);check(!jit::aerNative.started(),"legacy DLSS AFW untouched");
+    // Streamline AFW Quality uses 18 Halton phases for K (0.85 radius) and pairs non-K 310+ presets (1.0 radius).
+    ngxH1=nullptr;ngxH0=nullptr;g_dlssJitPairs=0;g_afw=1;g_zPhase=-1;g_dlssJitPhases=0;
+    memcpy(v3.id,opts.type,16);v3.version=3;
+    size[0]=size[1]=2560;v3.mode=3;v3.width=v3.height=3840;dlssMajor=310;dlssMinor=5;
+    for(int preset : {11,10}) {
+        model(preset,preset,preset==11);fresh();
+        const float radius=preset==11?.85f:1.f;
+        uint32_t seen[2]{};
+        for(unsigned f=0;f<120;++f) {
+            const int eye=f&1;
+            jit::beginAerNative(eye);++counter;
+            const float *r=jit::row(counter&7u);
+            if(!eye)jit::observeAerNative(2*r[0]/size[0],2*r[1]/size[1]);
+            if(f>=48) {
+                check(jit::aerPairsApplied.load() && jit::aerNative.activePhases()==18u,"AFW SL Quality 18 Halton phases");
+                const auto q=jit::row(counter);
+                for(unsigned k=0;k<18u;++k) {
+                    const float hx=radius*(aer_jitter::NativePairs::halton(k+1u,2u)-.5f);
+                    const float hy=radius*(aer_jitter::NativePairs::halton(k+1u,3u)-.5f);
+                    if(std::fabs(q[0]-hx)<1e-6f && std::fabs(q[1]-hy)<1e-6f)seen[eye]|=1u<<k;
+                }
+            }
+        }
+        check(seen[0]==((1u<<18u)-1u) && seen[1]==((1u<<18u)-1u),"both AFW SL eyes sample all 18 Quality Halton phases");
+        jit::leaveAerNative();
+    }
     ngxTemporalK=true;g_dlssJitPairs=3;jit::beginAerNative(0);check(!jit::aerNative.started(),"manual AFW row-only untouched");
     ngxH1=nullptr;ngxH0=nullptr;ngxTemporalK=false;
     g_cfg.xr=0;check(!perEye(),"flat mode never enables per-eye constants");
