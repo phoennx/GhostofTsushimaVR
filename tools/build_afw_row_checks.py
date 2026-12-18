@@ -28,7 +28,7 @@ for name in ('afw_fixed_eye_test', 'afw_motion_test', 'afw_pose_signal_test', 'a
                     '--compiler', str(args.compiler.resolve()), '--output', str(out / name)],
                    check=True, env=env)
 for name in ('afw_pacing_test', 'afw_ticket_pair_test', 'afw_late_pick_test',
-             'afw_layer_lease_test', 'afw_layer_view_test', 'afw_trace_test',
+             'afw_gpu_wait_test', 'afw_layer_lease_test', 'afw_layer_view_test', 'afw_trace_test',
              'afw_live_policy_test', 'afw_seed_row_test', 'afw_row_gpu_test',
              'afw_depth_extent_gpu_test', 'afw_footprint_gpu_test'):
     exe = out / (name + '.exe')

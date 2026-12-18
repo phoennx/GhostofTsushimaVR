@@ -917,7 +917,7 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
           if (!hOn && tRun && hasB) tp[35] = g_afwHandsOwnM;   /* 0.18.45 hprm.w afw_hands_own_m: this eye's own hands (AER-like) */   /* 0.18.43 nh: hP..hT, hprm, hprm2 */
           static_assert(sizeof(float) * (kConsts + 40) <= 512, "tprm + tprm2 + tprm3 + the hero layer's camera fit the block"); memcpy(cbPtr + cbo + sizeof(float) * kConsts, tp, sizeof tp); } /* 0.18.39 tprm.y = the splat range (afw_mv_splat_range_m), tprm2.x = the range the temporal source replaces the other eye's warp in (afw_mv_other_range_m), tprm2.y = this eye's own image (afw_mv_object_range_m), tprm2.z = how much nearer the other eye's warp may be beyond tprm2.y and the temporal source still wins (afw_mv_far_depth_ratio, 0 = any) */ const D3D12_GPU_VIRTUAL_ADDRESS cba = cbuf->GetGPUVirtualAddress() + cbo;
         D3D12_RESOURCE_BARRIER br[5]; int nb = 0;
-        br[nb++] = barrier(a.colour, D3D12_RESOURCE_STATE_COMMON, (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));   /* 0.18.10 the splat (compute) reads it too */ br[nb++] = barrier(a.depth, D3D12_RESOURCE_STATE_COMMON, (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));   /* 0.18.12 rubric 3.5: the resolve (a pixel shader) reads A's depth too - DA, and DS when there is no B */
+        br[nb++] = barrier(a.colour, D3D12_RESOURCE_STATE_COMMON, r3lean ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));   /* 0.18.10 the splat (compute) reads it too; lean R3 reads it in PS only */ br[nb++] = barrier(a.depth, D3D12_RESOURCE_STATE_COMMON, (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));   /* 0.18.12 rubric 3.5: the resolve (a pixel shader) reads A's depth too - DA, and DS when there is no B */
         if (hasB) { br[nb++] = barrier(b.colour, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); br[nb++] = barrier(b.depth, D3D12_RESOURCE_STATE_COMMON, (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)); }   /* 0.18.56 audit 2119 FIX 1: resolve 3's seedvs reads B's depth in the VERTEX stage - non-pixel too, always (was: only with the temporal source) */
         if (tRun) br[nb++] = barrier(b.mv, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);   // 0.18.32 W2 (0.18.65: only when the temporal passes run)
         c->ResourceBarrier(nb, br);
@@ -934,7 +934,10 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
           if (r3lean) nEmSkip++;   // 0.18.65 audit 0121 note 9c: lean resolve 3 reads no edge mask
           else if (ek.tex == emLast.tex && ek.fence == emLast.fence && !memcmp(ek.k, emLast.k, sizeof ek.k)) nEmReuse++;   // 0.18.14 A's mask is already in emT
           else { c->SetComputeRootDescriptorTable(10, gpuAt(kEUav)); c->SetPipelineState(psoEm); c->Dispatch((a.cam.dW + 15) / 16, (a.cam.dH + 15) / 16, 1); emLast = ek; } }   // 0.18.12 the edge mask (before the splat: it reads the attach bits)
-        D3D12_RESOURCE_BARRIER ub{}; ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ub.UAV.pResource = nullptr; c->ResourceBarrier(1, &ub);
+        // On lean R3, only psoClr ran (writing CNT[0..23]); seed passes do not
+        // touch CNT, so defer a targeted cnt UAV barrier until right before ps3
+        // instead of emitting a full-GPU nullptr UAV stall here.
+        if (!r3lean) { D3D12_RESOURCE_BARRIER ub{}; ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ub.UAV.pResource = nullptr; c->ResourceBarrier(1, &ub); }
         if (qh && tsPtr[slot]) c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0 + 2);
         // 0.18.63 R3-7 (GPU gate): resolve 3 without the hero layer reads neither the splat map nor the temporal source (xrafw3.inc ps3 reads the map
         // only for the layer's own texels) - both skipped (-1.7..1.9 and -1.4..1.7 ms at 2816); every other path as before
@@ -955,14 +958,26 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
             c->SetPipelineState(psoTSplat); c->Dispatch((b.cam.dW + 7) / 8, (b.cam.dH + 7) / 8, 1); c->ResourceBarrier(1, &tb);
             c->SetPipelineState(psoTIdx); c->Dispatch((b.cam.dW + 7) / 8, (b.cam.dH + 7) / 8, 1); c->ResourceBarrier(1, &tb); }
         // 3. the resolve into this eye's kept result
+        const bool r3on=r3will; // One decision for preparation and resolve, even on allocation failure.
+        const bool r3b = r3on && r3BenchReq && r3BenchReady();
+        const bool batchSeeds = r3on && !r3b;
         D3D12_RESOURCE_BARRIER odb = barrier(outD[e], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        D3D12_RESOURCE_BARRIER mb[6] = {barrier(mapT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE), ob, odb, barrier(emT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)}; int nmb = 4;
-        if (mtT && miT) { mb[nmb++] = barrier(mtT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); mb[nmb++] = barrier(miT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); } c->ResourceBarrier(nmb, mb);   // 0.18.32
+        D3D12_RESOURCE_BARRIER mb[8]; int nmb = 0;
+        mb[nmb++] = ob; mb[nmb++] = odb;
+        if (!r3lean) {
+            mb[nmb++] = barrier(mapT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            mb[nmb++] = barrier(emT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            if (mtT && miT) { mb[nmb++] = barrier(mtT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); mb[nmb++] = barrier(miT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE); }
+        }
+        if (batchSeeds) {
+            mb[nmb++] = barrier(r3::seed[0], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            mb[nmb++] = barrier(r3::seed[1], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        }
+        c->ResourceBarrier(nmb, mb);   // 0.18.32
         const D3D12_CPU_DESCRIPTOR_HANDLE rtv[2] = {rtvAt(e), rtvAt(2 + e)}; c->OMSetRenderTargets(2, rtv, FALSE, nullptr);
         D3D12_VIEWPORT vp{0, 0, (float)W, (float)H, 0, 1}; D3D12_RECT sc{0, 0, (LONG)W, (LONG)H}; c->RSSetViewports(1, &vp); c->RSSetScissorRects(1, &sc);
         const bool pyr = !self && g_afwHolePyr && (mode & 1) == 0 && afwpy::ready(W, H);   /* 0.18.45 tint mode (afwdebug 1): the pyramid off, the hole reasons shown */   // 0.18.36 the hole pyramid after this resolve (its holes marked alpha 0)
         if (qh && tsPtr[slot]) c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0 + 4);   // 0.18.54 R3-1: the temporal source ends here; 4 -> 5 = resolve 3's seed draws (+ the resolve's setup)
-        const bool r3on=r3will; // One decision for preparation and resolve, even on allocation failure.
         if (!self && g_afwResolve==3 && !r3on) {
             if (!psoR3 || !psoS3) r3::nNoPso++; else if (!hasB) r3::nNoB++; else if (!r3::rebase) r3::nNoRebase++; else r3::nNoTargets++; }
         if (r3on) {   // the two seed passes: A then B forward into the half-size maps (tables 3 / 8 = B's / A's depth are set below the same way)
@@ -979,8 +994,8 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
                 if(indexed)c->DrawIndexedInstanced(6*columns,rows,0,0,0);
                 else c->DrawInstanced(6*columns,rows,0,0);
             };
-            const bool r3b = r3BenchReq && r3BenchReady(); if (r3b) { r3BenchReq = false; r3bHalf = true; c->EndQuery(r3bq, D3D12_QUERY_TYPE_TIMESTAMP, 0); }   // 0.18.65 the bench: each seed pass 16 x (idempotent: clear + draw), the real one is the 16th
-            for (int si = 0; si < 2; si++) for (int rep = 0; rep < (r3b ? 16 : 1); rep++) { ID3D12Resource *st = r3::seed[si]; D3D12_RESOURCE_BARRIER sb = barrier(st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET); c->ResourceBarrier(1, &sb);
+            if (r3b) { r3BenchReq = false; r3bHalf = true; c->EndQuery(r3bq, D3D12_QUERY_TYPE_TIMESTAMP, 0); }   // 0.18.65 the bench: each seed pass 16 x (idempotent: clear + draw), the real one is the 16th
+            for (int si = 0; si < 2; si++) for (int rep = 0; rep < (r3b ? 16 : 1); rep++) { ID3D12Resource *st = r3::seed[si]; D3D12_RESOURCE_BARRIER sb = barrier(st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET); if (!batchSeeds) c->ResourceBarrier(1, &sb);
                 D3D12_CPU_DESCRIPTOR_HANDLE rh = r3::rtv->GetCPUDescriptorHandleForHeapStart(); rh.ptr += (SIZE_T)si * r3::rtvSz; c->ClearRenderTargetView(rh, z4, 0, nullptr); c->ClearDepthStencilView(dsh, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
                 c->OMSetRenderTargets(1, &rh, FALSE, &dsh); const u32 dw = si ? b.cam.dW : a.cam.dW, dh = si ? b.cam.dH : a.cam.dH; const u32 wb = g_r3Policy.disabled | (indexed?0u:afw_seed_row::linear) | (si ? 8192u : 0u) | (a.cam.heroBit ? 2048u : 0u) | (b.cam.heroBit ? 4096u : 0u);
                 if (g_afwR3Grid == 3) {   // 0.18.74 owner B: the mixed mesh - the coarse pass (4) without the foreground's cells, then the fine pass (2) inside them
@@ -991,7 +1006,17 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
                     const u32 G3 = g_afwR3Grid == 4 ? 4u : 2u;
                     const u32 gw = (dw + G3 - 1) / G3, gh = (dh + G3 - 1) / G3;
                     drawRows(gw,gh); }
-                std::swap(sb.Transition.StateBefore, sb.Transition.StateAfter); c->ResourceBarrier(1, &sb); if (r3b && rep == 15) c->EndQuery(r3bq, D3D12_QUERY_TYPE_TIMESTAMP, (UINT)(1 + si)); }
+                if (!batchSeeds) { std::swap(sb.Transition.StateBefore, sb.Transition.StateAfter); c->ResourceBarrier(1, &sb); } if (r3b && rep == 15) c->EndQuery(r3bq, D3D12_QUERY_TYPE_TIMESTAMP, (UINT)(1 + si)); }
+            D3D12_RESOURCE_BARRIER postSeed[3]; int nPostSeed = 0;
+            if (batchSeeds) {
+                postSeed[nPostSeed++] = barrier(r3::seed[0], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+                postSeed[nPostSeed++] = barrier(r3::seed[1], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            }
+            if (r3lean) {
+                D3D12_RESOURCE_BARRIER ub{}; ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; ub.UAV.pResource = cnt;
+                postSeed[nPostSeed++] = ub;
+            }
+            if (nPostSeed) c->ResourceBarrier(nPostSeed, postSeed);
             c->OMSetRenderTargets(2, rtv, FALSE, nullptr); c->RSSetViewports(1, &vp); c->RSSetScissorRects(1, &sc); }
         const bool r2 = !r3on && !self && g_afwResolve == 2 && psoR2 != nullptr; if (r2) { nResolve2++; static bool told = false; if (!told) { told = true; logf("AFW: resolve 2 (afw_resolve 2) - the gather resolve draws the warped eye (no hole pyramid, no edge AA)"); } } else if (!self && g_afwResolve == 2 && !psoR2) { static bool told2 = false; if (!told2) { told2 = true; logf("AFW: afw_resolve 2 asked but its pipeline is missing - resolve 1"); } }   /* 0.18.49 resolve 2 (afw_resolve 2): the gather resolve instead of resolve 1 - same inputs, the splat map as its march hint */
         key.resolved=r3on?3:r2?2:1;trace[e].actual=key.resolved;
@@ -1030,13 +1055,21 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
             c->SetComputeRootDescriptorTable(2, gpuAt(2 * a.tex)); c->SetComputeRootDescriptorTable(4, gpuAt(kOutSrv + (u32)e)); c->SetComputeRootDescriptorTable(7, gpuAt(kCnt));
             c->SetPipelineState(psoId); c->Dispatch((W + 7) / 8, (H + 7) / 8, 1);
             std::swap(ot.Transition.StateBefore, ot.Transition.StateAfter); c->ResourceBarrier(1, &ot); }
-        mb[0] = barrier(mapT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); mb[1] = barrier(emT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); { int n2 = 2; if (mtT && miT) { mb[n2++] = barrier(mtT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); mb[n2++] = barrier(miT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); } c->ResourceBarrier(n2, mb); }
-        // the counters to this slot's readback buffer (read when the slot comes round again)
-        D3D12_RESOURCE_BARRIER cb2 = barrier(cnt, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE); c->ResourceBarrier(1, &cb2);
+        D3D12_RESOURCE_BARRIER post[12]; int nPost = 0;
+        if (!r3lean) {
+            post[nPost++] = barrier(mapT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            post[nPost++] = barrier(emT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            if (mtT && miT) { post[nPost++] = barrier(mtT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); post[nPost++] = barrier(miT, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); }
+        }
+        // the counters to this slot's readback buffer (read when the slot comes round again),
+        // batched with source/output state restoration into one barrier call
+        post[nPost++] = barrier(cnt, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
+        for (int i = 0; i < nb; i++) { std::swap(br[i].Transition.StateBefore, br[i].Transition.StateAfter); post[nPost++] = br[i]; }
+        std::swap(ob.Transition.StateBefore, ob.Transition.StateAfter); std::swap(odb.Transition.StateBefore, odb.Transition.StateAfter);
+        post[nPost++] = ob; post[nPost++] = odb;
+        c->ResourceBarrier(nPost, post);
         c->CopyBufferRegion(rb[slot], countOffset(wk), cnt, 0, 32); if (wk == 0) c->CopyBufferRegion(rb[slot], 64, cnt, 32, 64); rbUsed[slot][wk] = true;   /* 0.18.53 CNT[8..15] resolve 3's classes (other eye's warp only) */
-        cb2 = barrier(cnt, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); c->ResourceBarrier(1, &cb2);
-        for (int i = 0; i < nb; i++) std::swap(br[i].Transition.StateBefore, br[i].Transition.StateAfter); c->ResourceBarrier(nb, br);
-        std::swap(ob.Transition.StateBefore, ob.Transition.StateAfter); std::swap(odb.Transition.StateBefore, odb.Transition.StateAfter); D3D12_RESOURCE_BARRIER bk[2] = {ob, odb}; c->ResourceBarrier(2, bk);
+        D3D12_RESOURCE_BARRIER cb2 = barrier(cnt, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS); c->ResourceBarrier(1, &cb2);
         if (qh && tsPtr[slot]) { c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0 + kTs - 1); c->ResolveQueryData(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0, kTs, tsRb[slot], (UINT64)wk * kTs * 8); tsUsed[slot][wk] = true; }
         memcpy(capK[e], k, sizeof k); capKOk[e] = true;
         lastKey[e] = key; nWarps++; if (!self) nOtherWarps++; if (hasB) nOwnSrc++;
