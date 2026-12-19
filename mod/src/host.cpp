@@ -1292,6 +1292,7 @@ static XrRect2Di screenRect(u32 w, u32 h, bool crop) {   // the part of the game
 // #runtime-owns-pacing / XR-005: one wait, one prediction, declare what you rendered; the declared pose stays the rendered one).
 #include "xroverlay.h"
 #include "xrgauge.h"   // v16 the wrist gauge (WRIST_HUD.md W2)
+#include "xrskip.h"    // the cutscene hold-to-skip ring
 #include "xrfx.h"
 
 #include "xrafw.h"     // 0.17.0 AFW - alternate frame warping
@@ -2090,6 +2091,7 @@ static void frame() {
         afwInteractive && !practiceTitle,(u32)imageEpoch,displayOrigin);
     u32 ovIdx = 0; const bool ovAcq = ovNeed && acquire(ov::sc, ovIdx);   // v13 overlay
     u32 gaIdx = 0; const bool gaAcq = !presentationHold && !skipTheatreHud && useGame && wrist::shownNow && (wrist::mode & 2) && gauge::want(ovNow, wrist::gcfg.low) && !gauge::sc.broken && acquire(gauge::sc, gaIdx);   // v16 W2: our own gauge
+    u32 skIdx = 0; const bool skAcq = useGame && skipring::want(ovNow) && !skipring::sc.broken && acquire(skipring::sc, skIdx);
     const bool fxPlay = useGame && shown[0].valid && !(shown[0].flags & GV_SLOT_THEATER);
     u32 fxIdx = 0; const bool fxAcq = fx::want(ovNow, fxPlay) && !fx::sc.broken && acquire(fx::sc, fxIdx);   // v17
     u32 bgIdx[2]={}; bool bgAcq[2]={};
@@ -2105,6 +2107,7 @@ static void frame() {
     first_steps_panel::record(practicePanel,c,ring);
     const bool ovWritten = ovAcq && ov::record(c, ov::sc.img[ovIdx], ring, ovNow);
     if (gaAcq) gauge::record(c, gauge::sc.img[gaIdx], ring, ovNow, wrist::gcfg.low);
+    if (skAcq) skipring::record(c, skipring::sc.img[skIdx], ring);
     afw_hud::KeyRegion hudRegion{};
     // The faint corner of the game's quest backdrop ends at the monitor
     // border. A moving quad exposes this hard edge against the scene.
@@ -2668,6 +2671,7 @@ static void frame() {
     const bool haveWrist=wrReleased || (reuseParts && partsStamp.wrist);
     const bool haveWorld=wuiReleased || (reuseParts && wuiN);
     if (gaAcq) { release(gauge::sc); gauge::haveImage = true; }
+    if (skAcq) { release(skipring::sc); skipring::haveImage = true; }
     if (fxAcq) { release(fx::sc); fx::haveImage = fxRecorded; }
     if(ovAcq){
         ov::haveImage=release(ov::sc)&&ovWritten;
@@ -3143,6 +3147,13 @@ static void frame() {
             gq.pose.orientation.w = 1; gq.pose.position = {0.0f, -0.24f, -0.8f}; gq.size = XrExtent2Df{0.22f,0.22f};
             layers[nLayers++] = (XrCompositionLayerBaseHeader *)&gq;
         }
+    }
+    XrCompositionLayerQuad skq{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    if (useGame && skipring::cur && skipring::haveImage && skipring::sc.everReleased && layerOk && nLayers < g_maxLayers) {   // the hold-to-skip ring, below the view's centre
+        skq.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT; skq.space = viewSp; skq.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+        skq.subImage.swapchain = skipring::sc.sc; skq.subImage.imageRect = {{0, 0}, {(int32_t)skipring::N, (int32_t)skipring::N}};
+        skq.pose.orientation.w = 1; skq.pose.position = {0.0f, -0.22f, -1.0f}; skq.size = {0.08f, 0.08f};
+        layers[nLayers++] = (XrCompositionLayerBaseHeader *)&skq;
     }
     bool fadeSubmitted=false;
     XrCompositionLayerQuad fq{XR_TYPE_COMPOSITION_LAYER_QUAD};

@@ -16,7 +16,8 @@
 #define GV_WUI_INVESTIGATE 16u   // kinds 12 through 15 are configured marker classes
 // 54: append the final AFW render joints, with the lifetime of their source image.
 // 55: the grappling hook's reticle (grappleSeq / grapple, drawn by the world spark overlay).
-#define GV_VERSION 55u   // 33: 0.22.186 / host 0.18.61 R3-3 the grips each eye image's hands were posed from (GvSlotX::grip / gripOk; guide 4.7, rule 2's rigid move); 32: 32: 0.22.183 / host 0.18.55 R3-2 each eye image's raw XR pose and its world anchor (GvSlot::raw / ancO / ancL / ancOk - afwmotion.h); 31: 0.22.157 / host 0.18.32 W2 each eye image's motion vectors (mvOn, mvW/H/Frame, names _mv<i>, R16G16_FLOAT); 30: 30: 0.22.108 / host 0.18.27 the other eye's layer (GvLayer, Plan B transparents / the near pass); 29: 0.22.89 the world-UI element set holds 16 (GV_WUI_N)
+// 56 (all-features): cutscene hold-to-skip ring (skipHold / skipHoldAt) after the reticle.
+#define GV_VERSION 56u   // 33: 0.22.186 / host 0.18.61 R3-3 the grips each eye image's hands were posed from (GvSlotX::grip / gripOk; guide 4.7, rule 2's rigid move); 32: 32: 0.22.183 / host 0.18.55 R3-2 each eye image's raw XR pose and its world anchor (GvSlot::raw / ancO / ancL / ancOk - afwmotion.h); 31: 0.22.157 / host 0.18.32 W2 each eye image's motion vectors (mvOn, mvW/H/Frame, names _mv<i>, R16G16_FLOAT); 30: 30: 0.22.108 / host 0.18.27 the other eye's layer (GvLayer, Plan B transparents / the near pass); 29: 0.22.89 the world-UI element set holds 16 (GV_WUI_N)
 #define GV_LAYCOUNT 3        /* v30: other-eye layer images (round-robin like the eye images), names Local\GoTVR_<pid>_g<gen>_lay<i> (RGBA16F) and _lzd<i> (R32F) */
 #define GV_TEXCOUNT 6        /* 2 eyes x 3 buffers (game writes round-robin, never waits on the host) */
 #define GV_UITEX 3           /* v8: UI-layer images, own size (the UI target's), names Local\GoTVR_<pid>_u<uiGen>_ui<i> */
@@ -324,6 +325,8 @@ struct GvShared {
     // v55: the grappling hook's reticle (grapple_game.inc), refreshed every tick while it is aimed at something within reach.
     alignas(8) volatile LONG grappleSeq;
     world_spark_event::Event grapple;
+    volatile LONG skipHold, skipHoldAt; // v56: cutscene hold-to-skip in 1/1000 (cutscene_skip.h), its GetTickCount64 stamp (low 32 bits)
+
 };
 // v30: the old fields keep their v29 offsets (host and DLL ship together, but a reordered field would still be read wrong by a stale tool)
 #ifndef GV_NO_LAYOUT_ASSERT
@@ -438,8 +441,10 @@ inline void gvPublishWorldSpark(GvShared *shared,world_spark_event::Event event,
 static_assert(offsetof(GvShared,wipeDropletSeq)==8608 && offsetof(GvShared,motionRequest)==8612 && offsetof(GvShared,wipeDroplet)==8616 && offsetof(GvShared,surface)==8672 &&
               sizeof(GvShared)>=8672+6*sizeof(GvSurface),
               "v53 independent blade wipe effect must append after v52");
-static_assert(offsetof(GvShared,grappleSeq)==9920 && offsetof(GvShared,grapple)==9928 && sizeof(GvShared)==9984,
+static_assert(offsetof(GvShared,grappleSeq)==9920 && offsetof(GvShared,grapple)==9928,
               "v55 grappling hook reticle must append after v54");
+static_assert(offsetof(GvShared,skipHold)==9984 && offsetof(GvShared,skipHoldAt)==9988 && sizeof(GvShared)==9992,
+              "v56 cutscene hold-to-skip ring must append after v55");
 // Use explicit signatures. An older host or unknown value retains the original copies.
 static constexpr LONG GV_MOTION_DEMAND = 0x47564D01, GV_MOTION_CAPTURE = 0x47564D02;
 // Resolve 3 never samples the temporal maps. Only a host that has actually
