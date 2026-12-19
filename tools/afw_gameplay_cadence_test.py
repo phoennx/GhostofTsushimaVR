@@ -64,6 +64,7 @@ namespace cbt {void tick(){order+="C";}}
 namespace arrow {void tick(){order+="A";}}
 namespace bowaim {void tick(){order+="B";} namespace gwfly {void tick(){order+="W";}}}
 namespace thrk {void tick(){order+="H";}}
+namespace grapple_game {void tick(){}}
 namespace thrr {void tick(){order+="D";}}
 namespace afwt {
     static u64 tGameEnd,tEntry,preUs,perUs,perMax,nT,syncUs,paceUs,paceMax,gameUs,gameMax,cbtUs,arrUs,bowUs,thrUs;

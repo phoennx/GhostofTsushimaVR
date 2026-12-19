@@ -28,6 +28,7 @@ static int nativeQuery(u8*,unsigned,unsigned,const float*,const void*,u8**,unsig
 static int MH_CreateHook(void*,void*,void**out){++hooks;if(!hookResult)*out=(void*)nativeQuery;return hookResult;}
 static const char *MH_StatusToString(int){return "fixture";}
 namespace fp {static u8 *heroPtr(){return nullptr;}}
+namespace grapple_game {static void afterWorldQuery(u8*){}}   // the grappling hook's hook on the world queries is not under test
 // This test exercises the real collision collector without opening an audio device.
 static HMODULE g_self=nullptr;
 namespace contact_sound {

@@ -2603,7 +2603,7 @@ static void frame() {
             return world_sparks_host::record(c,views,sparkDepth,sparkEligible,(u32)imageEpoch,displayOrigin,ovNow,ring,
                                              obsCapturePresent?&direct:nullptr);
         };
-        if((S->wipeDropletSeq||S->worldSparkSeq) && sparkEligible && S->mode==4 && !S->afwOn && afwA<0 &&
+        if((S->wipeDropletSeq||S->worldSparkSeq||S->grappleSeq) && sparkEligible && S->mode==4 && !S->afwOn && afwA<0 &&
            bool(pair[0].ancOk)!=bool(pair[1].ancOk) &&
            !((pair[0].flags|pair[1].flags)&(GV_SLOT_FLAT|GV_SLOT_THEATER|GV_SLOT_NATIVE))){
             Shown restored[2]={pair[0],pair[1]};

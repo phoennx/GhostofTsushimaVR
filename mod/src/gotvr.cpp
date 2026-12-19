@@ -1348,7 +1348,8 @@ static defense_recoil::EnemyMotion g_recoilEnemy;
 #include "bow.h"
 #include "bowprop.h"   // 0.19.62 the bow / arrow props carried by the VR hands
 #include "uifit.h"   // 0.19.63 the bow's HUD pieces found in the UI image
-namespace wmap { static bool dirToWorld(const float *l, float *w); static bool toLocal(const float *w, float *l); }   // 0.19.63 (defined with the world UI); 0.22.65 toLocal
+namespace wmap { static bool dirToWorld(const float *l, float *w); static bool toLocal(const float *w, float *l); }
+namespace grapple_game { static void tick(); static void afterWorldQuery(u8 *manager); static bool absorbFall(float damage, bool deadly); }   // the grappling hook (grapple_game.inc, after wmap)   // 0.19.63 (defined with the world UI); 0.22.65 toLocal
 namespace arrow { static void tick(); }   // 0.19.63
 namespace bowaim { static void tick(); }   // 0.19.66
 namespace bowaim { namespace gwfly { static void tick(); } }   // 0.22.116 (inside bowaim, beside hAim)
@@ -5319,6 +5320,7 @@ static void hGameTickBody() {
         dlss::jit::beginAerNative(0,true);
         prepareEarlyPose(true);
         lowerGameThrowAim();
+        grapple_game::tick();
         runNativeGameTick();   // left eye; the right eye renders inside it (z0::hParity, after the game's own Parity)
         cbt::tick(); arrow::tick(); bowaim::tick(); thrk::tick(); bowaim::gwfly::tick(); if (g_thrRes) thrr::tick();   // 0.22.93 research commands (thrr.cmd) in VR too - debug_throw_research only
         g_pairPhase = 0; return; }
@@ -5350,6 +5352,7 @@ static void hGameTickBody() {
     else if(!g_earlyPacketValid || g_earlyPacket.epoch!=g_renderEpoch.load() ||
             !render_tracking::earlyOwns(g_earlyPacket.frame,frameCtr()+1u,true))g_earlyPacketValid=false;
     if (!freeze) lowerGameThrowAim();   // 0.22.116c the game's aim a little lower
+    if (!freeze) grapple_game::tick();
     if (g_gptIni && g_zPhase.load() < 0 && !g_afw.load()) tsp::begin(freeze ? 1 : 0);   // 0.22.158 S1
     runNativeGameTick(); tsp::end();
     { const u64 tD = afwt::us(); afwt::gameUs += tD - tC; afwt::mx(afwt::gameMax, tD - tC); afwt::tGameEnd = tD; }
@@ -12124,6 +12127,11 @@ namespace gdw { static bool nativeGuardWillPlay(u8 *enemy); static bool dropWant
 #endif
 namespace fragments { static void nativeDeath(u8*,u8*,u32,u32,bool,u64); }
 static u64 hHandleHit(u8 *ch, u8 *d) {
+    // The grappling hook breaks a fall: the landing's damage (a hit on Jin with flags exactly 0x41, damage at +0x94; a deadly fall is
+    // 0x400001 with -FLT_MAX; enemies' blows carry other bits) is zeroed while the hook's guard lasts, a deadly one made an ordinary landing
+    // first - the reaction is still the game's (grapple_game.inc)
+    if (ch && ch == fp::heroPtr() && d && readable(d, 0xA8)) { u32 &fl = *(u32 *)(d + 0x90);
+        if ((fl == 0x41 || fl == 0x400001) && grapple_game::absorbFall(rdF(d + 0x94), fl == 0x400001)) { fl = 0x41; for (int k = 0; k < 5; k++) *(float *)(d + 0x94 + 4 * k) = 0.0f; } }
     if(vrin::manualThird())return oHandleHit(ch,d);
     // 0.22.118 GUARD RESEARCH R3 (flat, debug_guard_research): Jin's blows reach the enemy here (0.22.117 looked at HitSubmit, which Jin's never pass);
     // each is logged with Jin's last action and the outcome the contact took (Jin's attack result, hero +0x9C8 -> +0x570 -> +0x678 -> +0x28); with the
@@ -24077,7 +24085,8 @@ static void frame(fp::ArmPub &ap) {
             } else { fp::stanceFight=0; stanceEncounter={}; }
             vrin::thrKatanaFree = sys.state == sword::S_SHEATHED && !sys.onHilt ? 1 : 0; vrin::thrRightOnHilt = sys.onHilt ? 1 : 0;
             vrin::thrLeftFree = !sys.onSheath && !twoHand ? 1 : 0;   // 0.22.58 (owner: "both hands can grab kunai / any throwable"): the left hand takes one when it holds neither the sheath nor the hilt
-            if (vrin::thrHeld[1].load()) in.noGrab = true; if (vrin::thrHeld[0].load()) in.leftBusy = true; }
+            if (vrin::thrHeld[1].load()) in.noGrab = true; if (vrin::thrHeld[0].load()) in.leftBusy = true;
+            if (vrin::grapHeld.load()) in.noGrab = true; }   // the grappling hook in the right hand: its aim may cross the hilt without taking it
         { const int jmT = g_jinMode.load(); in.noDraw = jmT == 4 || jmT == 18;   /* 0.19.57 (owner: "make sure the player can't pull out their sword when on ropes/logs") */
               static bool told = false; if (in.noDraw && sys.onHilt && sys.state == sword::S_SHEATHED) { if (!told) { told = true; logf("katana: no draw on a beam / log / rope (Jin's mode %d) - the blade stays in", jmT); } } else if (!in.noDraw) told = false; } { static u64 m17At = 0; if (g_jinMode.load() == 17) m17At = GetTickCount64(); in.noSheath = (m17At && GetTickCount64() - m17At < 700) || g_ghOn.load() != 0;
               // 30 Nov (owner: the mouth took his blade twice in a fight - 1438 ms after the last RECOGNISED swing start but in the tick his blade met an enemy's weapon at
@@ -24801,6 +24810,7 @@ static bool dirToWorld(const float *l, float *w) {   // 0.19.60 a room-space dir
     if (r) for (int c = 0; c < 3; c++) w[c] = Am[c * 3] * l[0] + Am[c * 3 + 1] * l[1] + Am[c * 3 + 2] * l[2];
     ReleaseSRWLockShared(&lk); if (!r) return false; const float n = sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]); if (!(n > 1e-6f)) return false; for (int c = 0; c < 3; c++) w[c] /= n; return true; }
 }
+#include "grapple_game.inc"
 // 0.19.60 THE ARROW GOES WHERE THE BOW POINTS (owner: "make the bow go where I aim, not the camera"). The game's projectiles are CMissile
 // (class 31, vtable 0x128C3C8); its update 0xC4AB20 (vtable slot 55) flies every mode (0xC4B400 / 0xC4B820 / 0xC4AEB0) along the unit direction
 // at +0xC20 (x y z 0, world), position +0x180. The first time a missile is updated within 500 ms of your bow's shot and within 4 m of Jin, its
@@ -39192,6 +39202,7 @@ static bool stBowAnchor() {   // 0.22.27 t6: nocked, the bow faces from the arro
       const bool own=ladderBody()&&activityBody()&&!ladder_policy::blockMovement(activityBody(),ladderBody());
       g_travOn=0;const bool disabled=!ladderBody();g_travOn=on;g_ladderUntil=saved;
       logf("ladder body ownership test (native pose path, climbing input retained, feature off respected): %s",own&&disabled?"PASS":"FAIL");ok &= own&&disabled; }
+    { const bool gv = grapple::selfTest(); logf("grapple test (taken at the chest on a fresh grip, one shot per trigger press, put away on opening; the pull stops arrived / blocked / out of time): %s", gv ? "PASS" : "FAIL"); ok &= gv; }
     { const bool tv = traversal::selfTest(); logf("traversal test (wall climb = mode 4 with a hand up / 20, grapple 18 / 12, crawlspace 7; one eased turn onto Jin's facing, never re-aimed, dropped on leaving): %s", tv ? "PASS" : "FAIL"); ok &= tv; }
     { const bool hv = horse_mount::selfTest(); logf("horse mount test (the switch into Jin's mode 15 from on foot only; the black once his facing stands still, one recentre; no mount from a load, a cutscene or a horse's jump; the view follows the horse unarmed, from the facing it was set to - not from where the head looks): %s", hv ? "PASS" : "FAIL"); ok &= hv; }
     { const bool uv = ride_upright::selfTest(); logf("ride upright test (the lean taken out about the hips, the pelvis and legs untouched; what upright is, learned sitting; where the neck goes, for the view; not in the mount, not a fall): %s", uv ? "PASS" : "FAIL"); ok &= uv; }

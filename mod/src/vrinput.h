@@ -18,6 +18,7 @@
 #include "ranged_slot.h"
 #include "throw.h"
 #include "sheath_own_hip.h"
+#include "grapple.h"
 #include "duel_pouch.h"
 #include "menu_gesture.h"
 #include "contact_feedback.h"
@@ -229,6 +230,9 @@ static void cancelDuelThrows() {
 }
 static const int THR_KUNAI_AMMO = 18;   // the quick-fire ammo kind the game's wheel sets for the kunai (D-pad left), read at 0x1CE2D44 (research 0.22.57)
 static int thrSelected() { return g_base ? *(volatile int *)(g_base + GV_RVA(0x1CE2D44)) : -1; }
+// The grappling hook (grapple.h): held, its aim (room: the right controller's pointing ray), each trigger press; read by the game thread (grapple_game.inc)
+static grapple::Cfg grapCfg; static grapple::Sys grapSys; static int grapOn = 1, grapMethod = 1; static float grapRangeM = 40.0f, grapSpeed = 15.0f, grapCarryDrag = 0.3f;
+static std::atomic<int> grapHeld{0}, grapTrig{0}; static std::atomic<float> grapFrom[3] = {}, grapDir[3] = {}; static std::atomic<u64> grapFireSeq{0};
 static bow::Cfg bowCfg; static bow::Sys bowSys; static int bowOn = 1; static u32 bowLongDir = 0x8 /* D-pad right: the long bow */, bowHalfDir = 0x1 /* D-pad up: the half bow (owner) */, bowSwitchDir = 0x8;
 // 0.19.60 where the bow points (room space, unit): the arrow's line from the string hand through the bow hand while one is drawn, else the
 // bow hand's pointing ray; followed through the bow's weight (bow_weight / bow_longbow_weight: seconds of lag, a heavier bow swings slower).
@@ -357,6 +361,9 @@ static void loadCfg(const wchar_t *ini) {
     str("trigger_off_while_gripping", "1", b, 128); cfg.fistOff = atoi(b) != 0; cfg.fistGrip = flt("trigger_grip_level", 0.3f, 0.05f, 0.95f);
     str("bow", "1", b, 128); bowOn = atoi(b) != 0;   /* 0.19.59 the VR bow */
     str("throw", "1", b, 128); thrOn = atoi(b) != 0;   /* 0.22.57 throwables (phase 1: the kunai at the right hip) */
+    str("grapple", "1", b, 128); grapOn = atoi(b) != 0; str("grapple_pull_method", "1", b, 128); grapMethod = atoi(b) == 2 ? 2 : 1;   /* the grappling hook: 1 = Jin's velocity, 2 = his position */
+    grapCfg.sideM = flt("grapple_chest_side_m", 0.15f, -0.4f, 0.4f); grapCfg.downM = flt("grapple_chest_down_m", 0.30f, 0.1f, 0.9f); grapCfg.fwdM = flt("grapple_chest_fwd_m", 0.08f, -0.3f, 0.4f);
+    grapCfg.grabM = flt("grapple_grab_m", 0.18f, 0.04f, 0.4f); grapRangeM = flt("grapple_range_m", 40.0f, 2.0f, 150.0f); grapSpeed = flt("grapple_speed_mps", 15.0f, 1.0f, 60.0f); grapCarryDrag = flt("grapple_carry_drag", 0.3f, 0.0f, 10.0f);   /* the momentum kept after letting go mid-pull fades by this per second */
     str("throw_gadgets", "1", b, 128); gwOn = atoi(b) != 0;   /* 0.22.80 the ghost weapons from the pouch behind your back */
     str("throw_quick_at_hip", "1", b, 128); thrQuickHip = atoi(b) != 0;   /* 0.22.92 kunai / sticky / smoke at the hip (X / Y), the pouch for the aimed three */
     str("throw_arc_mode", "1", b, 128); thrCfg.arcMode = atoi(b) < 0 ? 0 : atoi(b) > 3 ? 3 : atoi(b);   /* 0.22.80 0 off, 1 the free hand raised, 2 its trigger, 3 always */
@@ -2160,6 +2167,26 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
               100.0f * ((neck[0] - ref[0]) * gi.fwd[0] + (neck[2] - ref[2]) * gi.fwd[2]), 100.0f * (ref[1] - neck[1]),
               100.0f * (ref[1] - gi.hand[0][1]), 100.0f * ((gi.hand[0][0] - ref[0]) * gi.fwd[0] + (gi.hand[0][2] - ref[2]) * gi.fwd[2]), 100.0f * (ref[1] - gi.hand[1][1]), 100.0f * ((gi.hand[1][0] - ref[0]) * gi.fwd[0] + (gi.hand[1][2] - ref[2]) * gi.fwd[2]), gi.handV[0], gi.handV[1],
               go.held ? "holding the bow" : go.why ? go.why : ""); } } } }
+    if (grapOn) {   // the grappling hook (grapple.h): the right hand takes it from the chest, its ray aims, the trigger fires
+        static LONG64 grapSmp = -1;
+        if (smp != grapSmp) { grapSmp = smp;
+            grapple::In gi{}; for (int k = 0; k < 3; k++) { gi.head[k] = head.p[k]; gi.hand[k] = hd[1].grip.p[k]; } for (int k = 0; k < 4; k++) gi.headQ[k] = head.q[k];
+            gi.valid = (hd[1].poseValid & 3) == 3; gi.grip = hd[1].squeeze; gi.trig = hd[1].trigger;
+            gi.allowed = !ctxFlat && hv && thrAllowed.load() != 0 && thrKatanaFree.load() != 0 && !bowHeld.load() && (!thrOn || thrSys.h[1].held == thr::NONE);
+            grapple::Out go; grapSys.step(gi, grapCfg, go);
+            if (grapSys.held) { const float *q = hd[1].aim.q; const float x = q[0], y = q[1], z = q[2], w = q[3];
+                const float d[3] = {-(2 * (x * z + w * y)), -(2 * (y * z - w * x)), -(1 - 2 * (x * x + y * y))};   // -Z of the aim pose
+                for (int k = 0; k < 3; k++) { grapFrom[k] = hd[1].aim.p[k]; grapDir[k] = d[k]; } }
+            grapHeld = grapSys.held ? 1 : 0; grapTrig = grapSys.held && grapSys.trigWas ? 1 : 0;   // the pull lasts while the trigger is held
+            if (go.took) { pulseGrab(1, 1.0f, 120); logf("GRAPPLE: taken from the chest"); }
+            if (go.dropped) logf("GRAPPLE: put away");
+            if (go.pressed && !go.took && go.distM < 0.5f) {   // a near miss: where the hand was, and what refused it
+                float rr[3], ff[3]; bow::yawBasis(head.q, rr, ff); const float d[3] = {gi.hand[0] - head.p[0], gi.hand[1] - head.p[1], gi.hand[2] - head.p[2]};
+                logf("GRAPPLE: right grip closed %.0f cm from the chest point (grab %.0f cm) - the hand %.0f cm right, %.0f cm below, %.0f cm ahead of the headset | %s%s%s%s%s",
+                     go.distM * 100.0f, grapCfg.grabM * 100.0f, 100.0f * (d[0] * rr[0] + d[2] * rr[2]), -100.0f * d[1], 100.0f * (d[0] * ff[0] + d[2] * ff[2]),
+                     go.distM > grapCfg.grabM ? "too far " : "", thrKatanaFree.load() ? "" : "katana drawn or hand on its hilt ", thrAllowed.load() && hv && !ctxFlat ? "" : "not in play ",
+                     bowHeld.load() ? "bow held " : "", thrOn && thrSys.h[1].held != thr::NONE ? "a throwable in the hand" : ""); }
+            if (go.fired) { grapFireSeq++; pulse(1, 0.8f, 60); } } }
     if (thrOn) {   // 0.22.57 throwables (throw.h): stepped once per new pose snapshot, at the poses' own display time
         static LONG64 thrSmp = -1; static int64_t t0 = 0; const int64_t it=handTime;
         if (smp != thrSmp && it) { thrSmp = smp; if (!t0) t0 = it;
@@ -2168,7 +2195,7 @@ static bool build(XINPUT_GAMEPAD &g, bool ctxFlat) {
             for (int h=0;h<2;++h)
                 ti.permitPress[h]=(itemPress&(1u<<h)) && gotHead;
             for (int h = 0; h < 2; h++) { ti.valid[h] = (hd[h].poseValid & 1) != 0; for (int k = 0; k < 3; k++) ti.hand[h][k] = hd[h].grip.p[k]; ti.grip[h] = hd[h].squeeze; }
-            ti.allowed = !pouchDuel && !ctxFlat && hv && thrAllowed.load() != 0 && !bowHeld.load(); ti.handFree[1] = thrKatanaFree.load() != 0; ti.handFree[0] = thrLeftFree.load() != 0;   // 0.22.58 either hand, either place, when that hand is free
+            ti.allowed = !pouchDuel && !ctxFlat && hv && thrAllowed.load() != 0 && !bowHeld.load(); ti.handFree[1] = thrKatanaFree.load() != 0 && !grapHeld.load(); ti.handFree[0] = thrLeftFree.load() != 0;   // 0.22.58 either hand, either place, when that hand is free
             // Either poll order: an available sheath wins the overlap on
             // the left hip. A center/deep reach still uses the normal pouch.
             if(ti.allowed && ti.handFree[0] && gotHead && live && (physical[1].poseValid&21u)==21u &&
