@@ -33,7 +33,7 @@ def run(*command, cwd=root):
 run(cxx, "-std=c++17", "-O2", "-static", root / "tools/render_size_startup_test.cpp", "-o", build / "render_size_startup_test.exe")
 run(build / "render_size_startup_test.exe", cwd=build)
 run(sys.executable, root / "tools/render_aspect_integration_test.py", "--compiler", cxx)
-for case in ("aer_pacing_test", "afw_ticket_pair_test", "afw_latency_test", "xr_cadence_test", "gpu_conditions_test"):
+for case in ("aer_pacing_test", "afw_ticket_pair_test", "afw_latency_test", "afw_locomotion_test", "xr_cadence_test", "gpu_conditions_test"):
     run(cxx, "-std=c++17", "-O2", "-static", root / ("tools/"+case+".cpp"), "-o", build / (case+".exe"))
     run(build / (case+".exe"), cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", root / "tools/theatre_pacing_test.cpp", "-o", build / "theatre_pacing_test.exe")
