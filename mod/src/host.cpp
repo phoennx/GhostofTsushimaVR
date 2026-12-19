@@ -2170,7 +2170,9 @@ static void frame() {
                 nr+=afw_hud::border(wuiE[i].px,chain.w,chain.h,rr+nr);
             }
             const float zero[4]={};
-            if(nr)c->ClearRenderTargetView(h,zero,nr,rr);
+            // NVIDIA's driver (32.0.16.1742) copies the rectangles to a 32-entry stack
+            // buffer unchecked: more in one call kills the host (0xC0000409).
+            for(u32 i=0;i<nr;i+=32)c->ClearRenderTargetView(h,zero,nr-i<32?nr-i:32,rr+i);
         };
         if (wrAcq) {   // v16 the health / resolve rectangle into the wrist image (same place, same size as in the UI image)
             clearBorder(wrist::sc,wrIdx,wp);
