@@ -1,0 +1,3369 @@
+--- a/mod/src/xrafw3.inc
++++ b/mod/src/xrafw3.inc
+@@ -66,9 +66,36 @@
+ // resolved color use the unjittered projection. Each source carries its own
+ // signed offset in UV with Y down. Missing calibration is exactly zero.
+ float2 r3J(bool b) { return b ? float2(bR1.w,bR2.w) : float2(aR1.w,aR2.w); }
++// Exact cost reductions for the paired-grip SDR SM6 resolves only (material
++// slots 9-16). The host selects them on complete ownership. HDR, SM5,
++// diagnostics and every generic fallback keep the original code.
++#if defined(AFW_R3_SDR) && defined(__SHADER_TARGET_MAJOR) && defined(AFW_R3_NO_QUIET) && !defined(AFW_R3_UNGRIPPED) && \
++    (defined(AFW_R3_LOW) || defined(AFW_R3_LOW_EMPTY) || defined(AFW_R3_UP_DRAWN) || \
++     (defined(AFW_R3_UPRIGHT) && defined(AFW_R3_NO_BLADE)))
++#define AFW_R3_PAIR_FAST 1
++#endif
++// Resolve's rs_pack1, here and below, without its cut in the downward resting
++// program with a blade: the host also uses that one for moving hands if the
++// moving twin fails to load. The level resting programs are selected for state
++// -1 only, so they leave out the hand light and, with a blade, moving steel.
++#if defined(AFW_R3_PAIR_FAST) && defined(AFW_R3_STILL)
++#define AFW_R3_REST_LIGHT 1
++#if !defined(AFW_R3_NO_BLADE)
++#define AFW_R3_REST_STEEL 1
++#endif
++#endif
++#if defined(AFW_R3_PAIR_FAST)
++// sz2 already holds integral extents. Skip the float-int-float round trip.
++float2 r3gridUV(bool b,float2 uv) { return (uv+r3J(b))*(b?sz2.zw:sz2.xy); }
++#else
+ float2 r3gridUV(bool b,float2 uv) { return (uv+r3J(b))*float2(r3dsz(b)); }
++#endif
+ int2 r3texel(bool b,float2 uv) { return int2(floor(r3gridUV(b,uv))); }
++#if defined(AFW_R3_PAIR_FAST)
++float2 r3center(bool b,int2 p) { return (float2(p)+0.5)/(b?sz2.zw:sz2.xy)-r3J(b); }
++#else
+ float2 r3center(bool b,int2 p) { return (float2(p)+0.5)/float2(r3dsz(b))-r3J(b); }
++#endif
+ float r3d(bool b, int2 t) { int2 m = r3dsz(b) - 1; t = clamp(t, int2(0, 0), m); return b ? DS.Load(int3(t, 0)) : DA.Load(int3(t, 0)); }
+ // These gathers only contribute extrema and a bitwise OR over a block
+ // that includes its center. Slide a 2x2 group in from the edge: repeated
+@@ -95,7 +122,7 @@
+ #endif
+ // Ownership bit 8 requires both motion guides. The separate full
+ // motion class remains available for the fine-motion tests.
+-#if (defined(AFW_R3_SDR_COMMON) && (defined(AFW_R3_NO_BLADE) || (defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_STILL)))) || defined(AFW_R3_LOW)
++#if (defined(AFW_R3_SDR_COMMON) && (defined(AFW_R3_NO_BLADE) || (defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_STILL)))) || defined(AFW_R3_LOW) || defined(AFW_R3_PAIR_FAST)
+ #define R3_FRESH_MOTION 1.0
+ #define R3_HELD_MOTION 1.0
+ #else
+@@ -179,7 +206,98 @@
+ #define R3_DOWN_42 r3down()
+ #endif
+ float3 r3qrot(float4 q, float3 v) { float3 t = 2.0 * cross(q.xyz, v); return v + q.w * t + cross(q.xyz, t); }
+-float3 r3grip(float3 w) { uint m = r3gm(); if (m == 0u) return w; float d0 = (m & 1u) != 0u ? length(w - hR0.xyz) : 1e30; float d1 = (m & 2u) != 0u ? length(w - hT.xyz) : 1e30;
++// Resolve's rs_owndiff1 in place of stability's own_eye_c20, which lowered the native moving score.
++#if defined(AFW_R3_PAIR_FAST)
++static const float R3_CLOSE=.20;
++// Both are set for one search and cleared after it, so every later use folds away.
++// The close-up picture hangs on the chest, not on a hand.
++static bool r3torso=false;
++// A background answer would be dropped. Do not look for one.
++static bool r3nearOnly=false;
++#define R3_TORSO_MOVE [branch] if(r3torso)return skin[7].xyz+r3qrot(float4(-skin[6].xyz,skin[6].w),w-skin[8].xyz);
++#if !defined(AFW_R3_STILL) && (!(defined(AFW_R3_LOW) || defined(AFW_R3_LOW_EMPTY)) || defined(AFW_R3_LOW_MOVE) || defined(AFW_R3_LOW_EMPTY_MOVE))
++#define R3_CLOSE_MOVE 1
++#endif
++#if defined(R3_CLOSE_MOVE) || defined(AFW_R3_LOW)
++#define R3_CLOSE_FRESH 1
++#endif
++#else
++#define R3_TORSO_MOVE
++#endif
++// Clarity's walkbody, only for the downward program with empty resting hands. Its test for rest
++// looks at the hands. When the player walks or turns the hips, the body moves on without them.
++// 1 This eye's older color hung up to 24 pixels behind the place the fresh eye sees at this very
++//   moment. A body surface that both eyes see now shows the fresh image.
++// 2 What only the older image shows moved with the nearest hand. It now follows the torso's joint
++//   the more, the closer it is to it than to the hand.
++// Light: on again, but only the part that carries this eye's own older image with the torso. The switch to the other eye's
++// image was made per pixel and smeared 83, it stays out.
++// r3bodyIn: the older body goes with the torso. It is set for one search and known when that search is compiled, so the search at
++// rest keeps its old code, its price and its last bit. r3bodyPart: the share of the torso's motion that is left. r3bodyRamp: near a
++// border of the older image over which the body moves IN, the motion fades from the hand's to the torso's over four times its own
++// length on the screen. The last strip is stretched, so no edge appears where neither image has the body.
++#if defined(AFW_R3_PAIR_FAST) && defined(AFW_R3_LOW_EMPTY) && !defined(AFW_R3_LOW_EMPTY_MOVE)
++#define R3_FRESH_BODY 1
++static bool r3bodyIn=false;
++static float r3bodyPart=1.;
++static bool r3bodyRamp=false;
++// Does the torso move by itself? If each point within .6 m of its joint goes with either hand to .5 mm, r3bodyMove would change
++// nothing. One answer for the whole picture.
++bool r3bodyMoves() {
++  [branch] if(!(skin[2].w>0. && skin[2].w<=50. && skin[7].w>0.))return false;
++  float3 l=hR1.xyz+r3qrot(hP,skin[8].xyz-hR0.xyz)-skin[7].xyz,r=hprm2.xyz+r3qrot(hR2,skin[8].xyz-hT.xyz)-skin[7].xyz;
++  return max(length(l)+1.2*length(hP.xyz+skin[6].xyz),length(r)+1.2*length(hR2.xyz+skin[6].xyz))>=.0005;
++}
++// Squares of the distances: all torso from 1.22 times the joint's distance on, all hand below
++// .67 times. near2: from the grip, c2: from the joint.
++float r3bodyShare(float near2,float c2) { return saturate(near2/(near2+c2)*3.431-1.0557); }
++// g: the point moved with the hand.
++float3 r3bodyMove(float3 w,float3 g,float near2) {
++  float3 at=w-skin[8].xyz;
++  float c2=dot(at,at),s=r3bodyShare(near2,c2)*saturate(4.-c2*11.111);
++  [branch] if(!(s>0. && skin[2].w>0. && skin[2].w<=50. && skin[7].w>0.))return g;
++  float3 off=(skin[7].xyz+r3qrot(float4(-skin[6].xyz,skin[6].w),at)-g)*s;
++  // At rest both agree. Keep the picture there bit by bit.
++  bool same=dot(off,off)<2.5e-7;
++  float part=r3bodyPart;
++  [branch] if(r3bodyRamp && !same) {
++    float3 q=rotT(bR0,bR1,bR2,w-bP.xyz),m=q+rotT(bR0,bR1,bR2,off);
++    [branch] if(-q.z>1e-5 && -m.z>1e-5) {
++      float2 a=proj(bT,q),d=proj(bT,m)-a;
++      float2 r=saturate(float2(d.x>0.?a.x:1.-a.x,d.y>0.?a.y:1.-a.y)/max(4.*abs(d),1e-6));
++      part*=min(r.x,r.y);
++    }
++  }
++  return same?g:g+off*part;
++}
++// True if the body at p, a point of the fresh image, has moved by more than about 2 pixels
++// against the nearest hand.
++bool r3bodySways(float3 p,float dist) {
++  [branch] if(r3gm()!=3u || !(skin[2].w>0. && skin[2].w<=50. && skin[7].w>0.))return false;
++  float3 l=p-hR1.xyz,r=p-hprm2.xyz,at=p-skin[7].xyz;
++  float ll=dot(l,l),rr=dot(r,r),near2=min(ll,rr),s=r3bodyShare(near2,dot(at,at));
++  [branch] if(!(s>0.) || near2>hR0.w*hR0.w)return false;
++  bool left=ll<=rr;float4 turn=left?hP:hR2;
++  float3 hand=(left?hR0.xyz:hT.xyz)+r3qrot(float4(-turn.xyz,turn.w),left?l:r);
++  float3 off=(skin[8].xyz+r3qrot(skin[6],at)-hand)*s;
++  float far=max(.001,.0025*dist);
++  return dot(off,off)>far*far;
++}
++float3 r3gripBody(float3 w) { uint m = r3gm(); if (m == 0u) return w;
++  float3 l=w-hR0.xyz,r=w-hT.xyz;
++  float ll=(m&1u)!=0u?dot(l,l):1e30,rr=(m&2u)!=0u?dot(r,r):1e30;
++  bool left=ll<=rr;float near2=left?ll:rr;
++  [branch] if(near2<=hR0.w*hR0.w)
++    return r3bodyMove(w,(left?hR1.xyz:hprm2.xyz)+r3qrot(left?hP:hR2,left?l:r),near2);
++  return w; }
++#endif
++#if defined(R3_FRESH_BODY)
++#define R3_BODY_MOVE [branch] if(r3bodyIn)return r3gripBody(w);
++#else
++#define R3_BODY_MOVE
++#endif
++#if 1
++float3 r3grip(float3 w) { uint m = r3gm(); if (m == 0u) return w; R3_TORSO_MOVE R3_BODY_MOVE float d0 = (m & 1u) != 0u ? length(w - hR0.xyz) : 1e30; float d1 = (m & 2u) != 0u ? length(w - hT.xyz) : 1e30;
+ #if defined(AFW_R3_SDR_COMMON) && defined(AFW_R3_UPRIGHT) && defined(AFW_R3_NO_BLADE)
+   bool left=d0<=d1;
+   [branch] if((left?d0:d1)<=hR0.w)
+@@ -187,6 +305,7 @@
+   return w; }
+ #else
+   if (d0 <= d1) return d0 <= hR0.w ? hR1.xyz + r3qrot(hP, w - hR0.xyz) : w; return d1 <= hR0.w ? hprm2.xyz + r3qrot(hR2, w - hT.xyz) : w; }
++#endif
+ #endif
+ // a source point (uv, distance z; >= 1e29 = direction only) -> target uv and distance (1e30 = infinity); false = behind the target / not finite
+ bool r3map(bool b, float2 uv, float z, bool fg, out float2 t, out float tz) {
+@@ -330,22 +449,120 @@
+   r.scale=(r.o.xy-safeDir.xy*(r.o.z/safeDir.z))/float2(T.y-T.x,T.w-T.z);
+   return r;
+ }
++#if defined(AFW_R3_PAIR_FAST)
++// The four programs for resting hands keep their picture while the head is at rest too.
++// Each texel then lands on itself, so the pattern below does no harm. Limit .5 mm.
++#if defined(AFW_R3_STILL) || ((defined(AFW_R3_LOW) || defined(AFW_R3_LOW_EMPTY)) && !defined(AFW_R3_LOW_MOVE) && !defined(AFW_R3_LOW_EMPTY_MOVE))
++bool r3fadeMoves() { float3 p=dP.xyz-bP.xyz; return dot(p,p)>2.5e-7; }
++#define R3_FADE_GATE(ground) && ((ground) || r3fadeMoves())
++#else
++#define R3_FADE_GATE(ground)
++#endif
++#endif
+ // Refinement needs distance and foreground ownership from the same depth texel.
++// Pacing: the two programs for a lowered head and moving hands. Only they gain from it.
++#if defined(AFW_R3_PAIR_FAST) && (defined(AFW_R3_LOW_MOVE) || defined(AFW_R3_LOW_EMPTY_MOVE))
++#define R3_ONEGATHER 1
++// The test below with one read and no branch. This runs in every step of every search.
++// Near fur and cloth the game fades by a pattern: the texel with even x and y of a 2x2 block
++// holds the nearer layer, the ones right and below hold the layer that the color shows. A hand
++// mark beyond 1 m is ground seen through fur, unless it moves (steel). One gather returns the
++// texel and both neighbors. Outside the image, or at an odd border, there is no fade.
++// inv: r3inverseExtent(b). A search asks for it once, not in every step.
++float r3stepSample(bool b,int2 at,float2 inv,out bool fg) {
++  const int2 edge=r3dsz(b)-1,st=clamp(at,int2(0,0),edge);
++  const int2 p=min(st|1,edge);const bool2 low=st<p;
++  // Texels p-1 to p: w (0,0), z (1,0), x (0,1), y (1,1).
++  const float2 uv=float2(p)*inv;
++  float4 g;if(b)g=DS.Gather(S0,uv);else g=DA.Gather(S0,uv);
++  const float2 row=low.y?g.wz:g.xy;
++  const float raw=low.x?row.x:row.y;
++  const float near1=b?bP.w:aP.w;
++  float z=raw>1e-7?near1/raw:1e30;
++  const bool hero=b?(which&4096u)!=0u:(which&2048u)!=0u;
++  const bool mark=(asuint(raw)&32u)!=0u,steel=(asuint(raw)&16u)!=0u;
++  const float right=g.z,lo=min(g.z,g.x),hi=max(g.z,g.x);
++  const bool fade=hero && low.x && low.y && (at.x|at.y)>=0 && z<.9 && (asuint(raw)&asuint(g.z)&asuint(g.x)&32u)!=0u &&
++    lo>1e-7 && hi<=1.04*lo && raw>=1.03*hi R3_FADE_GATE(!steel && right<near1);
++  fg=hero?mark && (z<1. || steel):z<R3_BAND;
++  const float behind=near1/max(right,1e-7);
++  [flatten] if(fade) { fg=behind<1. || (asuint(right)&16u)!=0u;z=behind; }
++  return z;
++}
++float r3refineSample(bool b,int2 st,out bool fg) { return r3stepSample(b,st,r3inverseExtent(b),fg); }
++#else
+ float r3refineSample(bool b, int2 st, out bool fg) {
+   const float raw = r3d(b, st);
+   const float z = raw > 1e-7 ? (b ? bP.w : aP.w) / raw : 1e30;
+   const bool hero = b ? (which & 4096u) != 0u : (which & 2048u) != 0u;
+   fg = hero ? (asuint(raw) & 32u) != 0u : z < R3_BAND;
++#if defined(AFW_R3_PAIR_FAST)
++  // Around fur close to the camera the depth image has areas where every texel carries the
++  // hand mark but holds the distance of the ground. On some frames the even texel of each
++  // 2x2 block holds the near distance instead. The color there shows ground. Read as a
++  // hand, such a block became a grid of dots that changed with every frame, and the ground
++  // around it came from the wrong eye. Take both for what they show. Steel also carries
++  // the motion mark and may well be more than 1 m away, so it stays a hand.
++  // The game also fades near fur and cloth by this pattern: the even texel holds the nearer
++  // layer, the color is already a mix that mostly shows the layer behind (found by light).
++  // The texels right and below agree on that layer. At an outline one of them belongs to
++  // the nearer surface, so an edge of a hand or a blade stays as it is.
++  [branch] if(hero && fg) {
++    if(z>=1.)fg=(asuint(raw)&16u)!=0u;
++    else [branch] if(z<.9 && ((st.x|st.y)&1)==0) {
++      const float near1=b?bP.w:aP.w;
++      const float right=r3d(b,st+int2(1,0)),below=r3d(b,st+int2(0,1));
++      const float lo=min(right,below),hi=max(right,below);
++      if((asuint(right)&asuint(below)&32u)!=0u && lo>1e-7 && hi<=1.04*lo && raw>=1.03*hi R3_FADE_GATE((asuint(raw)&16u)==0u && right<near1)) {
++        const float behind=near1/right;
++        fg=behind<1. || (asuint(right)&16u)!=0u;
++        return behind;
++      }
++    }
++  }
++#endif
+   return z;
+ }
++#endif
++#if defined(AFW_R3_PAIR_FAST)
++// The same for a single texel: is its hand mark one of a hand?
++bool r3realHand(float z,float raw) { return z<1. || (asuint(raw)&16u)!=0u; }
++#endif
++// Light: only the programs for moving hands. Marked hands at rest never reach the test below.
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_STILL) && !((defined(AFW_R3_LOW) || defined(AFW_R3_LOW_EMPTY)) && !defined(AFW_R3_LOW_MOVE) && !defined(AFW_R3_LOW_EMPTY_MOVE))
++#define AFW_R3_FADE_LIGHT 1
++// The game fades near fur and cloth by a pattern. One texel of each 2x2 block, the one
++// with even x and y, holds the nearer layer, while the color is already a smooth mix that
++// shows mostly the layer behind. The depth test in r3light must not trust such a texel, or
++// it refuses this eye's own light on fur. It takes the layer its block shows.
++bool r3fadeTexel(float d,float2 n) {
++  float lo=min(n.x,n.y),hi=max(n.x,n.y);
++  return (asuint(d)&asuint(n.x)&asuint(n.y)&32u)!=0u && lo>1e-7 && hi<=1.04*lo && d>=1.03*hi;
++}
++#endif
+ struct C3 { bool have, ok, fg, rimMotion; uint clearMask; float2 su; float tz, err, sz, bladeEdge; };
+ C3 r3refine(bool b, float2 t, float2 s0, float tol, R3Ray r) {
+   C3 c; c.rimMotion=false;c.clearMask=0u;c.bladeEdge=0; c.have=false; c.ok=false; c.fg=false;
+   c.su=float2(0,0); c.tz=1e30; c.err=1e9; c.sz=1e30;
+   float2 s=s0;
++#if defined(R3_ONEGATHER)
++  const float2 inv=r3inverseExtent(b);
++#endif
++  // Where this eye sees a surface stretched to more than twice its size in the other eye, the step below overshoots further each
++  // time and never lands: near blades, arms and folds seen edge-on lose pixels to the scenery. The overshoots lie on both sides
++  // of the hit. Remember the closest on each side: x inverse depth assumed, y measured minus assumed. Fresh image, programs for
++  // moving hands only. The others do not carry it.
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_STILL) && (!(defined(AFW_R3_LOW) || defined(AFW_R3_LOW_EMPTY)) || defined(AFW_R3_LOW_MOVE) || defined(AFW_R3_LOW_EMPTY_MOVE))
++#define R3_RESCUE 1
++  float2 hitUp=float2(0,1e9),hitDown=float2(0,-1e9);const float reach2=dot(r.scale,r.scale);
++#endif
+   [loop] for(int i=0;i<=R3_REFINE;i++) {
+     int2 st=r3texel(b,s);
++#if defined(R3_ONEGATHER)
++    bool fg; float z=r3stepSample(b,st,inv,fg);
++#else
+     bool fg; float z=r3refineSample(b,st,fg);
++#endif
+     // A matching texel proves convergence even on a depth break. A grip
+     // changes the transform, so it still uses the forward model below.
+     if(r.dir.z<-1e-5 && !(b && fg && r3gm()!=0u) && tprm3.w>0.0 && r3enabled(4194304u)) {
+@@ -356,6 +573,13 @@
+         c.tz=z<1e29?dist:1e30;c.sz=z;c.err=0;
+         return c;
+       }
++#if defined(R3_RESCUE)
++      [branch] if(!b && r3state()>-.5 && z<2. && reach2>1e-10) {
++        const float a=dot(s-r.inf,r.scale)/reach2,off=1.0/z-a;
++        if(off>0) {if(off<hitUp.y)hitUp=float2(a,off);}
++        else if(off>hitDown.y)hitDown=float2(a,off);
++      }
++#endif
+       if(i<R3_REFINE) {s=saturate(uv);continue;}
+     }
+     float2 m;float tz;if(!r3map(b,s,z,fg,m,tz))return c;
+@@ -364,6 +588,27 @@
+     if(i==R3_REFINE || (tprm3.w>0.0 && c.err<=tprm3.w))break;
+     s=saturate(s+(t-m));
+   }
++#if defined(R3_RESCUE)
++  // Only where the search failed: one surface on both sides, at most four depth texels apart, and the same surface in between.
++  [branch] if(!b && !c.ok && hitUp.y<1e8 && hitDown.y>-1e8) {
++    const float up=hitUp.x+hitUp.y,down=hitDown.x+hitDown.y;
++    [branch] if(max(up,down)<1.04*min(up,down) && all(abs(r.scale*(hitUp.x-hitDown.x))*float2(r3dsz(false))<4.0)) {
++      const float w=hitUp.x-hitUp.y*(hitDown.x-hitUp.x)/(hitDown.y-hitUp.y);const float2 uv=r.inf+r.scale*w;
++      const float dist=(-1.0/w-r.o.z)/r.dir.z,behind=(-1.0/min(up,down)-r.o.z)/r.dir.z;
++      // A marked hit ends the search for good. Where this eye's older image starts from an unmarked surface in front of it,
++      // steel over a sleeve that the fresh eye cannot see, the choice stays with the rules of the ladder.
++      const float4 older=SB3.Load(int3(int2(t*sz.xy)>>1,0));const uint kind=(uint)floor(older.w);
++      const bool front=(kind&5u)==1u && older.z>0. && older.z*1.05+.01<dist;
++      // A strap on cloth is a step of less than 4 % too. Between its edge and the cloth the fresh eye sees nothing, but this eye
++      // did: its older image has the surface behind here, not one in between. Then the strap must not grow over it.
++      const bool past=(kind&1u)!=0u && older.z>.5*(dist+behind) && older.z<behind*1.02;
++      [branch] if(!front && !past && dist>1e-5 && all(uv>=0.0) && all(uv<1.0)) {
++        bool fg;const float z=r3refineSample(false,r3texel(false,uv),fg);
++        if(abs(z*w-1.0)<.03) {c.have=true;c.ok=true;c.fg=fg;c.su=uv;c.tz=dist;c.sz=1.0/w;c.err=0;}
++      }
++    }
++  }
++#endif
+   return c;
+ }
+ float4 r3seed(bool b, int2 q) { int2 sw = int2(sz.xy) / 2; q = clamp(q, int2(0, 0), sw - 1); return b ? SB3.Load(int3(q, 0)) : SA3.Load(int3(q, 0)); }
+@@ -398,7 +643,16 @@
+ #define AFW_R3_CLIP_SEARCH 1
+ #endif
+ C3 r3cand(bool b, int2 px, float2 t, float tol) {
++#if defined(AFW_R3_PAIR_FAST)
++  // ps3 passes nonnegative SV_Position pixels. Clamp once, including
++  // the last row/column if the destination has an odd extent.
++  int2 sw=int2(sz.xy)>>1;
++  int2 q=min(px>>1,sw-1);
++  float4 sd=b?SB3.Load(int3(q,0)):SA3.Load(int3(q,0));
++  uint sf=(uint)floor(sd.w);bool sok=(sf&1u)!=0u;
++#else
+   int2 sw = int2(sz.xy) / 2; int2 q = clamp(px / 2, int2(0, 0), sw - 1); float4 sd = r3seed(b, q); uint sf = (uint)floor(sd.w); bool sok = (sf & 1u) != 0u;
++#endif
+   R3Ray r = r3ray(b,t);
+   C3 c = r3refine(b, t, sok ? sd.xy : t, tol, r);
+   // Guide pass 3: a consistent background hit may still have slid off a nearer
+@@ -410,14 +664,27 @@
+   bool adjacent=false;
+   if(!b && c.ok && !r3enabled(134217728u)) {
+     int2 axis=abs(r.scale.x)*sz.x>=abs(r.scale.y)*sz.y?int2(1,0):int2(0,1);
++#if defined(AFW_R3_PAIR_FAST)
++    float left=SA3.Load(int3(max(q-axis,int2(0,0)),0)).z;
++    float right=SA3.Load(int3(min(q+axis,sw-1),0)).z;
++#else
+     float left=r3seed(false,q-axis).z, right=r3seed(false,q+axis).z;
++#endif
+     float zn=min(left>0?left:1e30,right>0?right:1e30);
+     adjacent=zn*1.05+.01<c.tz;
+   }
+   if ((sok||adjacent) && (!c.ok || !r3enabled(134217728u)) && (adjacent || ((sf & 2u) != 0u) || (c.have && sd.z < 1e29 && c.tz > sd.z * 1.05 + 0.01))) {
+     int2 nb[4] = { int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) }; int bi = -1; float bk = 2.0; float4 bs = float4(0, 0, 0, 0);
+     [unroll] for (int j = 0; j < 4; j++) {
++#if defined(AFW_R3_PAIR_FAST)
++      int2 a2=q+nb[j];
++      // Each cardinal step affects only one bound, known at unroll time.
++      int2 at=(j&1)?min(a2,sw-1):max(a2,int2(0,0));
++      float4 s2=b?SB3.Load(int3(at,0)):SA3.Load(int3(at,0));
++      uint f2=(uint)floor(s2.w);
++#else
+       int2 a2=q+nb[j]; float4 s2=r3seed(b, a2); uint f2=(uint)floor(s2.w);
++#endif
+       float k2=frac(s2.w)/0.999;
+       if(all(uint2(a2)<uint2(sw)) && (f2&3u)==1u && k2<bk) { bk=k2;bi=j;bs=s2; }
+     }
+@@ -426,7 +693,11 @@
+     bool solved=c.ok && c.err==0.0 && r.dir.z<-1e-5 && !(b && c.fg && r3gm()!=0u) &&
+           tprm3.w>0.0 && r3enabled(4194304u) && all(r3texel(b,bs.xy)==r3texel(b,c.su));
+     if (bi >= 0 && !solved) { C3 c2 = r3refine(b, t, bs.xy, tol,r); if (c2.ok && (!c.ok || c2.tz < c.tz)) c = c2; } }
++#if defined(AFW_R3_PAIR_FAST)
++  if(r3enabled(131072u) && c.have && !c.fg && !(b && r3nearOnly)) {
++#else
+   if(r3enabled(131072u) && c.have && !c.fg) {
++#endif
+     int2 dsz=r3dsz(b), center=r3texel(b,c.su);
+     float3 origin=r.o,direction=r.dir;
+     // A near-miss which converged at the old edge instead of this ray
+@@ -513,7 +784,7 @@
+       // exact, fully finite distant surfaces. Keep sky, movement,
+       // heroes and the user's transparency cutoff independent.
+       if((bits&56u)==0u && zn>8. && farthest>1e-7 && prm5.x>7./15.)c.clearMask|=8192u;
+-#if defined(AFW_R3_SDR_COMMON) && defined(AFW_R3_UPRIGHT) && (defined(AFW_R3_STILL) == defined(AFW_R3_NO_BLADE))
++#if defined(AFW_R3_PAIR_FAST) || (defined(AFW_R3_SDR_COMMON) && defined(AFW_R3_UPRIGHT) && (defined(AFW_R3_STILL) == defined(AFW_R3_NO_BLADE)))
+       // Measured on upright moving blade and still no-blade paths.
+       // This finite block contains all four coverage taps. With no
+       // bit 3, even the strongest tap is only 7/15. Leave rounding
+@@ -686,7 +957,7 @@
+   float d=r3d(b,p);
+   float4 edgeD=float4(r3d(b,p-int2(1,0)),r3d(b,p+int2(1,0)),
+                       r3d(b,p-int2(0,1)),r3d(b,p+int2(0,1)));
+-#if defined(AFW_R3_SDR_COMMON) && defined(AFW_R3_UPRIGHT) && defined(AFW_R3_STILL) && defined(AFW_R3_NO_BLADE)
++#if defined(AFW_R3_PAIR_FAST)
+   // The later spill test requires a direct neighbor above
+   // this threshold even when a mask selected the direction.
+   [branch] if(r3max4(edgeD)<=max(1e-7,d*1.15))return color;
+@@ -704,7 +975,7 @@
+   if(v.x!=0)v.y=0;
+   int2 at=p-v,one=p+v,two=p+2*v;
+   if(any(two<0)||any(two>=int2(ds)))return color;
+-#if defined(AFW_R3_SDR_COMMON) && defined(AFW_R3_UPRIGHT) && defined(AFW_R3_STILL) && defined(AFW_R3_NO_BLADE)
++#if defined(AFW_R3_PAIR_FAST)
+   // v is now a unit axial step. The previous four loads already
+   // include the exact clamped values at p - v and p + v.
+   float2 ends=v.x!=0?edgeD.xy:edgeD.zw;
+@@ -789,8 +1060,46 @@
+ }
+ // First remove directly hand-marked taps from the world footprint, then
+ // test for residual native AA blending. Both share the footprint A/B switch.
++// Repairs for hands at rest, here and below. Only the four programs the host
++// selects for resting hands carry them. The others would only pay for them.
++#if defined(AFW_R3_PAIR_FAST) && (defined(AFW_R3_STILL) || \
++    ((defined(AFW_R3_LOW) || defined(AFW_R3_LOW_EMPTY)) && !defined(AFW_R3_LOW_MOVE) && !defined(AFW_R3_LOW_EMPTY_MOVE)))
++#define AFW_R3_SETTLED 1
++// Defined with the pixel shader.
++bool r3settled();
++#endif
++#if defined(AFW_R3_PAIR_FAST)
++// The caller already holds this source's color extent.
++float3 r3footprint(bool b, float2 su, float3 plain, bool fg, float2 aim, float cw, float ch) {
++#if defined(AFW_R3_SETTLED) && defined(AFW_R3_UP_DRAWN)
++  // Between two images a small head movement shifts a near surface against the
++  // scenery behind it. The coarser depth raster would decide row by row which
++  // of the two shifts a pixel beside the edge gets, and notch the edge. At rest
++  // give the whole rim the shift of the near surface. Marked hands and clothing
++  // follow the body and are left out. Never changes depth. Looking down there
++  // was nothing to gain, so only the level view with a drawn sword pays for it.
++  [branch] if(b && !fg && r3settled()) {
++    int2 p=clamp(r3texel(true,su),int2(0,0),int2(r3dsz(true))-1);
++    float own=r3d(true,p);
++    float4 one=float4(r3d(true,p-int2(1,0)),r3d(true,p+int2(1,0)),r3d(true,p-int2(0,1)),r3d(true,p+int2(0,1)));
++    float4 two=float4(r3d(true,p-int2(2,0)),r3d(true,p+int2(2,0)),r3d(true,p-int2(0,2)),r3d(true,p+int2(0,2)));
++    float closest=r3max4(max(one,two));
++    [branch] if(closest>max(own*1.15,1e-7) && (asuint(closest)&32u)==0u) {
++      float3 w=rotT(dR0,dR1,dR2,rotR(bR0,bR1,bR2,ray(bT,su)));
++      float3 slide=rotT(dR0,dR1,dR2,bP.xyz-dP.xyz)/bP.w;
++      float3 behind=w+slide*own,front=w+slide*closest;
++      if(max(behind.z,front.z)<-1e-5) {
++        float2 at=proj(dT,front),miss=at-aim;
++        float2 apart=(at-proj(dT,behind))*sz.xy,off=miss*sz.xy;
++        if(dot(apart,apart)>=.01 && dot(off,off)<=6.25)return r3plain(true,su-miss);
++      }
++    }
++  }
++#endif
++#else
+ float3 r3footprint(bool b, float2 su, float3 plain, bool fg, float2 aim) {
+   float cw, ch; if (b) CB.GetDimensions(cw, ch); else CA.GetDimensions(cw, ch);
++#endif
+   float2 cs = float2(cw, ch), p = su * cs - 0.5, p0 = floor(p), f = p - p0; float2 ds = float2(r3dsz(b)); int2 cm = int2(cs) - 1;
+   if(!fg && (b?(which&4096u)!=0u:(which&2048u)!=0u)) {
+     int2 t[4]; float w[4]; bool hand[4]; bool rejected = false;
+@@ -814,8 +1123,110 @@
+     if(r3fg(b,r3texel(b,center/cs)))return uv;
+   return center/cs;
+ }
++// Integration: upright view only. Looking down on a drawn sword it gained nothing.
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_SETTLED) && !defined(AFW_R3_LOW_EMPTY_MOVE) && !defined(AFW_R3_LOW_MOVE)
++// Radiance's clean rim. Scenery shows this eye's older image. Right beside the outline that a hand
++// or sword had there, the sample already holds some of its color, and the repair in r3footprint
++// gives up on textured ground. That left a dotted line outside the hand. The caller knows that the
++// fresh image shows the same place with nothing near around it. held, live: the place in the older
++// and in the fresh image, z: its distance in the older one, c: the color so far. Only within one
++// texel of the outline: farther out this eye's own color is the better one. Moving programs only,
++// without the one that looks down with a sheathed sword: no gain against native there, 24 us.
++#define R3_CLEANRIM 1
++float3 r3rimFade(float3 c,float3 a) {
++  float3 was=afwDecision(c),now=afwDecision(a);
++  return afwDecisionLerp(c,a,smoothstep(3./255.,8./255.,abs(dot(now-was,float3(54,183,19)))/256.),was,now);
++}
++float3 r3cleanRim(float2 held,float2 live,float z,float3 c) {
++  int2 p=r3texel(true,held);float2 e=r3inverseExtent(true);
++  float n=max(max(r3max4(r3depthGather(true,p,e)),r3max4(r3depthGather(true,p+int2(1,0),e))),
++              max(r3max4(r3depthGather(true,p+int2(0,1),e)),r3max4(r3depthGather(true,p+int2(1,1),e))));
++  [branch] if(n*1.65>bP.w && n*z>1.5*bP.w)c=r3rimFade(c,r3plain(false,live));
++  return c;
++}
++// The same line where the fresh image does not see the ground. Go straight away from the near
++// texels around the older sample and take the older image 2, 4, 6 or 9 pixels out, the first place
++// that shows scenery of the same distance without anything near or marked.
++float3 r3pushRim(float2 held,float z,float3 c) {
++  float2 g=r3gridUV(true,held),e=r3inverseExtent(true),way=0.;int2 o=int2(floor(g+.5));float close=1e9;
++  [unroll] for(int y=-1;y<=1;y+=2) [unroll] for(int x=-1;x<=1;x+=2) {
++    int2 q=o+int2(x,y);float2 d=g-float2(q);
++    // Gather order: lower left, lower right, upper right, upper left.
++    float4 m=float4(r3depthGather(true,q,e)*1.65>bP.w),dx=d.x+float4(.5,-.5,-.5,.5),dy=d.y+float4(-.5,-.5,.5,.5);
++    way+=float2(dot(m,dx),dot(m,dy));
++    close=min(close,r3min4(dx*dx+dy*dy+(1.-m)*1e6));
++  }
++  float l=length(way);
++  [branch] if(close<2.56 && l>.5) {
++    float2 at=held,one=way/(l*sz.xy);bool found=false;
++    [loop] for(int k=0;k<4 && !found;k++) {
++      at=held+one*(k==3?9.:2.*k+2.);
++      if(any(at<=0.) || any(at>=1.))break;
++      float4 h=r3depthGather(true,int2(floor(r3gridUV(true,at)+.5)),e);
++      found=all(h*1.65<bP.w) && all(abs(h*z-bP.w)<.2*bP.w) && all((asuint(h)&48u)==0u);
++    }
++    [branch] if(found)c=r3rimFade(c,r3plain(true,at));
++  }
++  return c;
++}
++#endif
++#if defined(AFW_R3_SDR_COMMON) && !defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_NO_BLADE) && !defined(AFW_R3_LOW)
++// STABILITY, ride along, for the shared SDR program. The older image of this eye used to stand still in the world. What hangs on a
++// walking player does not: of its near points 0 to 31 % were found again at the fixed place, 79 to 95 % at the place moved with the
++// player (captures 120, 122). Older gear then lands beside itself, a second hilt or torn cords, and what only this eye sees lags a step.
++#define R3_RIDE 1
++#define R3_GEAR .6
++// Worn by the player: gear without the hand mark up to .6 m, body up to 1.3 m. Beyond that the hand mark can lie on the ground, seen
++// through faded fur, and the ground stands still.
++bool r3worn(float z,bool fg) { return z<(fg?1.3:R3_GEAR); }
++// The way of the player: middle value of left grip, right grip and this eye, per axis. A turning head moves the eye alone, a gesture
++// the hands alone: neither counts. It fades to nothing with the walk, so a stop has no switch, and at rest nothing changes.
++float3 r3travel() { float3 l=hR1.xyz-hR0.xyz,r=hprm2.xyz-hT.xyz,c=dP.xyz-bP.xyz; return max(min(l,r),min(max(l,r),c)); }
++// Pacing: this answer holds for the whole picture. It is worked out once per pixel instead of at every place that moves an older point.
++// The way itself stays where it is used, so every sum keeps its order and its last bit.
++bool r3ridesOf() {
++  float3 v=r3travel();float d=dot(v,v),a=dot(dP.xyz-bP.xyz,v);
++  return r3gm()==3u && (r3owners()&12u)!=12u && (which&6144u)==6144u && d>1.e-10 && d<.04 && a>.5*d && a<2.5*d;
++}
++static const bool r3ridesNow=r3ridesOf();
++bool r3rides() { return r3ridesNow; }
++// An older point: the body moves with a grip in reach, else with the player, gear without the hand mark with the player.
++float3 r3carry(float3 P,float z,bool fg) {
++  float3 g=P;
++  [branch] if(fg)g=r3grip(P);
++  return r3worn(z,fg) && all(g==P) ? P+r3travel() : g;
++}
++// Is this older surface worn, but placed as if it stood still in the world?
++bool r3loose(C3 h) {
++  float3 P=bP.xyz+rotR(bR0,bR1,bR2,ray(bT,h.su))*h.sz;
++  return h.have && r3worn(h.sz,h.fg) && (!h.fg || all(r3grip(P)==P));
++}
++// What this eye saw on this ray, moved with the player. Eye and player go the same way, so it lies almost exactly in the direction
++// of this very ray: no seed is needed, one read finds it and the usual exact test proves it.
++C3 r3riding(float2 t) {
++  C3 c=(C3)0;c.tz=1e30;c.err=1e9;c.sz=1e30;
++  float3 o=rotT(bR0,bR1,bR2,dP.xyz-bP.xyz-r3travel()),w=rotT(bR0,bR1,bR2,rotR(dR0,dR1,dR2,ray(dT,t)));
++  [branch] if(w.z>=-1.e-5)return c;
++  float2 inf=proj(bT,w),scale=(o.xy-w.xy*(o.z/w.z))/float2(bT.y-bT.x,bT.w-bT.z),s=inf;
++  [loop] for(int i=0;i<6;i++) {
++    int2 st=r3texel(true,s);bool fg;float z=r3refineSample(true,st,fg);
++    bool near=r3worn(z,fg) && all(s>=0.) && all(s<1.);
++    float2 uv=inf+scale*(1./(near?z:.35));float dist=(-z-o.z)/w.z;
++    [branch] if(near && dist>1.e-5 && all(uv>=0.) && all(uv<1.) && all(r3texel(true,uv)==st)) {
++      c.have=true;c.ok=true;c.fg=fg;c.su=uv;c.tz=dist;c.sz=z;c.err=0.;return c;
++    }
++    // A farther surface there: once more from the usual distance of a belt, then it is settled.
++    [branch] if(!near && i>0)return c;
++    s=uv;
++  }
++  return c;
++}
++#endif
+ float3 r3heldW(float2 su, float z, bool fg) {
+   float3 P = bP.xyz + rotR(bR0, bR1, bR2, ray(bT, su)) * z;
++#if defined(R3_RIDE)
++  [branch] if(r3rides())return r3carry(P,z,fg);
++#endif
+ #if (defined(AFW_R3_UPRIGHT) && defined(AFW_R3_NO_BLADE)) || (defined(AFW_R3_SDR_COMMON) && defined(AFW_R3_UPRIGHT) && defined(AFW_R3_STILL) && !defined(AFW_R3_NO_BLADE)) || (defined(AFW_R3_SDR_COMMON) && !defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_NO_BLADE))
+   // Reproject tracked grips only for marked foreground. The world
+   // point is already in tracking space.
+@@ -826,6 +1237,72 @@
+ #endif
+ }
+ bool r3toA(float3 Pw, out float2 u, out float z) { float3 q = rotT(aR0, aR1, aR2, Pw - aP.xyz); u = float2(-1, -1); z = 0; if (!(-q.z > 1e-5)) return false; u = proj(aT, q); z = -q.z; return true; }
++// Binocular hiltkeep. Only the moving program with a drawn sword held level. The rule that removes a second hand outline throws out
++// every unmarked sample of this eye's older image that lies on the live hand (3 % and 2 cm). While the hand moves this also hits the
++// hilt beside the fingers, which then got a smear from the row or scenery in single rows, a comb. A sample within .15 m of a grip or
++// .06 m of the drawn blade is now taken from the place it had in the hand, if the depth there proves it. Otherwise it stays.
++// Also in the moving program that looks down on a drawn sword (LOW_MOVE). It had none of these rules.
++#if defined(AFW_R3_PAIR_FAST) && (defined(AFW_R3_UP_DRAWN) || defined(AFW_R3_LOW_MOVE)) && !defined(AFW_R3_STILL) && !defined(AFW_R3_UNGRIPPED)
++#define R3_HILTKEEP 1
++static bool r3hiltFound=false;
++#if defined(AFW_R3_LOW_MOVE)
++// Integration: only looking down with moving hands. Upright it costs most of the time saved there and gives finger pixels away.
++// r3seekZ: a start from the line of the sword, 0 = start from the sample.
++static float r3seekZ=0.;
++// Binocular axis, hilt only. Where no search has landed on the hilt, the reported pose of the sword gives the start: the line of the blade,
++// carried on behind the guard to .75 of its length, past the end of the handle. Distance where the ray passes it within 5 cm, or 0.
++float r3axisZ(float2 t) {
++  float3 o=skin[10].xyz,e=skin[18].xyz-o,look=rotR(dR0,dR1,dR2,ray(dT,t)),w=dP.xyz-o;
++  float a=dot(look,look),b=dot(look,e),c=dot(e,e),d=dot(look,w),f=dot(e,w);
++  float s=clamp((a*f-b*d)/max(a*c-b*b,1e-8),-.75,.05),z=(s*b-d)/a;
++  w+=look*z-e*s;
++  return dot(w,w)<.0025 && z>dP.w && s<.05?z:0.;
++}
++#endif
++bool r3hiltKeep(float2 t,float3 was,inout float2 su,inout float tz,inout float sz) {
++  float3 l=was-hR0.xyz,r=was-hT.xyz;
++  float3 e=r3qrot(skin[9],skin[18].xyz-skin[10].xyz),b=was-skin[11].xyz;
++  b-=e*saturate(dot(b,e)/max(dot(e,e),1e-8));
++#if defined(AFW_R3_LOW_MOVE)
++  bool seek=r3seekZ>0.;
++  if(!seek && !(min(dot(l,l),dot(r,r))<.0225 || (skin[10].w!=0 && dot(b,b)<.0036)))return false;
++#else
++  if(!(min(dot(l,l),dot(r,r))<.0225 || (skin[10].w!=0 && dot(b,b)<.0036)))return false;
++#endif
++  float3 look=rotR(dR0,dR1,dR2,ray(dT,t));
++  l=skin[10].xyz-hR1.xyz;r=skin[10].xyz-hprm2.xyz;
++  // Which hand holds the sword, for samples out of reach of both.
++  bool hilt=skin[10].w!=0 && min(dot(l,l),dot(r,r))<.0225,leftHilt=dot(l,l)<=dot(r,r);
++#if defined(AFW_R3_LOW_MOVE)
++  float z=seek?r3seekZ:tz;
++  [loop] for(int i=0;i<(seek?4:3);i++) {
++#else
++  float z=tz;
++  [loop] for(int i=0;i<3;i++) {
++#endif
++    float3 p=dP.xyz+look*z;
++    l=p-hR1.xyz;r=p-hprm2.xyz;
++    bool left=dot(l,l)<=dot(r,r);
++    if(!(min(dot(l,l),dot(r,r))<.0225)) { if(!hilt)break; left=leftHilt; }
++    float3 old=left?hR0.xyz+r3qrot(float4(-hP.xyz,hP.w),l):hT.xyz+r3qrot(float4(-hR2.xyz,hR2.w),r);
++    float3 q=rotT(bR0,bR1,bR2,old-bP.xyz);
++    if(!(-q.z>1e-5))break;
++    float2 u=proj(bT,q);
++    if(any(u<0) || any(u>=1))break;
++    float d=r3d(true,r3texel(true,u));
++#if defined(AFW_R3_LOW_MOVE)
++    if((asuint(d)&(seek?48u:32u))!=(seek?16u:0u) || !(d>1e-7))break;
++#else
++    if((asuint(d)&32u)!=0u || !(d>1e-7))break;
++#endif
++    float zb=bP.w/d,miss=zb+q.z;
++    if(abs(miss)<.002-.01*q.z) { su=u;tz=z;sz=zb;r3hiltFound=true;break; }
++    if(!(abs(miss)<.06))break;
++    z+=miss;
++  }
++  return true;
++}
++#endif
+ // hprm2.w low pair: the host observed exactly one quiet grip across
+ // both poses. Keep the fresh surface unless both marked images agree
+ // on unmoving geometry, well away from the other controller.
+@@ -877,6 +1354,43 @@
+ // a row. Inspect compact patches of unmarked held-world depth directly,
+ // and only along the parallax axis. The returned point lies between
+ // four measured samples of the same surface.
++#if defined(AFW_R3_PAIR_FAST)
++// A row fill copies scenery from 4 to 128 pixels aside. This eye's own last
++// image may still show the real scenery on the requested ray, although no
++// seed led there. Follow the ray from far to near until the depth lands on
++// the texel it was read from. World only, no hand or motion mark around it,
++// and the fresh eye must not see past the point (same test as for any other
++// older sample). Pacing, CPU jobs ownfirst1 and ownfirst2.
++bool r3ownRay(float2 t,out float2 uv,out float depth) {
++  uv=0;depth=1e30;
++  R3Ray r=r3ray(true,t);
++  if(r.dir.z>=-1e-5 || any(r.inf<0) || any(r.inf>=1))return false;
++  float2 s=r.inf;int2 at=0;float z=0;bool found=false;
++  [loop]for(int j=0;j<4 && !found;j++) {
++    at=r3texel(true,s);z=r3z(true,at);
++    s=r.inf+r.scale*(1.0/z);
++    if(any(s<0)||any(s>=1))break;
++    found=all(r3texel(true,s)==at);
++  }
++  if(!found || z<R3_BAND)return false;
++  float2 inv=r3inverseExtent(true);
++  uint4 marks=asuint(r3depthGather(true,at,inv))|asuint(r3depthGather(true,at+int2(1,0),inv))|
++              asuint(r3depthGather(true,at+int2(0,1),inv))|asuint(r3depthGather(true,at+int2(1,1),inv));
++  if(((marks.x|marks.y|marks.z|marks.w)&48u)!=0u)return false;
++  float tz=(-z-r.o.z)/r.dir.z;
++  if(!(tz>1e-5))return false;
++  float2 uf;float mz;
++  if(r3toA(dP.xyz+rotR(dR0,dR1,dR2,ray(dT,t))*min(tz,1e4),uf,mz) && all(uf>=0) && all(uf<1)) {
++    int2 f=r3texel(false,uf);
++    inv=r3inverseExtent(false);
++    float4 top=max(max(r3depthGather(false,f+int2(-1,0),inv),r3depthGather(false,f+int2(1,0),inv)),r3depthGather(false,f+int2(2,0),inv));
++    float4 low=max(max(r3depthGather(false,f+int2(-1,1),inv),r3depthGather(false,f+int2(1,1),inv)),r3depthGather(false,f+int2(2,1),inv));
++    float closest=r3max4(max(top,low));
++    if((closest>1e-7?aP.w/closest:1e30)>mz*(1.0+R3_STALE)+0.01)return false;
++  }
++  uv=s;depth=tz;return true;
++}
++#endif
+ bool r3rawWorld(float2 t,out float2 uv,out float depth) {
+   uv=0;depth=1e30;
+   R3Ray r=r3ray(true,t);
+@@ -952,6 +1466,41 @@
+   }
+   return false;
+ }
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_LOW_MOVE) || defined(AFW_R3_SDR_COMMON) && !defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_NO_BLADE) && !defined(AFW_R3_LOW)
++// Integration: not looking down with a held blade. There the line of the sword uses the time that is left.
++#define R3_BETWEEN 1
++// Reflections: on small patches of a moving belt or plate the search in the fresh image fails although that image shows them. The
++// older body then shines through as a torn patch, displaced by the way moved since. If the fresh image was found on both sides, 4
++// pixels away, on one body surface, take its color at the place between both hits. Only while the hands are not at rest: at rest the
++// surroundings show the older image too, and nothing changes.
++bool r3between(bool ask,int2 p,C3 h,float2 t,inout C3 f) {
++  [branch] if(!ask || r3state()==-1 || R3_LAYER || !h.fg || h.tz>=1.6)return false;
++  bool found=false;float2 uv=0;float z=0;
++  [unroll] for(int g=0;g<2;g++) {
++    int2 way=g==0?int2(4,0):int2(0,4);
++    [branch] if(!found && all(p>=way) && all(p+way<int2(sz.xy))) {
++      float4 a=r3seed(false,(p-way)/2),b=r3seed(false,(p+way)/2);
++      float2 d=(b.xy-a.xy)*float2(r3dsz(false));
++      // The start points lie at the centers of 2x2 pixels.
++      float part=.5+.125*(float((g==0?p.x:p.y)&1)-.5),between=lerp(a.z,b.z,part);
++      found=((uint)floor(a.w)&7u)==5u && ((uint)floor(b.w)&7u)==5u && max(a.z,b.z)<1.6 && abs(a.z-b.z)<=.03*min(a.z,b.z) &&
++            dot(d,d)<=144. && abs(between-h.tz)<=.10*h.tz;
++      if(found){uv=lerp(a.xy,b.xy,part);z=between;}
++    }
++  }
++  [branch] if(!found)return false;
++  float2 seen;float za;
++  bool inside=r3toA(dP.xyz+rotR(dR0,dR1,dR2,ray(dT,t))*z,seen,za);
++  if(!inside)return false;
++  // Edges: only where the fresh image shows this surface at the very place the color comes from. Near fur is faded by a pattern: one texel
++  // of four holds the near distance, the color shows the layer behind. The start points above come from such texels, so without this look
++  // the bridge drew a grid of dots over moving fur (save 134, 105 and 107, left eye). This read knows the pattern.
++  bool body;float there=r3refineSample(false,r3texel(false,uv),body);
++  if(!body || abs(there-za)>.03*za)return false;
++  f.have=true;f.ok=true;f.fg=true;f.su=uv;f.tz=z;f.sz=za;f.err=0;
++  return true;
++}
++#endif
+ // A different nearer sheet can be a real moving occluder.
+ // Check the held image for nearby traces of that nearer surface.
+ // Distances are physical, so depth scaling and FOV do not weaken
+@@ -1099,7 +1648,14 @@
+ // Preserve fractional coverage at the moving edge. Require both
+ // complete source footprints before using the measured depth.
+ bool r3solidHilt(float2 t,float2 uv,float z) {
++  // Depth's dpLate51, here and below. r3parked has already limited this pair to
++  // 50 ms and three steps. The stricter age left the moving hilt behind the
++  // scenery for one frame after every skipped image.
++#if defined(AFW_R3_PAIR_FAST)
++  if(!(z>.13 && z<.42))return false;
++#else
+   if(!(z>.13 && z<.42 && skin[18].w==1 && skin[2].w<=24))return false;
++#endif
+   R3Ray a=r3ray(false,t);
+   float az=-a.o.z-a.dir.z*z;
+   if(!(az>aP.w && a.dir.z<-.001))return false;
+@@ -1235,7 +1791,12 @@
+   // A small socket displacement may still move the image several
+   // guide cells. Check the original ray as well as the tracked hit.
+   float2 delta=(uv-h.su)*r3dsz(true),check;float expected;
++  // The same stricter age once more, for a hilt that moved under 1.5 mm.
++#if defined(AFW_R3_PAIR_FAST)
++  if(!(dot(delta,delta)>4. &&
++#else
+   if(!(skin[18].w==1 && skin[2].w<=24 && dot(delta,delta)>4. &&
++#endif
+        r3toA(r3heldW(h.su,h.sz,false),check,expected) && all(check>=0) && all(check<1)))return false;
+   float d=r3d(false,r3texel(false,check));
+   return (asuint(d)&62u)==16u && abs(d*expected-aP.w)<.003*d;
+@@ -1243,6 +1804,50 @@
+ // A measured upper garment beyond the fresh horizontal field
+ // follows the chest. Keep the held geometry and validate the new
+ // color footprint on a continuous sheet of the same moving actor.
++#if defined(AFW_R3_PAIR_FAST)
++// Clarity: own ground back. The nearest grip can carry older body onto a
++// pixel where this eye's last image shows open ground. If the fresh eye has
++// that place in view and sees another, nearer surface there, the body was
++// carried wrong. Outside its view there is no evidence: keep the body.
++// Follow the target ray in from far away. Take the ground only from a clean,
++// unmarked patch, and only while the fresh eye does not look past it.
++bool r3ownGround(float2 t,C3 f,C3 h,out float2 uv,out float z) {
++  uv=0;z=1e30;
++  if((f.ok && f.fg) || (which&6144u)!=6144u || R3_HELD_MOTION<=.5 || R3_FRESH_MOTION<=.5)return false;
++  R3Ray a=r3ray(false,t);
++  float zh=-a.o.z-a.dir.z*h.tz;
++  float2 at=a.inf+a.scale/max(zh,.001);
++  if(a.dir.z>=-1e-5 || zh<=.001 || any(at<=0) || any(at>=1))return false;
++  [branch] if(r3d(false,r3texel(false,at))*zh*.95<=aP.w)return false;
++  R3Ray r=r3ray(true,t);
++  if(r.dir.z>=-1e-5)return false;
++  int2 p=r3texel(true,r.inf);
++  float d=r3d(true,p);
++  uv=r.inf+r.scale*(d/bP.w);
++  int2 q=r3texel(true,uv);
++  [branch] if(any(q!=p)) {
++    p=q;d=r3d(true,p);
++    uv=r.inf+r.scale*(d/bP.w);
++    q=r3texel(true,uv);
++  }
++  // Grass changes depth from texel to texel. A strict match would refuse
++  // every other pixel and leave dots of the old body.
++  if(any(abs(q-p)>1) || any(p<1) || any(p>=r3dsz(true)-1) || any(uv<=0) || any(uv>=1))return false;
++  [branch] if((asuint(d)&48u)!=0u || d*.8>=bP.w)return false;
++  float4 n=float4(r3d(true,p-int2(1,0)),r3d(true,p+int2(1,0)),r3d(true,p-int2(0,1)),r3d(true,p+int2(0,1)));
++  [branch] if(any((asuint(n)&48u)!=0u) || r3max4(n)*.8>=bP.w)return false;
++  // At rest the body still stands on this very ray. Keep it.
++  float zb=-r.o.z-r.dir.z*h.tz;
++  float b=r3d(true,r3texel(true,r.inf+r.scale/max(zb,.001)));
++  [branch] if((asuint(b)&48u)!=0u && abs(b*zb-bP.w)<.05*bP.w)return false;
++  if(d>1e-7)z=(-bP.w/d-r.o.z)/r.dir.z;
++  float za=z<1e29?-a.o.z-a.dir.z*z:1e30;
++  at=a.inf+a.scale/max(za,.001);
++  [branch] if(za>1e-5 && z<1e29 && all(at>0) && all(at<1))
++    if(r3d(false,r3texel(false,at))*za*1.1<aP.w)return false;
++  return true;
++}
++#endif
+ float2 r3garmentEdge(float2 t,C3 f,C3 h) {
+   [branch] if((r3owners()&8u)==0u || r3state()==-1 || r3gm()!=3u || (which&6144u)!=6144u ||
+      prm2.w<=0 || r3down()<=.70 || f.ok || !f.have || !f.fg || h.err>.20 ||
+@@ -1315,8 +1920,9 @@
+   d=r3d(true,p);
+ #endif
+   if(!(d>1e-7))return false;
+-#if defined(AFW_R3_LOW_EMPTY) && !defined(AFW_R3_LOW_EMPTY_MOVE)
+-  // Two world samples without held motion fail all body entries.
++#if defined(AFW_R3_PAIR_FAST) && defined(AFW_R3_LOW_EMPTY)
++  // Two world samples without held motion fail all body entries,
++  // with still or moving hands.
+   [branch] if(f.ok && !f.fg && (asuint(d)&48u)==0u)return false;
+ #endif
+   uv=r.inf+r.scale*(d/bP.w);
+@@ -1665,6 +2271,9 @@
+     // Steep slopes on a moving chest may bring the outer taps a little
+     // closer. Require the held mesh depth to support the tracked center.
+     bool steep=false;
++#if defined(AFW_R3_REST_STEEL)
++    [branch] if(false)
++#endif
+     [branch] if(track && chest && r3state()==0 && (held&fresh&16u)!=0u && f.tz>.20 && f.err<.25) {
+       float4 anchor=r3seed(true,int2(t*sz.xy)/2);
+       steep=(uint)floor(anchor.w)==5u && abs(anchor.z-depthHit)<.0005;
+@@ -2264,7 +2873,12 @@
+   float2 turn=(h.su-t)*(bT.yw-bT.xz);
+   if(!(r3gm()==3u && (r3owners()&8u)!=0u && (which&6144u)==6144u &&
+        prm2.w>0 && R3_FRESH_MOTION>.5 && R3_HELD_MOTION>.5 && r3enabled(16777216u) &&
++       // The limits on movement below hold for any age.
++#if defined(AFW_R3_PAIR_FAST)
++       skin[18].w>=1 && skin[18].w<=3 && skin[2].w>0 && skin[2].w<=50 && skin[5].w==0 &&
++#else
+        skin[18].w==1 && skin[2].w>0 && skin[2].w<=34 && skin[5].w==0 &&
++#endif
+        skin[1].w*skin[4].w*skin[13].w*skin[16].w>0 &&
+        dot(turn,turn)<.020*.020 &&
+        dot(bP.xyz-dP.xyz,bP.xyz-dP.xyz)<.007*.007))return false;
+@@ -2524,8 +3138,16 @@
+   if(r3state()!=-1 || r3gm()!=3u || r3nativePose()!=0 || R3_LAYER ||
+      !h.ok || !h.fg || h.err>.35 || f.tz>.65 || h.tz<.08 ||
+      f.tz-h.tz<=.03*f.tz+.005 || f.tz-h.tz>.13 ||
++#if defined(AFW_R3_PAIR_FAST)
++     // The camera, both hands and the surface have to be at rest below. Then
++     // an image up to 50 ms and three steps old still shows the same plate.
++     (which&6144u)!=6144u || prm2.w<=0 ||
++     !(skin[2].w>0 && skin[2].w<=50 && skin[18].w>=1 && skin[18].w<=3) ||
++     !r3enabled(16777216u))return false;
++#else
+      (which&6144u)!=6144u || prm2.w<=0 || skin[2].w<=0 || skin[2].w>34 ||
+      skin[18].w!=1 || !r3enabled(16777216u))return false;
++#endif
+   float2 drift=(h.su-target)*sz.xy;
+   float3 travel=bP.xyz-dP.xyz;
+   if(dot(drift,drift)>.04 || dot(travel,travel)>.0005*.0005)return false;
+@@ -2693,7 +3315,11 @@
+ // Refine the target ray in the old pose and check the fresh blade
+ // independently. Limit a two-background miss to a narrower radius
+ // and a shorter image displacement than a measured blade facet.
++#if defined(AFW_R3_PAIR_FAST) && defined(AFW_R3_LOW_MOVE)
++bool r3sweepSteelBody(float2 t,float3 color,bool far,bool blind,bool sky,float limit,bool extended,out float3 own,out float depth) {
++#else
+ bool r3sweepSteel(float2 t,float3 color,bool far,bool blind,bool sky,float limit,bool extended,out float3 own,out float depth) {
++#endif
+   float2 uv;own=0;depth=0;
+   float dt=skin[2].w;
+   float3 shift=skin[10].xyz-skin[11].xyz;
+@@ -2863,7 +3489,11 @@
+ // lighting projection may land on a neighboring facet. Reconstruct this
+ // eye's requested ray in the measured earlier pose, and validate it on
+ // the current blade and a ring of same-surface depth samples.
++#if defined(AFW_R3_PAIR_FAST) && defined(AFW_R3_LOW_MOVE)
++bool r3slideSteelBody(C3 f,C3 h,float2 t,bool missing,bool search,bool gap,out float2 uv,out float depth,out float strength) {
++#else
+ bool r3slideSteel(C3 f,C3 h,float2 t,bool missing,bool search,bool gap,out float2 uv,out float depth,out float strength) {
++#endif
+   uv=0;depth=0;strength=.875;
+   float dt=skin[2].w;
+   float3 shift=skin[10].xyz-skin[11].xyz;
+@@ -3014,6 +3644,10 @@
+ }
+ bool r3light(C3 f, bool trackedStill,bool confirmed,out float2 uv,out float strength,out float sleeveTurn,out int wrist,out bool coat,bool allowCoat,float2 heldUV,bool activeBlade,float2 target) {
+   uv=0; strength=1; sleeveTurn=0; wrist=0; coat=false;
++#if defined(AFW_R3_REST_LIGHT) && defined(AFW_R3_NO_BLADE)
++  // At rest only drawn steel can pass, and there is none.
++  return false;
++#endif
+ #if defined(AFW_R3_UPRIGHT) && defined(AFW_R3_NO_BLADE) && defined(AFW_R3_STILL)
+ #ifdef AFW_R3_SDR
+   // Without a blade, unmarked surfaces fail the steel check below.
+@@ -3028,7 +3662,13 @@
+   float outer=0;
+   bool native=r3nativePose()==1 && skin[7].w>0 && skin[2].w>0 && skin[2].w<=50;
+   bool nearNative=native && f.fg && f.sz<.65 && f.err<=2.2;
++#if defined(AFW_R3_REST_LIGHT)
++  // Marked hands and armor leave at rest. Only steel continues.
++  if(!f.ok || f.sz>1.65 || f.sz<.025 || R3_LAYER || f.fg)return false;
++  f.fg=false;
++#else
+   if(!f.ok || f.sz>1.65 || f.sz<.025 || R3_LAYER || (f.fg && r3state()==-1)) return false;
++#endif
+   float3 p=aP.xyz+rotR(aR0,aR1,aR2,ray(aT,f.su))*f.sz;
+   uint tag=asuint(r3d(false,r3texel(false,f.su)));
+   // A guide texel spans multiple display pixels under upscaling.
+@@ -3237,8 +3877,20 @@
+ #else
+   if(haze && !cloth && f.err>1.45)return false;
+ #endif
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_NO_BLADE) && !defined(AFW_R3_STILL) && (defined(AFW_R3_UP_DRAWN) || defined(AFW_R3_LOW_MOVE))
++  // Stability's own_steel1, the two moving programs with a blade only. The fresh
++  // solve jumps between 0 and about .8 pixel from one pixel to the next. On a fast
++  // blade the older light came and went with it and drew one pixel stripes. Moving
++  // steel takes it at any error that passed above, the depth checks below still apply.
++#define AFW_R3_STEEL_ERR 1
++  float most=steel ? 1.45:.35;
++#endif
+   bool aligned=f.fg && ((f.sz<.45 && f.err<=.85) || (nearNative && !moving)) && (tag&15u)==0u;
++#if defined(AFW_R3_STEEL_ERR)
++  if((f.err>most && !aligned && !tuft && !sleeve) || (!sleeve && !steel && (tag&15u)!=0u && prm2.w>0))return false;
++#else
+   if((f.err>.35 && !aligned && !tuft && !sleeve) || (!sleeve && !steel && (tag&15u)!=0u && prm2.w>0))return false;
++#endif
+ #ifdef AFW_R3_BODY_COMPACT
+   // Compute the same prior camera coordinates for both material tests.
+   float3 before=rotT(bR0,bR1,bR2,p-bP.xyz);
+@@ -3249,6 +3901,13 @@
+   int2 h=r3texel(true,uv);
+   if(any(h<1)||any(h>=r3dsz(true)-1))return false;
+   float d=r3d(true,h);
++#if defined(AFW_R3_FADE_LIGHT)
++  // A pattern texel of a fade: use the layer beside and below it.
++  [branch] if(all((h&1)==0) && (asuint(d)&32u)!=0u) {
++    float2 n=float2(r3d(true,h+int2(1,0)),r3d(true,h+int2(0,1)));
++    if(r3fadeTexel(d,n))d=n.x;
++  }
++#endif
+   if(!(d>1e-7) || (asuint(d)&32u)!=(tag&32u))return false;
+   bool mist=prm2.w>0 && ((asuint(d)|tag)&15u)!=0u;
+   sleeve=sleeve && ((asuint(d)&62u)==48u || (armLight && (asuint(d)&63u)==33u));
+@@ -3270,7 +3929,11 @@
+   }
+ #endif
+   bool wide=residual>d*(.005*z+.0005);
++#if defined(AFW_R3_STEEL_ERR)
++  bool retry=wide || (f.err>most && !aligned);
++#else
+   bool retry=wide || (f.err>.35 && !aligned);
++#endif
+   sleeve=sleeve && residual<=d*(z*.016+.0016);
+   if(!steel && mist && !sleeve)return false;
+   if(retry && !sleeve && (!tuft || (asuint(d)&16u)==0u || residual>d*.029))return false;
+@@ -3320,6 +3983,17 @@
+ #undef AFW_R3_BODY_COMPACT
+   float4 ring=float4(r3d(true,h-int2(1,0)),r3d(true,h+int2(1,0)),
+                      r3d(true,h-int2(0,1)),r3d(true,h+int2(0,1)));
++#if defined(AFW_R3_FADE_LIGHT)
++  // On an even row or column both neighbors along it are pattern texels. The center and
++  // the neighbor below, or to the right, belong to the same block and show its layer.
++  if(((h.x^h.y)&1)!=0) {
++    bool wide2=(h.x&1)!=0;
++    float2 pair=wide2?ring.xy:ring.zw,block=float2(d,wide2?ring.w:ring.y);
++    bool2 lift=bool2(r3fadeTexel(pair.x,block),r3fadeTexel(pair.y,block));
++    pair=lift?d.xx:pair;
++    if(wide2)ring.xy=pair;else ring.zw=pair;
++  }
++#endif
+   [branch] if(trackedStill) {
+     // A wall sliding past the attachment can agree in depth in both
+     // frames. Reversed Z on a plane is affine in image coordinates.
+@@ -3436,7 +4110,12 @@
+     strength*=smoothstep(-.012,.002,collar);
+     strength*=1.-.36*smoothstep(14.,30.,skin[2].w)*(1.-smoothstep(.026,.041,collar));
+   }
++#if defined(AFW_R3_STEEL_ERR)
++#undef AFW_R3_STEEL_ERR
++  if(plate || (f.err>most && !tuft && !sleeve)) {
++#else
+   if(plate || (f.err>.35 && !tuft && !sleeve)) {
++#endif
+     if(!all(ok) || (asuint(d)&63u)!=(tag&63u) ||
+        any((asuint(ring)&63u)!=(tag&63u)))return false;
+     // Reject uncertain moving samples during a fast tracked turn.
+@@ -3786,7 +4465,11 @@
+   return cd>1e-7 && cd*(za+.012)<aP.w;
+ }
+ 
++#if defined(AFW_R3_PAIR_FAST) && defined(AFW_R3_LOW_MOVE)
++bool r3slideGripBody(float2 t,C3 f,C3 h,bool stale,int cls,float chosen,out float2 uv,out float z) {
++#else
+ bool r3slideGrip(float2 t,C3 f,C3 h,bool stale,int cls,float chosen,out float2 uv,out float z) {
++#endif
+   uv=0;z=0;
+   bool outer=gripMotion.w>1.5;
+   // Keep both foreground hits. Failed seeds alone cannot own a fill.
+@@ -3912,6 +4595,124 @@
+ // distance parallax can put this eye's surface completely outside A.
+ // Intersect this pixel in the object's rigid frame, never in the stale
+ // screen footprint, and require a measured, locally continuous B surface.
++#undef AFW_R3_OWN_MOUNT
++#if defined(AFW_R3_PAIR_FAST) && defined(AFW_R3_NO_BLADE) && !defined(AFW_R3_STILL) && (!defined(AFW_R3_LOW_EMPTY) || defined(AFW_R3_LOW_EMPTY_MOVE))
++#define AFW_R3_OWN_MOUNT 1
++// The handles of a sheathed sword in motion. A leg or a robe carries the hand mark and used to win at once, also behind the
++// sword. And where fur or cloth hides the handle from the other eye only, the ground behind it was drawn. This eye's own last
++// picture still has the handle: look it up with the measured pose of the mount. The other eye may only object if it looks past
++// that point, not if something covers it. This replaces r3parked, r3lowHilt and the walk of ed_leg2a in the same programs.
++//
++// How far a ray passes the nearest point of an axis (squared), and the distance of that point along the ray. o: eye seen from
++// the start of the axis. The point stays on the axis also for a look along it.
++float2 r3axisPass(float3 o,float3 D,float3 r) {
++  float dd=dot(D,D),l=dot(r,r),dr=dot(D,r),od=dot(o,D);
++  float3 w=r*clamp((dot(o,r)*dd-od*dr)/max(l*dd-dr*dr,1e-6*l*dd),-.40,1.06)-o;
++  float m=dot(w,D)/dd;
++  w-=D*m;
++  return float2(dot(w,w),m);
++}
++// x: distance of the handle on this ray. y: 0 not here, 1 beside the handle (guard, cords), 2 on the handle itself.
++// front: distance the other eye found, below zero if none. body: it is a leg, a robe or a sleeve nearer than 1 m.
++// Depth: y .5 in front of a leg or a robe beyond .40 m (over) and near the sword, but not on it: guard, cords, scabbard and the
++// shorter sword can still be on this ray. All that the leg covered there lay within .18 m of the measured handle.
++float2 r3mountAhead(float2 t,float front,bool body,bool over) {
++  [branch] if(!(R3_HILT_MARK==1 && skin[10].w==0 && r3state()!=-1 && (which&6160u)==6160u && prm2.w>0 && prm4.w>.5 &&
++       r3enabled(16777216u) && r3enabled(33554432u) && skin[2].w>0 && skin[2].w<=50))return 0;
++  float3 D=rotR(dR0,dR1,dR2,ray(dT,t)),r=skin[18].xyz-skin[10].xyz,o=dP.xyz-skin[10].xyz;
++  float l=dot(r,r),a=dot(r*.45-o,D)/dot(D,D);float3 offset=o+D*a-r*.45;
++  float apart=dot(offset,offset);
++  over=over && a<front+.10;
++  [branch] if(!(a>=.06 && apart<=(over?1.4:.58)*l && l>.11*.11 && l<.60*.60))return 0;
++  float2 pass=r3axisPass(o,D,r);
++  over=over && pass.x<.18*.18;
++  [branch] if(apart>.58*l)return float2(0,over?.5:0.);
++  float wide=.060,slim=body?.040:.030;
++  [branch] if(pass.x>=.060*.060) {
++    // The shorter handle beside the measured one, the same shape as in r3parked.
++    float horizontal=dot(r.xz,r.xz);
++    [branch] if(horizontal<.1*l)return float2(0,over?.5:0.);
++    float3 x=float3(-r.z,0,r.x)*sqrt(l/horizontal),y=cross(x,r)*rsqrt(l);
++    pass=r3axisPass(o-(x*.240-y*.225-r*.040),D,x*.288-y*.091+r*.533);
++    wide=.045;slim=.030;
++  }
++  bool handle=pass.x<slim*slim;
++  bool open=front<=0 || front>=1. || (handle ? front>pass.y-(body?0.:.045) : front>pass.y-(body?0.:wide));
++  return pass.x<wide*wide && open ? float2(pass.y,handle?2.:1.) : float2(0,over?.5:0.);
++}
++bool r3ownMount(float2 t,float front,bool body,float mid,bool handle,out float2 uv,out float z) {
++  uv=0;z=mid;
++  float3 D=rotR(dR0,dR1,dR2,ray(dT,t)),o=dP.xyz-skin[10].xyz;
++  float3 u=rotT(bR0,bR1,bR2,skin[11].xyz+r3qrot(skin[9],o)-bP.xyz),v=rotT(bR0,bR1,bR2,r3qrot(skin[9],D));
++  if(v.z>-.1)return false;
++  int2 c=0;float raw=0;bool found=false,again=false,veil=false;
++  [loop] for(int j=0;j<7;++j) {
++    uv=proj(bT,u+v*z);c=r3texel(true,uv);
++    if(any(c<1) || any(c>=r3dsz(true)-1))return false;
++    raw=r3d(true,c);
++    // Fur or cloth fades over the handle: such texels carry the hand mark as well. The one with even x and y can hold the
++    // fur. The other three of its block hold the handle behind it, which is also what the color mostly shows.
++    veil=(asuint(raw)&32u)!=0u;
++    [branch] if(veil)raw=r3d(true,c|1);
++    float next=(-bP.w/max(raw,1e-7)-u.z)/v.z;
++    // Something else on the way there: once more from a little nearer.
++    if((asuint(raw)&16u)==0u || abs(next-mid)>.20) {
++      if(again)return false;
++      again=true;z=mid-.02;continue;
++    }
++    z=next;uv=proj(bT,u+v*z);
++    if(all(abs(r3gridUV(true,uv)-(float2(c)+.5))<=.625)){found=true;break;}
++  }
++  if(!found || z<dP.w)return false;
++  // Something nearer is already known on this ray. If it is the handle itself, show it in this eye's own light.
++  if(front>0 && front<z+.012 && !(!body && !veil && abs(front-z)<.0025))return false;
++  float2 at;float za;
++  if(!r3toA(dP.xyz+D*z,at,za))return false;
++  // Under a fade the texel with odd x and y is the one whose four neighbors all show the layer behind.
++  int2 q=r3texel(false,at),k=veil?c|1:c;
++  float now=r3d(false,q),slack=.003*za+.001;
++  int good=0;bool past=false,agree=false;
++  float least=1e9;uint marks=32u;
++  [loop] for(int i=0;i<4;++i) {
++    int2 n=(i&1)!=0?int2(0,i-2):int2(i-1,0);
++    float own=r3d(true,k+n),other=r3d(false,q+n);
++    good+=abs(own-raw)<.03*raw && (asuint(own)&16u)!=0u?1:0;
++    past=past || other*(za*1.15+.02)<aP.w;
++    least=min(least,other);marks&=asuint(other);
++    agree=agree || other*(za+slack)>=aP.w;
++  }
++  bool inside=all(q>=1) && all(q<r3dsz(false)-1);
++  // In front of a leg or a robe the same point in both eyes is proof enough, also at the outline.
++  if(inside && body && !veil && (asuint(now)&46u)==0u && abs(now*za-aP.w)<now*.004+.018*aP.w)return true;
++  if(good<(front>0?3:2))return false;
++  if(!inside)return front<=0 && handle;
++  // The outline in the other eye is no witness: all four neighbors have to show the handle or something nearer as well.
++  if(past)return false;
++  // Guard, mouth of the scabbard, cords: only where the other eye shows the same surface at this very point, there too behind
++  // the fur of a fade.
++  [branch] if(!handle) {
++    // Clarity's guardkeep. In a step the waist cloth hides guard and cords from the other eye. It then cannot confirm
++    // them, but it does not look past them either: cloth or body in front of that very point, all around it. This
++    // eye's own last picture is the only witness left. Without it the place filled with torn copies of the cords.
++    if((marks&asuint(now)&32u)!=0u && min(least,now)*za>=aP.w*(1.015+.005/za))return true;
++    [branch] if((asuint(now)&32u)!=0u)now=r3d(false,q|1);
++    return (asuint(now)&16u)!=0u && now*(za+slack)>=aP.w && now*(za-slack)<=aP.w;
++  }
++  return now*(za+slack)>=aP.w || (now*(za*1.01+.004)>=aP.w && (front<=0 || agree));
++}
++bool r3onRay(float2 t,float begin,float limit,int steps,uint skip,out float2 uv,out float z);
++// body: 1 it is a leg, a robe or a sleeve nearer than 1 m, 2 beyond that. The color comes back finished.
++[noinline] bool r3ownMountCall(float tx,float ty,float front,float body,float mid,float kind,out float red,out float green,out float blue,out float z) {
++  float2 uv=0;bool own=false,fresh=false;z=1.;float3 c=0;
++  [branch] if(kind>.75)own=r3ownMount(float2(tx,ty),front,body>.5 && body<1.5,mid,kind>1.5,uv,z);
++  // Depth: this eye's own picture has no answer. Scabbard, steel and guard before a leg are then looked up in the fresh image: the
++  // start points rank the whole body before them. Here and not in the program itself, where the same search cost 50 us.
++  [branch] if(!own && body>.5 && front>.40)fresh=r3onRay(float2(tx,ty),.30,min(front*.95-.005,.98),4,32u,uv,z);
++  [branch] if(own)c=r3plain(true,uv);
++  else [branch] if(fresh)c=r3plain(false,uv);
++  red=c.x;green=c.y;blue=c.z;return own || fresh;
++}
++#endif
+ bool r3attachment(float2 t, C3 f,C3 h, bool stale, bool guardMiss, bool carry, out float2 huv, out float z) {
+   huv=0;z=0;
+   float3 O=dP.xyz-skin[10].xyz,D=rotR(dR0,dR1,dR2,ray(dT,t));
+@@ -3975,9 +4776,13 @@
+     // actual intersection, with four matching raw neighbors.
+     float3 shift=skin[10].xyz-skin[11].xyz,slide=dP.xyz-bP.xyz;
+     float travel=dot(shift,shift),camera=dot(slide,slide),allowed=min(.006,.0002*skin[2].w);
++#if defined(AFW_R3_REST_STEEL)
++    const bool ride=false;
++#else
+     bool ride=r3state()!=-1 && travel<allowed*allowed && travel>.0005*.0005 &&
+               camera>.0005*.0005 && camera<.010*.010 && dot(slide,shift)>.25*max(camera,travel) &&
+               dot(skin[9].xyz,skin[9].xyz)<=1e-6;
++#endif
+     // At face distance the wrap can cross the other eye's border
+     // while only the measured grip drifts. Verify both old footprints.
+     bool drift=r3state()==-1 && travel>1.e-6 && travel<=.003*.003 &&
+@@ -4109,8 +4914,15 @@
+       // The other eye can see the nearer wrap across the stationary
+       // pommel. Keep the held intersection only on the same grip.
+       float3 wrist=skin[4].xyz-skin[5].xyz;
++      // Grip, wrist and head stand still within .1 mm here, so the image
++      // before a skipped one shows the same contact.
++#if defined(AFW_R3_PAIR_FAST)
++      return overArm && !stale && r3stillGrip() && r3owners()==12u && skin[18].w>=1 && skin[18].w<=3 &&
++          skin[2].w<=50 && R3_DOWN_42>.42 && camera<1e-8 && dot(wrist,wrist)<1e-8 &&
++#else
+       return overArm && !stale && r3stillGrip() && r3owners()==12u && skin[18].w==1 &&
+           skin[2].w<=24 && R3_DOWN_42>.42 && camera<1e-8 && dot(wrist,wrist)<1e-8 &&
++#endif
+           g.y>-.355 && g.y<-.25 && h.err<.02 && f.err<.25 &&
+           z>.20 && h.tz>.20 && z<.26 && f.tz>z+.035 && abs(h.tz-z)<.006 &&
+           (asuint(d)&63u)==1u && (asuint(ad)&46u)==0u &&
+@@ -4381,6 +5193,139 @@
+   return (asuint(d)&48u)==flags && (prm2.w<=0 || (asuint(d)&15u)<=6u) &&
+          abs(a*d-aP.w)<=d*(a*.01+.002);
+ }
++// Edges: the shared SDR program too. It left rays black for which no image had an answer.
++#if defined(AFW_R3_SDR_COMMON) && !defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_NO_BLADE) && !defined(AFW_R3_LOW)
++#define R3_BLACK_SHARED 1
++#endif
++#if defined(AFW_R3_PAIR_FAST) || defined(R3_BLACK_SHARED)
++// The unclipped direction of this ray in one source. The offset of about
++// .003 pixel keeps the compiler from sharing operations with the candidate
++// rays. Sharing changed their rounding, and so depth, in unrelated pixels.
++float2 r3farUV(bool b,float2 t) {
++  float3 w=rotR(dR0,dR1,dR2,ray(dT,t+1.e-6));
++  float3 q=b?rotT(bR0,bR1,bR2,w):rotT(aR0,aR1,aR2,w);
++  return proj(b?bT:aT,float3(q.xy,min(q.z,-1.e-5)));
++}
++// No candidate, row, sheet or bracket answered this ray, and black would be
++// written. Supply a measured color only. Prefer what the fresh eye sees
++// through a surface that has left, then the closer of two failed rays, then
++// this eye's last image.
++#if (defined(AFW_R3_LOW) && !defined(AFW_R3_LOW_MOVE)) || (defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_STILL))
++float3 r3lastColorBody(float2 t,C3 f,C3 h,bool stale) {
++#else
++float3 r3lastColor(float2 t,C3 f,C3 h,bool stale) {
++#endif
++  float2 at=0;float depth=0;bool held=false,found=false;
++  bool missH=h.have && h.err<R3_NEARMISS;
++  // Also for a stale older image. What the fresh eye shows at the place where the surface
++  // was is another surface there, often bright scenery beside dark gear.
++  bool missF=f.have && f.err<R3_NEARMISS;
++  found=missF || missH;
++  held=missH && (!missF || h.err<=f.err);
++  at=held?h.su:f.su;
++  [branch] if(!found) {
++    // Mostly the player's own body below the image, which neither eye has
++    // recorded there. It continues what this eye saw 25 cm along the ray, or at
++    // the nearest border of that image. The offset is that of r3farUV.
++    float3 w=rotR(dR0,dR1,dR2,ray(dT,t+1.e-6));
++    float3 q=rotT(bR0,bR1,bR2,dP.xyz-bP.xyz+w*.25);
++    at=clamp(proj(bT,float3(q.xy,min(q.z,-1.e-5))),0,.9995);
++    held=q.z<-bP.w && (asuint(r3d(true,r3texel(true,at)))&32u)!=0u;
++    // Edges: whoever walks takes the body along, so it stays in the same direction, not at the same place. From 1 cm on
++    // since this eye's last image, what it saw in this very direction comes first. At 4 mm (standing) that was worse.
++    float2 same=r3farUV(true,t);float3 walk=dP.xyz-bP.xyz;
++    if(dot(walk,walk)>=1.e-4 && all(same>=0) && all(same<1)){held=true;at=same;}
++    [branch] if(!held) {
++      at=r3farUV(true,t);
++      held=all(at>=0) && all(at<1);
++      if(!held)at=saturate(r3farUV(false,t));
++    }
++  }
++  return r3plain(held,at);
++}
++#endif
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_STILL) && !defined(AFW_R3_UPRIGHT)
++// Pacing's fur seam. The rim of moving fur is soft: it has the hand mark and the distance of
++// the ground, and its color comes from this eye's own last image. Right beside the solid fur
++// that image had solid fur too, so its ground answer fails there and the other eye's plain
++// ground, or an invented fill, cut a dark line of constant width between rim and fur.
++// Continue the rim: (u, v) is the same ground point in the last image. Only with near fur close
++// on one side and soft fur in the last image on the other. A hand that has moved on leaves
++// neither. Where neither eye sees the ground (filled) near fur from the last image counts too.
++// Both searches span the seam. Odd steps visit both texels of a 2x2 depth block.
++[noinline] uint r3seamCall(int ax,int ay,float tx,float ty,float z,uint filled,out float u,out float v) {
++  u=0;v=0;
++  // The row fill skips soft fur as a hand. With no other ground in reach it took a near
++  // object, such as a dark hilt. The soft fur itself holds the distance of the ground.
++  [branch] if(z<=R3_BAND) {
++    z=1e30;
++    [unroll] for(int away=4;away<=16;away+=4) [unroll] for(int sg=-1;sg<=1;sg+=2) {
++      float4 s=r3seed(true,int2(ax+sg*away,ay)/2);uint f=(uint)floor(s.w);
++      if(z>1e29 && (f&3u)==1u && s.z>=1. && s.z<1e29)z=s.z;
++    }
++    if(z>1e29)return 0u;
++  }
++  float3 p=dP.xyz+rotR(dR0,dR1,dR2,ray(dT,float2(tx,ty)))*z;
++  float3 q=rotT(bR0,bR1,bR2,p-bP.xyz);
++  float2 at=proj(bT,float3(q.xy,min(q.z,-1.e-5)));
++  if(q.z>=-bP.w || any(at<0.) || any(at>=1.))return 0u;
++  int2 m=r3texel(true,at);
++  if((asuint(r3d(true,m))&32u)==0u || r3z(true,m)>=R3_BAND)return 0u;
++  u=at.x;v=at.y;
++  [loop] for(int side=-1;side<=1;side+=2) {
++    bool fur=false,soft=false;
++    [unroll] for(int k=2;k<=17;k+=3) {
++      int2 there=m-int2(side*k,0);
++      soft=soft || ((asuint(r3d(true,there))&48u)==32u && r3z(true,there)>=1.);
++    }
++    [branch] if(soft) {
++      [unroll] for(int away=4;away<=16;away+=4) {
++        int2 h=int2(ax+side*away,ay)/2;
++        float4 s=r3seed(false,h);uint f=(uint)floor(s.w);
++        fur=fur || ((f&3u)==1u && s.z<R3_BAND && ((f&4u)!=0u || r3fg(false,r3texel(false,s.xy))));
++        [branch] if(filled!=0u && !fur) {
++          s=r3seed(true,h);f=(uint)floor(s.w);
++          fur=(f&3u)==1u && s.z<R3_BAND && ((f&4u)!=0u || r3fg(true,r3texel(true,s.xy)));
++        }
++      }
++      if(fur)return 1u;
++    }
++  }
++  return 0u;
++}
++// Radiance's crack. The first seeds 4 pixels to the left and right in the row, hands
++// included, this eye's image preferred. Answers only if both exist and are one surface.
++// 0: no answer, otherwise 4, plus 1 if the farther one (u, v, z) is in this eye's image,
++// plus 2 if it is a hand, plus 16 if the other one (u2, v2) is in this eye's image.
++[noinline] uint r3crackCall(int ax,int ay,out float u,out float v,out float z,out float u2,out float v2) {
++  int2 sw=int2(sz.xy)/2;float4 left=float4(0,0,0,-1),right=float4(0,0,0,-1);
++  u=0;v=0;z=0;u2=0;v2=0;
++  // Edges: the same answer with fewer reads. No second side without a first one, the fresh image only where this eye's has no
++  // seed, and the hand mark only of the side that is reported.
++  [unroll] for(int sg=-1;sg<=1;sg+=2) {
++    int x=ax+sg*4;float4 rim=float4(0,0,0,-1);
++    [branch] if(x>=0 && x<(int)sz.x && (sg<0 || left.w>=0)) {
++      int2 q=int2(min(x/2,sw.x-1),min(ay/2,sw.y-1));
++      float4 s=r3seed(true,q);uint f=(uint)floor(s.w);float from=1.;
++      [branch] if((f&3u)!=1u) { s=r3seed(false,q);f=(uint)floor(s.w);from=0.; }
++      if((f&3u)==1u)rim=float4(s.xy,s.z<1e29?s.z:1e30,from+((f&4u)!=0u?2.:0.));
++    }
++    if(sg<0)left=rim;else right=rim;
++  }
++  if(left.w<0 || right.w<0 || abs(left.z-right.z)>=.08*min(left.z,right.z)+.01)return 0u;
++  bool second=right.z>left.z;
++  float4 rim=second?right:left,other=second?left:right;
++  u=rim.x;v=rim.y;z=rim.z;u2=other.x;v2=other.y;
++  uint kind=(uint)rim.w;
++  [branch] if((kind&2u)==0u) {
++    bool near;
++    [branch] if((kind&1u)!=0u)near=r3fg(true,r3texel(true,rim.xy));
++    else near=r3fg(false,r3texel(false,rim.xy));
++    if(near)kind|=2u;
++  }
++  return 4u+kind+16u*((uint)other.w&1u);
++}
++#endif
+ // Match the old center to the fallback background. Each source also
+ // needs a marked, moving edge at the independently projected depth.
+ bool r3cuffEdge(bool held,float2 uv,float z,float farZ) {
+@@ -4747,6 +5692,12 @@
+   float weight=moderate ? saturate((.25-r2)*8.) : a*a*(3.-2.*a);
+   float2 t = frac(uv*dim-.5);
+   float2 w = .5*t*(1.0-t);
++#if defined(AFW_R3_PAIR_FAST)
++  // Resolve's still exit. A held sample on a texel center, without travel, is
++  // already the exact color. Every correction below is scaled by w or travel.
++  float2 moved=(uv-target)*dim;
++  [branch] if(max(w.x,w.y)<.001 && dot(moved,moved)<=.015625)return core;
++#endif
+   float3 l=CB.SampleLevel(S0,uv,0,int2(-1,0)).rgb;
+   float3 r=CB.SampleLevel(S0,uv,0,int2(1,0)).rgb;
+   float3 u=CB.SampleLevel(S0,uv,0,int2(0,-1)).rgb;
+@@ -5086,6 +6037,636 @@
+ }
+ 
+ #endif
++// Radiance's own light (radOwnE1f), moving programs only. Its resting blend is
++// left out: it cost the right eye 1% in a still view.
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_STILL) && (!(defined(AFW_R3_LOW) || defined(AFW_R3_LOW_EMPTY)) || defined(AFW_R3_LOW_MOVE) || defined(AFW_R3_LOW_EMPTY_MOVE))
++#define AFW_R3_OWN_MOVE 1
++// This program rebuilds the left eye when the fresh image comes from its right.
++bool r3leftEye() { return dot(rotT(dR0,dR1,dR2,aP.xyz-dP.xyz),float3(1,0,0))>0; }
++// How well this eye's own last image shows the surface at h (relative to its
++// camera). All four depth texels around the color sample take part, so no light
++// can come from outside a silhouette. The hand and motion marks must agree.
++float r3ownSupport(float3 h,uint tag,float calm,out float2 uv) {
++  uv=0;
++  float3 v=rotT(bR0,bR1,bR2,h);
++  float m=-v.z;
++  if(!(m>.025))return 0;
++  uv=proj(bT,v);
++  if(any(uv<=0) || any(uv>=1))return 0;
++  float2 g=r3gridUV(true,uv)+.5,a=frac(g);
++  float4 d=r3depthGather(true,int2(floor(g)),r3inverseExtent(true));
++  float4 part=float4((1-a.x)*a.y,a.x*a.y,a.x*(1-a.y),(1-a.x)*(1-a.y));
++  float4 fit=1-smoothstep(.6,1.,abs(bP.w/max(d,1.e-7)-m)/(.012*m+.002));
++  // calm: what a texel without any mark counts, above 0 only for a sword that hardly moves
++  bool4 same=((asuint(d)^tag)&32u)==0u;
++  float4 held=(asuint(d)&48u)!=0u ? float4(1,1,1,1):float4(calm,calm,calm,calm);
++  return dot(part,fit*float4(same)*held);
++}
++// A highlight belongs to one eye. In real stereo the left eye shows the light of
++// its own camera, and this eye's own last image already has it. The right eye
++// shows a mixture there, so it keeps the older path. Follow the resolved point
++// back along the blade, a hand, a forearm or the torso. The torso's cloth slips
++// against the chest, so there only smooth light may be taken (r3ownTaps).
++// limb: 1 shows this eye's own image, 0 takes its smooth light only. The two
++// blend over the last 3 cm of a limb, a hard stop drew an arc across a cuff.
++bool r3ownLight(float2 t,float z,float2 su,out float2 uv,out float w,out float limb) {
++  uv=0;w=0;limb=1;
++  if(!(z>.03 && z<2. && skin[2].w>0 && skin[2].w<=50))return false;
++  uint tag=asuint(r3d(false,r3texel(false,su)));
++  bool bare=(tag&48u)==0u;
++  if(bare && !(r3bladeMark()>0))return false;
++  float3 e=rotR(dR0,dR1,dR2,ray(dT,t))*z,p=dP.xyz+e;
++  int i=-1;
++  [branch] if((tag&32u)==0u && r3bladeMark()>0) {
++    float2 s=r3link(p,skin[10].xyz,skin[18].xyz);
++    if(s.x<.06 && s.y>-.35 && s.y<1.10)i=3;
++  }
++  if(bare && i<0)return false;
++  [branch] if(i<0) {
++    float2 l=r3link(p,skin[1].xyz,skin[13].xyz),r=r3link(p,skin[4].xyz,skin[16].xyz);
++    if(!(skin[1].w>0 && skin[13].w>0))l.x=2;
++    if(!(skin[4].w>0 && skin[16].w>0))r.x=2;
++    bool left=l.x<r.x;
++    float2 n=left?l:r;
++    limb=smoothstep(0.,1.,(.15-n.x)/.03);
++    i=n.x<.15?(left?0:1)+(n.y<.16?0:4):2;
++    if(!(skin[3*i+1].w>0))return false;
++  }
++  if(limb>=1. && !r3leftEye())return false;
++  float4 q=skin[3*i];
++  float3 h=skin[3*i+2].xyz+r3qrot(q,p-skin[3*i+1].xyz)-bP.xyz;
++  // Radiance's calm sword. The game drops the motion mark of a sword that hardly moves, patch by
++  // patch, and each such patch showed the other eye's light. The older place is then nearly the
++  // same, so the sword's zone and the depth are enough. In real motion no mark still means scenery.
++  float calm=0;
++  [branch] if(i==3) {
++    float3 way=h+bP.xyz-p;
++    calm=1-smoothstep(.003,.006,length(way));
++  }
++  if(bare && !(calm>0))return false;
++  float support=r3ownSupport(h,tag,calm,uv);
++  if(!(support>.35))return false;
++  // Compare how far each image's view of this point is from the wanted one.
++  // A turning part changes its light too, so its rotation counts double.
++  float3 o=p-aP.xyz,co=cross(e,o),ch=cross(e,h);
++  float other=dot(co,co)/max(1.e-9,dot(e,e)*dot(o,o));
++  float own=sqrt(dot(ch,ch)/max(1.e-9,dot(e,e)*dot(h,h)))+4.*length(q.xyz);
++  w=smoothstep(.35,.9,support)*other/max(1.e-9,other+own*own);
++  if(bare)w*=calm;
++  return w>.05;
++}
++// Radiance's radSmoK1f. Difference of light between this eye's own last image
++// and the fresh one. The cloth keeps the pattern and the place of the fresh
++// image, a slip of a few pixels hardly changes the mean. Each pixel of a 2x2
++// block reads its own six of 24 taps on one spiral within 10 pixels, and the
++// block adds them up. A tap on a slipped edge differs a lot and drops out: full
++// weight up to 12 codes, none from 24. Returns the weighted sum and the weight.
++float4 r3ownTaps(float2 a,float2 b,uint2 cell) {
++  float4 sum=0;
++  uint lane=(cell.x&1u)+2u*(cell.y&1u);
++  [unroll] for(uint i=0;i<6;++i) {
++    float m=float(4u*i+lane),s,k;
++    sincos(m*2.3999632,s,k);
++    float2 o=float2(k,s)*(10.*sqrt((m+.5)/24.))/sz.xy;
++    float3 g=afwDecision(r3plain(true,b+o))-afwDecision(r3plain(false,a+o)),v=abs(g);
++    float u=saturate(2.-max(v.x,max(v.y,v.z))*(255./12.));
++    sum+=float4(g*u,u);
++  }
++  return sum;
++}
++#if !defined(AFW_R3_NO_BLADE)
++// Radiance's radBldN1f, right eye. The part of the moving blade that is clear of
++// haze in both images, read at 35 fixed points: seven stations from guard to tip,
++// five places across because the blade is curved. Four stations look at the fresh
++// image, three at the older one. Every blade pixel gets the same number, so it
++// cannot draw a border.
++float r3bladeClear() {
++  if(!(prm2.w>0))return 1;
++  float3 axis=skin[18].xyz-skin[10].xyz;
++  float3 side=cross(axis,skin[10].xyz+axis*.5-dP.xyz);
++  side*=.011/max(1.e-6,length(side));
++  float2 clear=0,hit=0;
++  // Real loops. Unrolled, all 35 readings are alive at once and the whole program
++  // pays for their registers (slot 12: 466 us slower than .257 instead of faster).
++  [loop] for(int n=0;n<20;++n) {
++    float3 h=skin[10].xyz+(axis*(.10+.28*float(n/5))+side*float(n%5-2))-aP.xyz;
++    float3 v=rotT(aR0,aR1,aR2,h);
++    float2 uv=proj(aT,v);
++    float d=r3d(false,r3texel(false,uv));
++    float w=v.z<-.025 && all(uv>0) && all(uv<1) && d>1.e-7 && (asuint(d)&48u)==16u && abs(aP.w/max(d,1.e-7)+v.z)<.05 ? 1.:0.;
++    hit.x+=w;clear.x+=w*(1.-smoothstep(2.,6.,float(asuint(d)&15u)));
++  }
++  [loop] for(int m=0;m<15;++m) {
++    float3 h=skin[11].xyz+r3qrot(skin[9],axis*(.24+.28*float(m/5))+side*float(m%5-2))-bP.xyz;
++    float3 v=rotT(bR0,bR1,bR2,h);
++    float2 uv=proj(bT,v);
++    float d=r3d(true,r3texel(true,uv));
++    float w=v.z<-.025 && all(uv>0) && all(uv<1) && d>1.e-7 && (asuint(d)&48u)==16u && abs(bP.w/max(d,1.e-7)+v.z)<.05 ? 1.:0.;
++    hit.y+=w;clear.y+=w*(1.-smoothstep(2.,6.,float(asuint(d)&15u)));
++  }
++  float2 part=lerp(float2(1,1),clear/max(hit,1.),step(.5,hit));
++  return part.x*part.y;
++}
++// .257 takes 87.5% of this eye's own older light on the blade and stops dead where
++// the haze mark passes 3 of 15. That drew a blotch with a hard rim in the middle of
++// the blade. Spread the same total evenly instead. A function of its own, only few
++// pixels need it. DXIL allows no vectors across such a call, only single numbers.
++[noinline] bool r3ownBladeCall(float tx,float ty,float z,float sx,float sy,out float ux,out float uy,out float w) {
++  ux=0;uy=0;w=0;
++  if(!(z>.03 && z<1.65 && skin[2].w>0 && skin[2].w<=50 && skin[10].w>0))return false;
++  uint tag=asuint(r3d(false,r3texel(false,float2(sx,sy))));
++  if((tag&48u)!=16u)return false;
++  float3 p=dP.xyz+rotR(dR0,dR1,dR2,ray(dT,float2(tx,ty)))*z;
++  float2 s=r3link(p,skin[10].xyz,skin[18].xyz);
++  if(!(s.x<.045 && s.y>-.012 && s.y<1.06))return false;
++  float4 q=skin[9];
++  float2 at;
++  float support=r3ownSupport(skin[11].xyz+r3qrot(q,p-skin[10].xyz)-bP.xyz,tag,0.,at);
++  if(!(support>.35))return false;
++  w=(.875-.40*smoothstep(.0004,.01,dot(q.xyz,q.xyz)))*smoothstep(.35,.9,support)*smoothstep(-.012,.03,s.y)*r3bladeClear();
++  ux=at.x;uy=at.y;
++  return true;
++}
++#endif
++#if defined(AFW_R3_UPRIGHT) && defined(AFW_R3_NO_BLADE)
++// Resolve's rs_qual3 without its filter part. Level view without a drawn blade,
++// moving hands: own light and its torso taps stay functions of their own. The
++// tested driver then lays out the whole program differently, and it runs much
++// faster. DXIL allows no vectors across such a call, only single numbers.
++[noinline] void r3ownTapsCall(float ax,float ay,float bx,float by,uint cx,uint cy,
++    out float red,out float green,out float blue,out float share) {
++  float4 sum=r3ownTaps(float2(ax,ay),float2(bx,by),uint2(cx,cy));
++  red=sum.x;green=sum.y;blue=sum.z;share=sum.w;
++}
++[noinline] bool r3ownLightCall(float tx,float ty,float z,float sx,float sy,out float ux,out float uy,out float w,out float limb) {
++  float2 at;
++  bool found=r3ownLight(float2(tx,ty),z,float2(sx,sy),at,w,limb);
++  ux=at.x;uy=at.y;
++  return found;
++}
++#endif
++#endif
++// Few pixels need the helpers below. In four programs they stay functions of
++// their own ([noinline]): the tested driver then lays out the whole program
++// differently, and these run much faster. Only the combinations whose image
++// stayed identical bit by bit are used. DXIL allows no vectors across such a
++// call, only single numbers.
++#if defined(AFW_R3_PAIR_FAST) && ((defined(AFW_R3_LOW) && !defined(AFW_R3_LOW_MOVE)) || (defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_STILL)))
++[noinline] void r3lastColorCall(float tx,float ty,uint bits,float fe,float fu,float fv,float he,float hz,float hu,float hv,
++    out float red,out float green,out float blue) {
++  C3 f=(C3)0,h=(C3)0;
++  f.have=(bits&1u)!=0u;f.err=fe;f.su=float2(fu,fv);
++  h.have=(bits&2u)!=0u;h.fg=(bits&4u)!=0u;h.err=he;h.sz=hz;h.su=float2(hu,hv);
++  float3 last=r3lastColorBody(float2(tx,ty),f,h,(bits&8u)!=0u);
++  red=last.r;green=last.g;blue=last.b;
++}
++float3 r3lastColor(float2 t,C3 f,C3 h,bool stale) {
++  float red,green,blue;
++  r3lastColorCall(t.x,t.y,(f.have?1u:0u)|(h.have?2u:0u)|(h.fg?4u:0u)|(stale?8u:0u),f.err,f.su.x,f.su.y,h.err,h.sz,h.su.x,h.su.y,red,green,blue);
++  return float3(red,green,blue);
++}
++#endif
++#if defined(AFW_R3_SETTLED) && !defined(AFW_R3_LOW_EMPTY)
++// 1: the held hand hides the scenery, 2: it wins over a fresh hand, 3: the held
++// near surface lies in front of a fresh hand, 0: none of these.
++[noinline] uint r3ownEdge(float fz,uint ffg,float hz,float hs,uint hfg) {
++  float3 slide=bP.xyz-dP.xyz;
++  if(!r3settled() || !(dot(slide,slide)<hs*hs*9.e-6))return 0u;
++  bool nearer=fz>hz*1.01+.001;
++  if(hfg!=0u)return ffg!=0u?2u:nearer?1u:0u;
++  return ffg!=0u && nearer?3u:0u;
++}
++#endif
++#if defined(AFW_R3_PAIR_FAST) && defined(AFW_R3_LOW_MOVE)
++C3 r3hit(uint bits,uint mask,float u,float v,float far,float miss,float own,float edge) {
++  C3 c;
++  c.have=(bits&1u)!=0u;c.ok=(bits&2u)!=0u;c.fg=(bits&4u)!=0u;c.rimMotion=(bits&8u)!=0u;c.clearMask=mask;
++  c.su=float2(u,v);c.tz=far;c.err=miss;c.sz=own;c.bladeEdge=edge;
++  return c;
++}
++uint r3hitBits(C3 c) { return (c.have?1u:0u)|(c.ok?2u:0u)|(c.fg?4u:0u)|(c.rimMotion?8u:0u); }
++[noinline] bool r3slideSteelCall(float tx,float ty,uint fb,uint fm,float fu,float fv,float ft,float fe,float fs,float fd,
++    uint hb,uint hm,float hu,float hv,float ht,float he,float hs,float hd,uint flags,out float x,out float y,out float depth,out float strength) {
++  float2 uv;
++  bool found=r3slideSteelBody(r3hit(fb,fm,fu,fv,ft,fe,fs,fd),r3hit(hb,hm,hu,hv,ht,he,hs,hd),float2(tx,ty),
++    (flags&1u)!=0u,(flags&2u)!=0u,(flags&4u)!=0u,uv,depth,strength);
++  x=uv.x;y=uv.y;return found;
++}
++bool r3slideSteel(C3 f,C3 h,float2 t,bool missing,bool search,bool gap,out float2 uv,out float depth,out float strength) {
++  float x,y;
++  bool found=r3slideSteelCall(t.x,t.y,r3hitBits(f),f.clearMask,f.su.x,f.su.y,f.tz,f.err,f.sz,f.bladeEdge,
++    r3hitBits(h),h.clearMask,h.su.x,h.su.y,h.tz,h.err,h.sz,h.bladeEdge,(missing?1u:0u)|(search?2u:0u)|(gap?4u:0u),x,y,depth,strength);
++  uv=float2(x,y);return found;
++}
++[noinline] bool r3sweepSteelCall(float tx,float ty,float cr,float cg,float cb,uint flags,float limit,
++    out float red,out float green,out float blue,out float depth) {
++  float3 own;
++  bool found=r3sweepSteelBody(float2(tx,ty),float3(cr,cg,cb),(flags&1u)!=0u,(flags&2u)!=0u,(flags&4u)!=0u,limit,(flags&8u)!=0u,own,depth);
++  red=own.r;green=own.g;blue=own.b;return found;
++}
++bool r3sweepSteel(float2 t,float3 color,bool far,bool blind,bool sky,float limit,bool extended,out float3 own,out float depth) {
++  float red,green,blue;
++  bool found=r3sweepSteelCall(t.x,t.y,color.r,color.g,color.b,(far?1u:0u)|(blind?2u:0u)|(sky?4u:0u)|(extended?8u:0u),limit,red,green,blue,depth);
++  own=float3(red,green,blue);return found;
++}
++[noinline] bool r3slideGripCall(float tx,float ty,uint fb,uint fm,float fu,float fv,float ft,float fe,float fs,float fd,
++    uint hb,uint hm,float hu,float hv,float ht,float he,float hs,float hd,uint stale,int cls,float chosen,out float x,out float y,out float z) {
++  float2 uv;
++  bool found=r3slideGripBody(float2(tx,ty),r3hit(fb,fm,fu,fv,ft,fe,fs,fd),r3hit(hb,hm,hu,hv,ht,he,hs,hd),stale!=0u,cls,chosen,uv,z);
++  x=uv.x;y=uv.y;return found;
++}
++bool r3slideGrip(float2 t,C3 f,C3 h,bool stale,int cls,float chosen,out float2 uv,out float z) {
++  float x,y;
++  bool found=r3slideGripCall(t.x,t.y,r3hitBits(f),f.clearMask,f.su.x,f.su.y,f.tz,f.err,f.sz,f.bladeEdge,
++    r3hitBits(h),h.clearMask,h.su.x,h.su.y,h.tz,h.err,h.sz,h.bladeEdge,stale?1u:0u,cls,chosen,x,y,z);
++  uv=float2(x,y);return found;
++}
++#endif
++#if defined(AFW_R3_SETTLED)
++// Both hands at rest, with a validated pair of images. Nothing that a hand
++// carries has moved between the two.
++bool r3settled() {
++  float3 l=hR1.xyz-hR0.xyz,r=hprm2.xyz-hT.xyz;
++  return r3state()==-1 && r3gm()==3u && r3nativePose()==0 && !R3_LAYER && (r3owners()&8u)!=0u &&
++     (which&6144u)==6144u && prm2.w>0 && R3_FRESH_MOTION>.5 && R3_HELD_MOTION>.5 && r3enabled(16777216u) &&
++     skin[18].w>=1 && skin[2].w>0 && skin[2].w<=50 && max(dot(l,l),dot(r,r))<.0005*.0005 &&
++     max(dot(hP.xyz,hP.xyz),dot(hR2.xyz,hR2.xyz))<.000001;
++}
++#if defined(AFW_R3_UP_DRAWN) && defined(AFW_R3_STILL)
++// The other eye still meets a resting sword where this eye already looks past
++// its edge. Taking that hit row by row notches the outline. True while the
++// sword has moved by less than two pixels there, and sword and head together by
++// less than three. Then this eye's own last image decides.
++bool r3restSteel(C3 f) {
++  float3 shift=skin[10].xyz-skin[11].xyz;
++  float turn=dot(skin[9].xyz,skin[9].xyz);
++  if(turn>1.e-6 || dot(shift,shift)>.0015*.0015)return false;
++  float3 grip=aP.xyz+rotR(aR0,aR1,aR2,ray(aT,f.su))*f.sz-skin[10].xyz,blade=skin[18].xyz-skin[10].xyz;
++  float3 aside=grip-blade*saturate(dot(grip,blade)/max(dot(blade,blade),1.e-6));
++  float drift=length(shift)+2.*sqrt(turn*dot(grip,grip));
++  return dot(aside,aside)<.05*.05 && drift<=.0015*f.sz && drift+length(bP.xyz-dP.xyz)<=.0021*f.sz;
++}
++#endif
++#endif
++#if defined(AFW_R3_OWN_MOVE)
++// The moving half of binocular's bn_live2a, moving programs only. Its gap closing at rest
++// had no measured gain and is left out, so the resting programs stay as they were.
++// The chosen near point seen by the live eye. Its depth there with all four neighbors
++// must be the same surface, then the live color wins. The depth stays.
++float3 bnLive(float2 ud,float z,float3 c) {
++  float2 u;float m;
++  [branch] if(!r3toA(dP.xyz+rotR(dR0,dR1,dR2,ray(dT,ud))*z,u,m) || any(u<0.) || any(u>=1.))return c;
++  int2 p=r3texel(false,u);
++  float4 n=float4(r3d(false,p-int2(1,0)),r3d(false,p+int2(1,0)),r3d(false,p-int2(0,1)),r3d(false,p+int2(0,1)));
++  float s=r3d(false,p);
++  [branch] if(abs(aP.w/max(s,1.e-7)-m)<.01*m+.002 && all(abs(aP.w/max(n,1.e-7)-m)<.04*m+.004))c=r3plain(false,u);
++  return c;
++}
++#endif
++#if defined(AFW_R3_SETTLED)
++// Pacing's unseenW, here and below, only in the programs for resting hands. With
++// moving hands it cost up to 385 us and its native gain was about zero.
++// No motion or hand mark in the 6 by 6 depth block of the candidate search.
++bool r3unmarked(bool b,float2 su) {
++  int2 p=r3texel(b,su);float2 e=r3inverseExtent(b);uint4 m=0;
++  [unroll]for(int y=-1;y<=3;y+=2)[unroll]for(int x=-1;x<=3;x+=2)m|=asuint(r3depthGather(b,p+int2(x,y),e));
++  return ((m.x|m.y|m.z|m.w)&48u)==0u;
++}
++float r3luma(float3 raw) { return dot(afwDecision(raw),float3(54,183,19)/256.); }
++#endif
++#if defined(AFW_R3_PAIR_FAST) && defined(AFW_R3_UP_DRAWN)
++// Clarity's held1, here and at its call, the two upright programs with a drawn blade.
++#define AFW_R3_HELD_RIM 1
++// Outline of everything that moves with the grip: blade, guard, hilt and the hand
++// around it. The fresh depth picks one owner per texel, 1.5 pixels wide, so these
++// outlines run in stairs. This eye's own last image has them clean. Carry the point
++// back with the grip and show that image, a few pixels inside the outline and about
++// 1.25 pixels outside. The surface farther in keeps its light.
++// at: pixel, g: its place in the seeds, a4 and d4: distances of the lower left and
++// the upper right four of the 4x4 nearest seeds, z: distance for the depth output.
++float4 r3heldSeeds(float4 n,float4 w) {
++  // Valid and not stretched across a gap. 0 is a gap.
++  uint4 k=uint4(floor(w));
++  return float4((k.x&3u)==1u && n.x>.03?n.x:1e30,(k.y&3u)==1u && n.y>.03?n.y:1e30,(k.z&3u)==1u && n.z>.03?n.z:1e30,(k.w&3u)==1u && n.w>.03?n.w:1e30);
++}
++bool r3heldRim(float2 t,float2 at,float2 g,float4 a4,float4 d4,out float2 uv,out float z) {
++  uv=0;z=0;
++  float4 a=r3heldSeeds(a4,SA3.GatherAlpha(S0,g,int2(-1,-1))),d=r3heldSeeds(d4,SA3.GatherAlpha(S0,g,int2(1,1)));
++  float4 b=r3heldSeeds(SA3.GatherBlue(S0,g,int2(1,-1)),SA3.GatherAlpha(S0,g,int2(1,-1)));
++  float4 c=r3heldSeeds(SA3.GatherBlue(S0,g,int2(-1,1)),SA3.GatherAlpha(S0,g,int2(-1,1)));
++  float s=min(min(r3min4(a),r3min4(b)),min(r3min4(c),r3min4(d))),edge=s*1.06+.01;
++  if(!(s<2.) || !(max(max(r3max4(a),r3max4(b)),max(r3max4(c),r3max4(d)))>=edge))return false;
++  // The seed nearest to this pixel. Gather order: x lower left, y lower right,
++  // z upper right, w upper left.
++  float2 f=at*.5-.5;int2 cell=int2(floor(f+.5));f=frac(f);
++  float nearest=f.y<.5?(f.x<.5?a.y:b.x):(f.x<.5?c.z:d.w);
++  bool hit=nearest<edge;
++  z=hit?nearest:s;
++  float3 p=dP.xyz+rotR(dR0,dR1,dR2,ray(dT,t))*z;
++  // The hand nearest to the blade's lower end holds it.
++  uint grips=r3gm();
++  float d0=(grips&1u)!=0u?length(skin[10].xyz-hR1.xyz):1e30,d1=(grips&2u)!=0u?length(skin[10].xyz-hprm2.xyz):1e30;
++  if(!(min(d0,d1)<.35))return false;
++  bool left=d0<=d1;
++  // Within 6 cm of the sword's axis: steel past the guard, hilt and guard before it.
++  // Elsewhere within 16 cm of the grip: only what carries the mark of a hand.
++  float3 rod=skin[18].xyz-skin[10].xyz,v=p-skin[10].xyz;
++  float along=dot(v,rod)/max(dot(rod,rod),1e-8);
++  bool onAxis=length(v-along*rod)<.06 && along>-.4 && along<1.08,steel=onAxis && along>.03;
++  float l0=length(p-hR1.xyz),l1=length(p-hprm2.xyz);
++  if(!onAxis && !((left?l0:l1)<.16 && (grips!=3u || (left?l0<=l1:l1<=l0))))return false;
++  [branch] if(hit && (steel || !onAxis)) {
++    uint tag=asuint(r3d(false,r3texel(false,r3seed(false,cell).xy)));
++    if(steel?(tag&32u)!=0u:(tag&48u)==0u)return false;
++  }
++  float3 q=left?hR0.xyz+r3qrot(float4(-hP.xyz,hP.w),p-hR1.xyz):hT.xyz+r3qrot(float4(-hR2.xyz,hR2.w),p-hprm2.xyz);
++  float3 w=rotT(bR0,bR1,bR2,q-bP.xyz);
++  float m=-w.z;
++  if(!(m>.025))return false;
++  uv=proj(bT,w);
++  if(!all(min(uv,1.-uv)*sz2.zw>3.))return false;
++  // Texels of a 4x4 block of the held depth that show the same thing there. Outside,
++  // their number says how far the edge is. Inside, the edge of the held image counts,
++  // so some steel close by is enough. Fingers can bend, they need more. Nothing may
++  // stand in front, but fingers and hilt cover each other as this eye saw them.
++  float2 e=r3inverseExtent(true);int2 o=int2(floor(r3gridUV(true,uv)+.5));
++  float scale=m/bP.w,tol=.06+(steel?.01:.04)/max(m,.05),own=0,ahead=0;
++  [unroll] for(int y=-1;y<=1;y+=2) [unroll] for(int x=-1;x<=1;x+=2) {
++    float4 h=r3depthGather(true,o+int2(x,y),e),r=h*scale-1.;
++    uint4 mark=asuint(h);
++    float4 same=steel?float4((mark&32u)==0u):onAxis?float4(1,1,1,1):float4((mark&48u)!=0u);
++    own+=dot(float4(abs(r)<tol)*same,float4(1,1,1,1));
++    ahead+=dot(float4(r>=tol),float4(1,1,1,1));
++  }
++  // Outside, the depth stays that of the scenery if a seed knows it.
++  if(!hit && (nearest<1e29 || any(a4>1e29) || any(d4>1e29)))z=nearest;
++  return ahead<.5 && own>(hit?(steel?.5:5.5):4.5);
++}
++#endif
++// Edges: a surface without the hand mark in front of the marked one that is about to win.
++// The seeds rank every surface with the hand mark, the whole body, before any without it beyond
++// .42 m. A leg then covers the sheathed sword in front of it, a sleeve the gear. For the SDR
++// programs with paired grips and moving hands that show the sheathed swords.
++// Depth: the shared SDR program asks once, at its very end, whether the fresh image proves something nearer.
++#if defined(AFW_R3_SDR_COMMON) && !defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_NO_BLADE) && !defined(AFW_R3_LOW)
++#define R3_FRONT_LAST 1
++// Edges: without the motion mark the host cannot choose any of the programs above.
++bool r3noMotionMark() { return (R3_FRESH_MOTION<=.5 || R3_HELD_MOTION<=.5) && !(R3_LAYER) && (which&6144u)==6144u; }
++// Edges: walking with resting hands counts as rest, but the gear swings with the gait. Then only the way of this eye since its
++// older image tells, as a part of the distance.
++bool r3eyeMoved(float z,float part) { float3 way=dP.xyz-bP.xyz;return dot(way,way)>=part*part*z*z; }
++#endif
++#if defined(R3_FRONT_LAST) || defined(AFW_R3_PAIR_FAST) && ((defined(AFW_R3_UPRIGHT) && defined(AFW_R3_NO_BLADE) && !defined(AFW_R3_STILL)) || \
++    defined(AFW_R3_LOW_MOVE) || defined(AFW_R3_LOW_EMPTY_MOVE))
++#define R3_INFRONT 1
++// Walk the ray through the fresh depth, from begin to limit meters, in steps of equal width in
++// that image. Surfaces with such a mark do not count, bars at the near plane neither. Every other
++// one closer than limit that a step lands on is tried. It counts if its own depth puts it back on
++// this ray, the nearest wins. Trying only those the ray has already passed behind would miss a
++// hilt that it meets less than one step before the far rim.
++bool r3onRay(float2 t,float begin,float limit,int steps,uint skip,out float2 uv,out float z) {
++  uv=0.;z=limit;bool found=false;
++  R3Ray r=r3ray(false,t);
++  [branch] if((which&2048u)==0u || limit<=begin+.01 || r.dir.z>=-1.e-5)return false;
++  float from=1./max(-(r.o.z+r.dir.z*begin),.02),to=1./max(-(r.o.z+r.dir.z*limit),.02);
++  float close=aP.w*to;
++  [loop] for(int i=0;i<steps;i+=4) {
++    float4 q=lerp(from,to,(i+float4(1.,2.,3.,4.))/steps);
++    float4 x=r.inf.x+r.scale.x*q,y=r.inf.y+r.scale.y*q;
++    float4 raw=float4(r3d(false,r3texel(false,float2(x.x,y.x))),r3d(false,r3texel(false,float2(x.y,y.y))),
++                      r3d(false,r3texel(false,float2(x.z,y.z))),r3d(false,r3texel(false,float2(x.w,y.w))));
++    bool4 on=x>=0. && x<1. && y>=0. && y<1. && (asuint(raw)&skip)==0u && raw<.999 && raw>close;
++    uint left=(on.x?1u:0u)|(on.y?2u:0u)|(on.z?4u:0u)|(on.w?8u:0u);
++    [loop] while(left!=0u) {
++      uint k=firstbitlow(left);left&=left-1u;
++      float d=raw[k],w=0.;float2 u=0.;bool hit=true;
++      [unroll] for(int j=0;j<3;j++) {
++        w=d/aP.w;u=r.inf+r.scale*w;
++        d=r3d(false,r3texel(false,u));
++        hit=hit && all(u>=0.) && all(u<1.) && (asuint(d)&skip)==0u && d>1.e-7 && d<.999;
++      }
++      float m=1./w,at=(-m-r.o.z)/r.dir.z;
++      [branch] if(hit && abs(aP.w/d-m)<.01*m+.002 && at>.08 && at<z) {uv=u;z=at;found=true;}
++    }
++  }
++  return found;
++}
++#endif
++// Own eye first, as in Performance, but only looking down with moving hands, the two programs with the
++// least time left, and only for scenery beyond 1.8 m. Body, swords, fur and hands keep the complete solve.
++#if defined(AFW_R3_PAIR_FAST) && (defined(AFW_R3_LOW_MOVE) || defined(AFW_R3_LOW_EMPTY_MOVE))
++#define R3_OWN_FIRST 1
++// Catmull-Rom from five bilinear taps. The four corner groups carry
++// little weight and are renormalized. Never leave the range of the four
++// texels around the ray, so an edge cannot ring in any channel.
++float3 r3firstCubic(float2 uv,float2 dim) {
++  float2 p=uv*dim-.5,i=floor(p),t=p-i;
++  float2 w0=t*(-.5+t*(1.-.5*t)),w1=1.+t*t*(1.5*t-2.5),w2=t*(.5+t*(2.-1.5*t)),w3=t*t*(.5*t-.5);
++  float2 m=w1+w2,q=(i+.5+w2/m)/dim,a=(i-.5)/dim,b=(i+2.5)/dim;
++  float top=m.x*w0.y,left=w0.x*m.y,mid=m.x*m.y,right=w3.x*m.y,low=m.x*w3.y;
++  float3 v=CB.SampleLevel(S0,float2(q.x,a.y),0).rgb*top+CB.SampleLevel(S0,float2(a.x,q.y),0).rgb*left+
++      CB.SampleLevel(S0,q,0).rgb*mid+CB.SampleLevel(S0,float2(b.x,q.y),0).rgb*right+
++      CB.SampleLevel(S0,float2(q.x,b.y),0).rgb*low;
++  v/=top+left+mid+right+low;
++  float4 cr=CB.GatherRed(S0,uv),cg=CB.GatherGreen(S0,uv),cb=CB.GatherBlue(S0,uv);
++  return clamp(v,float3(r3min4(cr),r3min4(cg),r3min4(cb)),float3(r3max4(cr),r3max4(cg),r3max4(cb)));
++}
++// The held image on its own. The forward map names the surface and the
++// inverse ray has to land on it exactly. The 4 by 4 texels around that point
++// must hold no mark, no dense effect, nothing nearer and no second layer
++// that the full search would still examine.
++struct R3Own {bool ok;uint bits;float2 su;float sz,tz;};
++R3Own r3own(float4 seed,R3Ray r) {
++  R3Own h;h.ok=false;h.bits=0u;
++  const float n=bP.w;
++  float2 s=seed.xy,uv=seed.xy;int2 at=int2(0,0);float z=1e30;bool hit=false;
++  [loop] for(int i=0;i<3;i++) {
++    at=r3texel(true,s);
++    float d=r3d(true,at);
++    z=d>1e-7?n/d:1e30;
++    uv=r.inf+r.scale*(1.0/z);
++    if(all(r3texel(true,uv)==at)){hit=true;break;}
++    s=saturate(uv);
++  }
++  float dist=(-z-r.o.z)/r.dir.z;
++  h.su=uv;h.sz=z;h.tz=z<1e29?dist:1e30;
++  [branch] if(hit && r.dir.z<-1e-5 && min(dist,z)>1.8 && all(uv>=0.0) && all(uv<1.0) && h.tz<=seed.z*1.05+.01) {
++    float2 e=r3inverseExtent(true);
++    // Four by four texels, centered on the four that blend here.
++    int2 mid=int2(floor(r3gridUV(true,uv)+.5));
++    float4 v0=r3depthGather(true,mid+int2(-1,-1),e),v1=r3depthGather(true,mid+int2(1,-1),e);
++    float4 v2=r3depthGather(true,mid+int2(-1,1),e),v3=r3depthGather(true,mid+int2(1,1),e);
++    uint4 m=asuint(v0)|asuint(v1)|asuint(v2)|asuint(v3);
++    h.bits=m.x|m.y|m.z|m.w;
++    float nearest=r3max4(max(max(v0,v1),max(v2,v3)));
++    float farthest=r3min4(min(min(v0,v1),min(v2,v3)));
++    float zn=nearest>1e-7?n/nearest:1e30,zf=farthest>1e-7?n/farthest:1e30;
++    bool search=nearest>n/z*1.000001 && zf>zn*1.049+0.009 && any(r3texel(true,r.inf+r.scale*(1.0/zn))!=at);
++    h.ok=(h.bits&56u)==0u && nearest<=max(n/z*1.15,1e-7) && !search;
++  }
++  return h;
++}
++#endif
++#if defined(R3_FRONT_LAST)
++#undef R3_INFRONT
++// Reflections: raw depth is linear across a plane, so four texels of one surface give its exact distance at any point between them.
++// False at the edge of a blade, a cord or a hand: there the other eye mixes in another background.
++bool r3whole(bool b,float2 uv,float z,out float d) {
++  float2 p=r3gridUV(b,uv)-.5;int2 q=int2(floor(p));float2 f=p-float2(q);float n=b?bP.w:aP.w;
++  float4 v=r3depthGather(b,q+1,r3inverseExtent(b));
++  d=lerp(lerp(v.w,v.z,f.x),lerp(v.x,v.y,f.x),f.y);
++  uint4 marks=asuint(v);
++  return all(q>=0) && all(q+1<r3dsz(b)) && ((marks.x|marks.y|marks.z|marks.w)&32u)==0u && all(abs(v*z-n)<=.03*n);
++}
++// Reflections: near gear without the motion mark is treated as standing scenery. Its older color then belongs to another part of it,
++// displaced by the way walked or turned: a doubled hilt. Take the fresh color if the fresh image shows one whole surface here and
++// either this eye has moved 1 % of the distance (Edges), or both exact distances of this surface have moved apart and the colors
++// differ. The second also finds gear that only turns with the body. At rest nothing changes.
++bool r3takeFresh(C3 f,C3 h,float2 t) {
++  [branch] if(!f.ok || !h.ok || f.fg || h.fg || h.tz>=1.6 || !r3noMotionMark())return false;
++  bool walked=max(f.tz,h.tz)<1. && r3eyeMoved(f.tz,.01);
++  float3 way=dP.xyz-bP.xyz,left=hR1.xyz-hR0.xyz,right=hprm2.xyz-hT.xyz;uint m=r3gm();
++  float most=max(dot(way,way),max((m&1u)!=0u?dot(left,left):0.,(m&2u)!=0u?dot(right,right):0.));
++  [branch] if(!walked && (most<=4.e-8 || abs(f.tz-h.tz)>.015*h.tz))return false;
++  float da,db;
++  [branch] if(!r3whole(false,f.su,f.sz,da))return false;
++  [branch] if(walked)return true;
++  float3 p=dP.xyz+rotR(dR0,dR1,dR2,ray(dT,t))*h.tz,ride=0.;
++  // Stability: gear that rides along was one step back in the older image.
++  [branch] if(h.sz<R3_GEAR && r3rides())ride=r3travel();
++  float3 q=rotT(bR0,bR1,bR2,p-ride-bP.xyz);
++  float2 ua;float za;bool seen=r3toA(p,ua,za);
++  [branch] if(!seen || !(-q.z>1.e-5))return false;
++  float2 ub=proj(bT,q);
++  bool wholeA=r3whole(false,ua,za,da),wholeB=r3whole(true,ub,-q.z,db);
++  [branch] if(!wholeA || !wholeB || abs(aP.w/(da*za)-bP.w/(db*-q.z))<=.001)return false;
++  return dot(abs(r3plain(false,ua)-r3plain(true,ub)),float3(1.,1.,1.))>3./85.;
++}
++#endif
++#if defined(R3_FRONT_LAST)
++// Surface: walking on the stick with resting hands counts as rest, and without the motion mark nothing says that the body moved on.
++// Its older picture then sits up to 8 px off its place. The hands tell: both have moved 2 to 5 mm since the older image. The result is
++// the share of the fresh color. It fades to zero within three texels of every place where the fresh image leaves this surface, so no
++// hard seam is left. The hands and all within .15 m of them keep their own rule. At rest the share is exactly zero.
++float r3walkShare(C3 f,C3 h) {
++  [branch] if(r3state()>=-.5 || r3state()<=-1.5 || r3gm()!=3u || !r3noMotionMark() || !f.ok || !f.fg || !h.ok || !h.fg ||
++     abs(h.tz-f.tz)>.03*f.tz+.005)return 0.;
++  float3 left=hR1.xyz-hR0.xyz,right=hprm2.xyz-hT.xyz;
++  float go=min(dot(left,left),dot(right,right));
++  [branch] if(go<=4.e-6)return 0.;
++  float3 p=aP.xyz+rotR(aR0,aR1,aR2,ray(aT,f.su))*f.sz;
++  float share=smoothstep(.002,.005,sqrt(go))*smoothstep(.15,.20,min(length(p-hR1.xyz),length(p-hprm2.xyz)));
++  [branch] if(share<=0.)return 0.;
++  float2 g=r3gridUV(false,f.su),size=float2(r3dsz(false));int2 q=int2(floor(g));
++  float way=min(min(g.x,size.x-g.x),min(g.y,size.y-g.y));
++  [unroll] for(int i=0;i<8;i++) {
++    int n=i<6?1+i/2:2,s=(i&1)!=0?n:-n;
++    float d=r3d(false,q+(i<6?int2(s,0):int2(0,s)));
++    bool same=(asuint(d)&32u)!=0u && abs(aP.w-d*f.sz)<=.004*float(n)*f.sz*d;
++    if(!same)way=min(way,(i<6?abs(float(q.x+s)+.5-g.x):abs(float(q.y+s)+.5-g.y))-.5);
++  }
++  return share*smoothstep(0.,1.,max(0.,way)/3.);
++}
++#endif
++#if defined(AFW_R3_OWN_MOUNT)
++// Depth: in these programs only r3ownMountCall walks.
++#undef R3_INFRONT
++#endif
++#if defined(AFW_R3_PAIR_FAST) && (defined(AFW_R3_LOW_MOVE) || defined(AFW_R3_LOW_EMPTY_MOVE))
++#define R3_GAP_MOUNT 1
++// Edges: the gap beside a sheathed sword. The row fill takes the farthest surface without the hand mark, 4 to 128 pixels
++// to both sides. A sheathed sword has no hand mark, so next to a leg it was the farthest one and was copied once per
++// step: a comb of hilts and cords. Asked only where the row found nothing but such a sword, and only with moving hands.
++// 4: another surface, plus 1 if it is in this eye's image, plus 2 if it is a hand, a leg or cloth.
++// 0: keep the row fill. Also inside one sword, with the same surface on both sides.
++// No search for the sword itself in the older image: on the held-out views it only spared 105L 22 wrong pixels.
++bool r3gapSword(bool held,float3 s) {
++  return s.z<1. && (asuint(r3d(held,r3texel(held,s.xy)))&48u)==16u;
++}
++[noinline] uint r3gapCall(int ax,int ay,out float u,out float v,out float z) {
++  u=0;v=0;z=0;
++  // The first surface of any kind in each of the four directions, stretched ones left out. Up and down also the farthest
++  // ground, in the same reads.
++  int2 last=int2(sz.xy)/2-1;
++  float4 side[4]={float4(0,0,-1,0),float4(0,0,-1,0),float4(0,0,-1,0),float4(0,0,-1,0)};
++  float away[4]={0.,0.,0.,0.};
++  float4 ground=float4(0,0,-1,0);
++  [unroll] for(int d=0;d<4;d++) {
++    int2 dir=d==0?int2(-1,0):d==1?int2(1,0):d==2?int2(0,-1):int2(0,1);
++    float4 first=float4(0,0,-1,0);float found=0.;
++    [loop] for(int r=4;r<=128;r*=2) {
++      int2 p=int2(ax,ay)+dir*r;
++      if(any(p<0) || any(p>=int2(sz.xy)))break;
++      float4 near=float4(0,0,-1,0);
++      [unroll] for(int si=0;si<2;si++) {
++        float4 s=r3seed(si==1,min(p/2,last));uint f=(uint)floor(s.w);
++        if((f&3u)==1u) {
++          float far=s.z<1e29?s.z:1e30;
++          if(near.z<0. || far<near.z)near=float4(s.xy,far,float(si)+((f&4u)!=0u?2.:0.));
++        }
++      }
++      if(near.z>=0.){first=near;found=float(r);break;}
++    }
++    side[d]=first;away[d]=found;
++  }
++  // The same sword close by on both sides: this is inside of it.
++  bool4 blade=bool4(away[0]>0. && r3gapSword((uint(side[0].w)&1u)!=0u,side[0].xyz),away[1]>0. && r3gapSword((uint(side[1].w)&1u)!=0u,side[1].xyz),
++                    away[2]>0. && r3gapSword((uint(side[2].w)&1u)!=0u,side[2].xyz),away[3]>0. && r3gapSword((uint(side[3].w)&1u)!=0u,side[3].xyz));
++  if(blade.x && blade.y && max(away[0],away[1])<=16. && abs(side[0].z-side[1].z)<.08*side[0].z+.01)return 0u;
++  if(blade.z && blade.w && max(away[2],away[3])<=16. && abs(side[2].z-side[3].z)<.08*side[2].z+.01)return 0u;
++  // The axis with the narrower gap, of its two sides the farther one.
++  float across=away[0]+away[1]+(away[0]>0. && away[1]>0.?0.:away[0]+away[1]>0.?400.:9999.);
++  float along=away[2]+away[3]+(away[2]>0. && away[3]>0.?0.:away[2]+away[3]>0.?400.:9999.);
++  float4 pick=side[0];bool sword=blade.x;
++  if(side[1].z>pick.z){pick=side[1];sword=blade.y;}
++  if(along<across) {
++    pick=side[2];sword=blade.z;
++    if(side[3].z>pick.z){pick=side[3];sword=blade.w;}
++  }
++  // Again only a sword: the ground above or below, if there is any.
++  // Searched only here, where it is used.
++  [branch] if(pick.z<0. || sword) {
++    [unroll] for(int e=0;e<2;e++) {
++      [loop] for(int far4=4;far4<=128;far4*=2) {
++        int y=ay+(e==0?-far4:far4);
++        if(y<0 || y>=(int)sz.y)break;
++        [unroll] for(int si=0;si<2;si++) {
++          float4 s=r3seed(si==1,min(int2(ax,y)/2,last));uint f=(uint)floor(s.w);
++          float far=s.z<1e29?s.z:1e30;
++          [branch] if((f&7u)==1u && far>=1. && far>ground.z) {
++            [branch] if(!r3fg(si==1,r3texel(si==1,s.xy)))ground=float4(s.xy,far,float(si));
++          }
++        }
++      }
++    }
++    if(ground.z>0.)pick=ground;
++  }
++  if(pick.z<0.)return 0u;
++  u=pick.x;v=pick.y;z=pick.z;
++  uint kind=(uint)pick.w;
++  [branch] if((kind&2u)==0u && ground.z<=0.) {
++    bool body;
++    [branch] if((kind&1u)!=0u)body=r3fg(true,r3texel(true,pick.xy));
++    else body=r3fg(false,r3texel(false,pick.xy));
++    if(body)kind|=2u;
++  }
++  return 4u+kind;
++}
++#endif
++#if defined(AFW_R3_PAIR_FAST)
++// Edges: the first read of r3nearCover alone. Every hand pixel asks for a nearer cover, hardly any has one. Is there anything nearer
++// than .28 m without the hand mark on this ray in this eye's older image, and does it move? The same place as in the search, with
++// slightly wider limits, so nothing is refused that the search would take.
++bool r3coverAhead(float2 t,float current) {
++  R3Ray r=r3ray(true,t);
++  float h=-r.o.z-r.dir.z*current;
++  [branch] if(r.dir.z>=-.9e-5 || h<.0249)return false;
++  float2 u=r.inf+r.scale*(1.0/h);
++  [branch] if(any(u<-1e-4) || any(u>=1.0001))return false;
++  float d=r3d(true,r3texel(true,u));
++  return (asuint(d)&32u)==0u && ((asuint(d)&16u)!=0u || r3state()==-1) && d>.99*bP.w/.28;
++}
++#endif
+ PO ps3(float4 pos : SV_Position) {
+   float2 ud = pos.xy / sz.xy; int2 px = int2(pos.xy); int2 mx = int2(sz.zw) - 1; int2 m = min(int2(ud * sz.zw), mx);
+   bool smp = ((uint)(pos.x) & 15u) == 0u && ((uint)(pos.y) & 15u) == 0u;
+@@ -5105,18 +6686,151 @@
+       direct.x=saturate(ud.x+(dT.x-aT.x)/(aT.y-aT.x));
+     return po(afwDisplay(r3plain(false,direct)),0.0);
+   }
++#if defined(AFW_R3_PAIR_FAST)
++#if defined(AFW_R3_HELD_RIM)
++  [branch] if(!layerOn && !barsA && !barsB && (which&6144u)==6144u && r3bladeMark()>0 && skin[2].w>0. && skin[2].w<=50.) {
++    // Two gathers on the diagonal find a near surface that ends within the 4x4 seeds.
++    float2 rimAt=pos.xy*.5/floor(sz.xy*.5);
++    float4 rimA=SA3.GatherBlue(S0,rimAt,int2(-1,-1)),rimD=SA3.GatherBlue(S0,rimAt,int2(1,1));
++    float4 rimP=rimA+1e30*float4(rimA<=.03),rimQ=rimD+1e30*float4(rimD<=.03);
++    float rimLow=min(r3min4(rimP),r3min4(rimQ));
++    [branch] if(rimLow<2. && max(r3max4(rimP),r3max4(rimQ))>=rimLow*1.06+.01) {
++      float2 rimUV;float rimZ;
++      [branch] if(r3heldRim(ud,pos.xy,rimAt,rimA,rimD,rimUV,rimZ))
++        return po(afwDisplay(r3plain(true,rimUV)),saturate(dP.w/rimZ));
++    }
++  }
++#endif
++  // Resolve's rs_branch2. Always true: a branch of its own keeps the first
++  // search apart from the rest of the program, like the one around the second.
++  float tol = R3_TOLMUL * max(1.0, sz.x / sz2.x); C3 cF=(C3)0;
++#if defined(R3_OWN_FIRST)
++  // Where this eye's held image shows one plain sheet of world, the other eye does not
++  // have to be searched. Its forward map only has to show nothing in front of this ray,
++  // and one look at the solved point has to confirm the surface, unless it lies out of
++  // view. All other pixels continue with the complete solve.
++  [branch] if(!barsA && !barsB && !layerOn && tprm3.w>0 && prm2.w>0 && prm5.x>7./15. && r3nativePose()!=1) {
++    int2 last=(int2(sz.xy)>>1)-1,q=min(px>>1,last);
++    float4 sb=SB3.Load(int3(q,0));
++    [branch] if((((uint)floor(sb.w))&7u)==1u && sb.z>1.8) {
++      R3Own h=r3own(sb,r3ray(true,ud));
++      float ownW,ownH;CB.GetDimensions(ownW,ownH);
++      [branch] if(h.ok && all(float2(r3dsz(true))<=float2(ownW,ownH))) {
++        R3Ray ra=r3ray(false,ud);
++        int2 along=abs(ra.scale.x)*sz.x>=abs(ra.scale.y)*sz.y?int2(1,0):int2(0,1);
++        float4 s0=SA3.Load(int3(q,0)),s1=SA3.Load(int3(max(q-along,int2(0,0)),0)),s2=SA3.Load(int3(min(q+along,last),0));
++        uint f0=(uint)floor(s0.w),f1=(uint)floor(s1.w),f2=(uint)floor(s2.w);
++        float front=min((f0&1u)!=0u?s0.z:1e30,min((f1&1u)!=0u?s1.z:1e30,(f2&1u)!=0u?s2.z:1e30));
++        bool free=((f0|f1|f2)&4u)==0u && (f0&2u)==0u && front*1.05+.01>=h.tz;
++        bool sky=h.sz>=1e29,both=false;
++        float2 at=ra.inf;float depth=1e30;
++        bool seen=ra.dir.z<-1e-5;
++        if(!sky)seen=r3toA(r3heldW(h.su,h.sz,false),at,depth);
++        seen=seen && all(at>=0.0) && all(at<1.0);
++        [branch] if(free && seen) {
++          // A thin branch or leaf can cover this ray without a seed of its
++          // own. Leave it to the complete solve, which searches the tile.
++          // Against open sky look as far as that search does.
++          int2 mid=int2(floor(r3gridUV(false,at)+.5));float2 inv=r3inverseExtent(false);
++          int reach=sky?2:1;
++          float4 v=r3depthGather(false,mid,inv);
++          float4 w0=max(r3depthGather(false,mid+int2(-reach,-reach),inv),r3depthGather(false,mid+int2(reach,-reach),inv));
++          float4 w1=max(r3depthGather(false,mid+int2(-reach,reach),inv),r3depthGather(false,mid+int2(reach,reach),inv));
++          float wide=r3max4(max(w0,w1));
++          [branch] if(sky) {
++            float4 w2=max(r3depthGather(false,mid+int2(0,-2),inv),r3depthGather(false,mid+int2(-2,0),inv));
++            float4 w3=max(r3depthGather(false,mid+int2(2,0),inv),r3depthGather(false,mid+int2(0,2),inv));
++            wide=max(wide,r3max4(max(w2,w3)));
++          }
++          uint4 m=asuint(v);
++          float4 gap=sky?v*1e7-1.:v*depth-aP.w;
++          float slack=sky?0.:.015*aP.w;
++          bool4 same=sky?gap<=0.:abs(gap)<slack;
++          bool4 marked=same && (m&56u)!=0u;
++          free=any(same) && !any(marked) && (sky?wide<=1e-7:wide*depth<=1.04*aP.w);
++          both=all(same) && !sky && (((m.x|m.y|m.z|m.w|h.bits)&12u)==0u || h.sz>8.);
++        }
++        // The gathered tile can lose the coverage bits of an empty depth.
++        [branch] if(free && sky) {
++          float veil=max(seen?r3cover(false,at):0.0,r3cover(true,h.su));
++          free=!(veil>0.0 && veil>=prm5.x);
++        }
++#if !defined(AFW_R3_NO_BLADE)
++        // The moving blade and grip can still cover a world pixel.
++        bool drawn=(r3owners()&8u)!=0u && r3bladeMark()>0 && skin[2].w>0 && skin[2].w<=50;
++        float3 ownDir=rotR(dR0,dR1,dR2,ray(dT,ud)),ownBase=skin[10].xyz-dP.xyz;
++        float3 ownNormal=cross(ownDir,skin[18].xyz-skin[10].xyz);
++        float ownScale=dot(ownNormal,ownNormal),ownSide=dot(ownNormal,ownBase);
++        bool swept=!(ownScale<.012 || ownSide*ownSide>.032*.032*ownScale);
++        free=free && (!drawn || ((r3state()==-1 || !swept) &&
++            !(gripMotion.w>0 && all(ud>=gripBounds.xy && ud<=gripBounds.zw))));
++#endif
++#if defined(AFW_R3_OWN_MOUNT)
++        // Integration: the handle of a sheathed sword can be on this ray where fur hides it from the other eye. Then neither
++        // the forward map nor the look above knows it. The search for the handle below has to run first there.
++        [branch] if(free)free=r3mountAhead(ud,-1.,false,false).y<=0;
++#endif
++        [branch] if(free) {
++          float3 c=r3plain(true,h.su);
++          // On a texel center the filter returns the sample itself.
++          float2 phase=abs(frac(h.su*float2(ownW,ownH))-.5);
++          [branch] if(!sky && max(phase.x,phase.y)>1./256.)c=r3firstCubic(h.su,float2(ownW,ownH));
++          // Take a quarter of the other eye while both agree. A larger
++          // difference is view dependent light, an effect or an occluder.
++          [branch] if(both) {
++            float3 live=r3plain(false,at);
++            float3 prior=afwDecision(c),current=afwDecision(live),apart=abs(current-prior);
++            float fuse=.25*(1.-smoothstep(3./255.,10./255.,max(apart.x,max(apart.y,apart.z))));
++            c=afwDecisionLerp(c,live,fuse,prior,current);
++          }
++          if(smp)InterlockedAdd(CNT[9],1u);
++          return po(afwDisplay(c),h.tz<1e29?saturate(dP.w/h.tz):0.0);
++        }
++      }
++    }
++  }
++#endif
++  [branch] if(sz.x>0.)cF=r3cand(false,px,ud,tol);
++#else
++#if defined(R3_FRONT_LAST)
++  // Surface: Resolve's rs_branch2 for the shared SDR program too. Always true: a branch of its own keeps the first search apart from the
++  // rest of the program, like the one around the second.
++  float tol = R3_TOLMUL * max(1.0, sz.x / sz2.x); C3 cF=(C3)0;
++  [branch] if(sz.x>0.)cF=r3cand(false,px,ud,tol);
++#else
+   float tol = R3_TOLMUL * max(1.0, sz.x / sz2.x); C3 cF = r3cand(false, px, ud, tol);
++#endif
++#endif
+   // Camera test is uniform. Upright frames avoid all extra depth reads.
+   float2 bodyUV;float bodyZ;bool bodyFg;float gapZ=0;bool fringe=false;
++#if defined(AFW_R3_OWN_MOUNT)
++  float2 mount=0;
++  [branch] if(!layerOn && !barsA && !barsB)mount=r3mountAhead(ud,cF.ok?cF.tz:-1.,cF.ok && cF.fg && cF.tz<1.,cF.ok && cF.fg && cF.tz>.40);
++  // Before any other search. If the handle is there, the rest of the program has nothing to add.
++  [branch] if(mount.y>0) {
++    float mountR,mountG,mountB,mountZ;
++    [branch] if(r3ownMountCall(ud.x,ud.y,cF.ok?cF.tz:-1.,cF.ok && cF.fg?(cF.tz<1.?1.:2.):0.,mount.x,mount.y,mountR,mountG,mountB,mountZ)) {
++      if(smp)InterlockedAdd(CNT[9],1u);
++      return po(afwDisplay(float3(mountR,mountG,mountB)),saturate(dP.w/mountZ));
++    }
++  }
++#endif
+   [branch] if((r3owners()&4u)!=0 && R3_DOWN_42>=.42) {
+     bool recent;
++#if defined(AFW_R3_PAIR_FAST) && (defined(AFW_R3_LOW_MOVE) || defined(AFW_R3_LOW_EMPTY_MOVE))
++    // Resolve: with moving hands the body search of a lowered head is left out.
++    bodyUV=0;bodyZ=1e30;bodyFg=false;recent=false;
++    [branch] if(false) {
++#else
+     [branch] if(r3body(ud,cF,gapZ,bodyUV,bodyZ,bodyFg,fringe,recent)) {
++#endif
+       int kind=bodyFg?4:(recent?2:1);
+       if(smp)InterlockedAdd(CNT[8u+kind],1u);
+       float3 own=r3plain(!recent,bodyUV);
+       if(bodyFg && (((int)(prm.y+.5))&1)!=0)own=lerp(own,float3(1,1,0),.5);
+       return po(afwDisplay(own),saturate(dP.w/bodyZ));
+     }
++#if !defined(AFW_R3_OWN_MOUNT)
+     // Preserve the deferred body hit if the sheath lookup fails.
+     float2 parkedUV;float parkedZ;
+     [branch] if(R3_HILT_MARK==1)
+@@ -5124,6 +6838,7 @@
+       if(smp)InterlockedAdd(CNT[9],1u);
+       return po(afwDisplay(r3plain(true,parkedUV)),saturate(dP.w/parkedZ));
+     }
++#endif
+   }
+   // Skip held refinement when fresh foreground wins unconditionally.
+   // Both routes still share color validation, tint and output depth.
+@@ -5133,8 +6848,14 @@
+ #ifndef AFW_R3_NO_QUIET
+   [branch] if((r3owners()&3u)!=0)quiet=r3gripQuiet(cF);
+ #endif
++#if defined(AFW_R3_PAIR_FAST) && defined(AFW_R3_LOW_EMPTY) && !defined(AFW_R3_LOW_EMPTY_MOVE)
++  // Never true at rest. Read the packed state, so that the second search
++  // keeps its own branch. The tested GPU runs that much faster.
++  bool freshWins=!layerOn && cF.ok && cF.fg && hprm.w>=-.5;
++#else
+   bool freshWins=!quiet && r3enabled(67108864u) && !layerOn && cF.ok && cF.fg &&
+       (r3state()>=-0.5 || (r3state()<-1.5 && !r3movingPossible(cF)));
++#endif
+   bool tryFinger=(r3owners()&8u)!=0u && !layerOn && r3gm()==3u && cF.ok && cF.fg && cF.tz<.32 &&
+                   abs(cF.su.x-.5)>.43;
+   // During a climb both controllers yield to animation. A nearby
+@@ -5142,8 +6863,141 @@
+   // Keep the second candidate for the measured rigid-ray test below.
+   freshWins=freshWins && !tryFinger && !((r3owners()&8u)!=0u &&
+       r3nativePose()==1 && r3bladeMark()>0 && cF.tz>.11);
++#if defined(R3_INFRONT)
++  // An unmarked surface in front of the marked one that is about to win. Up to .29 m four steps
++  // are as dense as eight up to 1 m.
++  // Only beyond .28 m: nearer than that the marked surface is the player's own hand, sleeve or fur,
++  // and the walk found nothing in front of it.
++  [branch] if(freshWins && cF.tz>.28) {
++    float2 frontUV;float frontZ,frontTo=min(cF.tz*.95-.005,.98);
++    [branch] if(r3onRay(ud,.17,frontTo,frontTo>.287?8:4,32u,frontUV,frontZ)) {
++      if(smp)InterlockedAdd(CNT[10],1u);
++      return po(afwDisplay(r3plain(false,frontUV)),saturate(dP.w/frontZ));
++    }
++  }
++#endif
++#if defined(AFW_R3_PAIR_FAST)
++  // Close to the face the two eyes see cloth, fur and straps from very different sides, some only in one eye.
++  // Where this eye's own last picture shows another surface than the fresh eye, it is the better witness. It
++  // moves with the chest while the hands move, except near them.
++#if defined(AFW_R3_OWN_MOVE)
++#define SF_OWNRAY 1
++  // Surface: the close-up rule below with the same choice of pixels, but without its second search. Chest and hand are
++  // rigid, so the ray of this pixel stays a straight line in this eye's last picture: solve it there (Resolve's
++  // rs_owndiff3). The first read also tells whether both eyes show one surface. Then the fresh image has the better
++  // light and the pixel goes its usual way. Showing the own picture there as well cost the hip slide 3.88 > 1.59.
++  [branch] if(!layerOn && !barsA && !barsB && cF.ok && cF.fg && cF.tz<R3_CLOSE && (which&4096u)!=0u && r3gm()==3u) {
++    float3 dir=rotR(dR0,dR1,dR2,ray(dT,ud)),at=dP.xyz+dir*cF.tz,l=at-hR1.xyz,r=at-hprm2.xyz;
++    float ll=dot(l,l),rr=dot(r,r);
++    bool left=ll<=rr,held=min(ll,rr)<=hR0.w*hR0.w;
++    bool torso=(r3owners()&8u)!=0u && skin[7].w>0 && min(ll,rr)>.20*.20;
++    float4 turn=torso?skin[6]:held?(left?float4(-hP.xyz,hP.w):float4(-hR2.xyz,hR2.w)):float4(0,0,0,1);
++    float3 from=torso?skin[7].xyz:left?hR1.xyz:hprm2.xyz,to=torso?skin[8].xyz:held?(left?hR0.xyz:hT.xyz):from;
++    float3 o=rotT(bR0,bR1,bR2,to+r3qrot(turn,dP.xyz-from)-bP.xyz),v=rotT(bR0,bR1,bR2,r3qrot(turn,dir));
++    float z=cF.tz;float2 uv=0;bool hit=false;
++    [branch] if(v.z<-.001) {
++      [loop] for(int i=0;i<4;i++) {
++        float3 p=o+v*z;
++        if(p.z>-.025)break;
++        uv=proj(bT,p);
++        if(any(uv<=0.) || any(uv>=1.))break;
++        int2 c=r3texel(true,uv);
++        float d=r3d(true,c);
++        if((asuint(d)&32u)==0u)break;
++        float next=(-bP.w/max(d,1.e-7)-o.z)/v.z;
++        if(i==0 && abs(next-z)<=.0006+.03*z)break;
++        z=next;
++        uv=proj(bT,o+v*z);
++        float2 miss=abs(r3gridUV(true,uv)-(float2(c)+.5));
++        hit=max(miss.x,miss.y)<=(i<3?.625:1.5) && all(uv>0.) && all(uv<1.) && z>dP.w;
++        if(hit)break;
++      }
++    }
++    float nearest=min(cF.tz,z),gap=abs(cF.tz-z);
++    [branch] if(hit && (torso ? gap>.03*nearest : nearest<.16 && gap>.08*nearest)) {
++      if(smp)InterlockedAdd(CNT[12],1u);
++      float3 own=r3plain(true,uv);
++      if((((int)(prm.y+.5))&1)!=0)own=lerp(own,float3(1,1,0),.5);
++      return po(afwDisplay(own),saturate(dP.w/z));
++    }
++  }
++#endif
++#if defined(SF_OWNRAY)
++  bool closeUp=false;
++#else
++  bool closeUp=!layerOn && !barsA && !barsB && cF.ok && cF.fg && cF.tz<R3_CLOSE;
++#endif
++  // Where it shows the same surface at the place the motion gives, the fresh image has the better light and
++  // the pixel goes its usual way. One depth read tells, no search.
++#if defined(R3_CLOSE_MOVE)
++  bool looked=false;
++  [branch] if(closeUp) {
++    float3 at=dP.xyz+rotR(dR0,dR1,dR2,ray(dT,ud))*cF.tz,l=at-hR1.xyz,r=at-hprm2.xyz;
++    float ll=dot(l,l),rr=dot(r,r);
++    r3torso=(r3owners()&8u)!=0u && r3gm()==3u && skin[7].w>0 && min(ll,rr)>.20*.20;
++    [branch] if((which&4096u)!=0u && r3gm()==3u) {
++      float3 h=at;
++      [branch] if(r3torso)h=skin[8].xyz+r3qrot(skin[6],at-skin[7].xyz);
++      else if(min(ll,rr)<=hR0.w*hR0.w) {
++        bool left=ll<=rr;float4 turn=left?hP:hR2;
++        h=(left?hR0.xyz:hT.xyz)+r3qrot(float4(-turn.xyz,turn.w),left?l:r);
++      }
++      float3 lookV=rotT(bR0,bR1,bR2,h-bP.xyz);
++      float2 lookUV=proj(bT,float3(lookV.xy,min(lookV.z,-1.e-5)));
++      [branch] if(-lookV.z>.025 && all(lookUV>0.) && all(lookUV<1.)) {
++        float lookD=r3d(true,r3texel(true,lookUV));
++        looked=(asuint(lookD)&32u)!=0u && abs(bP.w/max(lookD,1.e-7)+lookV.z)<=.0006-.03*lookV.z;
++      }
++    }
++  }
++  closeUp=closeUp && !looked;
++  r3torso=r3torso && closeUp;
++#else
++  // At rest the search below runs in any case.
++  closeUp=closeUp && r3state()<=-.5;
++#endif
++  C3 cH=(C3)0;
++#if defined(R3_CLOSE_FRESH)
++  r3nearOnly=freshWins;
++#endif
++#if defined(R3_FRESH_BODY)
++  // Carried by the torso the older image may give no answer where it gave one before. If the fresh image has none either, it is
++  // asked again with 2/3, 1/3 and none of that motion. So no pixel is left empty for it, and no step is larger than a third.
++  bool bodyMoves=r3bodyMoves();
++  [branch] if(!freshWins || closeUp) {
++    [branch] if(bodyMoves) {
++      r3bodyIn=true;
++      [loop] for(int i=3;i>=0 && (i==3 || (!cF.ok && !cH.ok));i--) {
++        r3bodyPart=i/3.;r3bodyRamp=i==3 && !cF.ok;
++        C3 again=r3cand(true,px,ud,tol);
++        if(i==3 || again.ok)cH=again;
++      }
++    } else {
++      r3bodyIn=false;
++      cH=r3cand(true,px,ud,tol);
++    }
++  }
++  r3bodyIn=bodyMoves;r3bodyPart=1.;r3bodyRamp=!cF.ok;
++#else
++  [branch] if(!freshWins || closeUp)cH=r3cand(true,px,ud,tol);
++#endif
++  r3nearOnly=false;
++#else
++#if defined(R3_RIDE)
++  // Gear of the older image can now stand in front of a leg of the fresh one: always look.
++  bool rides=!layerOn && r3rides();
++  freshWins=freshWins && !(rides && cF.tz>.2);
++#endif
+   C3 cH=(C3)0;
+   [branch] if(!freshWins)cH=r3cand(true,px,ud,tol);
++#if defined(R3_RIDE)
++  [branch] if(rides && !freshWins) {
++    C3 along=r3riding(ud);bool loose=r3loose(cH);
++    [flatten] if(along.ok && (loose || !cH.ok || along.tz<cH.tz*.97-.005))cH=along;
++    else if(loose){cH=(C3)0;cH.tz=1e30;cH.err=1e9;cH.sz=1e30;}
++  }
++#endif
++#endif
+   // Do not import bar fragments into the picture when a projected
+   // source ray or an invalid seed landed on a source bar. The current
+   // unwarped sample is guaranteed present at this destination row.
+@@ -5184,19 +7038,63 @@
+       return po(afwDisplay(own),dP.w/z);
+     }
+   }
++#if defined(AFW_R3_PAIR_FAST)
++  [branch] if(closeUp && cH.ok && cH.fg && cH.err<=1.5) {
++    float nearest=min(cF.tz,cH.tz),gap=abs(cF.tz-cH.tz);
++    [branch] if(r3torso ? gap>.03*nearest : nearest<.16 && gap>(r3state()>-.5?.08:.03)*nearest) {
++      if(smp)InterlockedAdd(CNT[12],1u);
++      float3 own=r3plain(true,cH.su);
++      if((((int)(prm.y+.5))&1)!=0)own=lerp(own,float3(1,1,0),.5);
++      return po(afwDisplay(own),saturate(dP.w/cH.tz));
++    }
++  }
++#if defined(R3_CLOSE_FRESH)
++  [branch] if(freshWins && closeUp)cH=(C3)0;
++#endif
++  r3torso=false;
++#endif
+   // An independently animated strand can move away while a different
+   // strand still occupies the wider stale neighborhood. Hold the center
+   // measurement only for a bounded fresh-background check below.
+   bool exposed=false,reveal=false,wide=false,localFill=false;
++#if defined(AFW_R3_SETTLED) && !defined(AFW_R3_LOW_EMPTY)
++// Looking down with empty hands the two rules that need this changed no measured pixel and slowed the program.
++#define R3_BOTH_SEEN 1
++  bool inA=false,seen=false;float2 seenUV=0;
++#endif
+   float2 revealUV=0;float revealZ=0,exposedDepth=0;
+   uint settled=0u;
++#if defined(R3_HILTKEEP)
++  bool hiltKept=false,hiltWait=false;
++#endif
+   bool stale = false; if (cH.have && cH.err < R3_NEARMISS && cH.sz < 1e29) { float2 uf; float mz; float3 heldPoint=r3heldW(cH.su,cH.sz,cH.fg); if (r3toA(heldPoint, uf, mz) && all(uf >= 0.0) && all(uf < 1.0)) { int2 f = r3texel(false,uf);
+       float limit = mz * (1.0 + R3_STALE) + 0.01;
+       float zc = r3z(false, f); float zn = min(1e30, zc);
++#if defined(R3_BOTH_SEEN)
++      inA=true;
++      // The fresh image shows the held surface at its own new position.
++      seen=cF.ok && !cF.fg && cH.ok && !cH.fg && cH.err<=.5 && abs(zc-mz)<.015*mz+.002 && (cH.clearMask&2048u)!=0u;seenUV=uf;
++#endif
+       // The center is part of the minimum. If it alone rules out stale,
+       // fourteen neighboring depth reads cannot change the decision.
+       [branch] if (!r3enabled(536870912u) || zn > limit) {
+-#if defined(AFW_R3_SDR_COMMON) && !defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_NO_BLADE)
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_LOW_MOVE)
++        // Edges: in all paired programs but the one that looks down on a drawn sword with moving hands, which got slower. The block
++        // and its largest raw depth are the same, six reads in place of fourteen.
++        // The 5 by 3 test consumes only the minimum distance, which the
++        // largest raw depth supplies. These six corner gathers cover that
++        // block exactly. Repeats and the center leave the maximum unchanged,
++        // and the helper keeps the edge clamps and avoids padding.
++        float2 invFresh=r3inverseExtent(false);
++        float4 top=max(max(r3depthGather(false,f+int2(-1,0),invFresh),
++                           r3depthGather(false,f+int2(1,0),invFresh)),
++                           r3depthGather(false,f+int2(2,0),invFresh));
++        float4 low=max(max(r3depthGather(false,f+int2(-1,1),invFresh),
++                           r3depthGather(false,f+int2(1,1),invFresh)),
++                           r3depthGather(false,f+int2(2,1),invFresh));
++        float closest=r3max4(max(top,low));
++        zn=min(zn,closest>1e-7?aP.w/closest:1e30);
++#elif defined(AFW_R3_SDR_COMMON) && !defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_NO_BLADE)
+         // The 5 by 3 test consumes only the minimum distance. With
+         // reversed depth and a positive near plane, the largest raw
+         // neighbor supplies that value. Keep tags, edge clamps and
+@@ -5213,7 +7111,15 @@
+         [unroll] for (int dy = -1; dy <= 1; dy++) [unroll] for (int dx = -2; dx <= 2; dx++)
+           if (dx != 0 || dy != 0) zn = min(zn, r3z(false, f + int2(dx, dy)));
+ #endif
++#if defined(R3_FRONT_LAST)
++        // Depth: the fresh image sees past this place, so nothing is there any more. A leg or a hand behind it is no reason to keep
++        // gear that has swung on, as long as the fresh image has an answer for this ray.
++        // Gear that rides along is looked up where it is now. Its own point decides, not the neighbors: it swings a little with the
++        // gait, and a rim of two pixels would stay beside it.
++        stale = rides && !cH.fg && cH.sz<R3_GEAR ? zc > limit : zn > limit && (!r3fg(false, f) || (cF.ok && !cH.fg && mz<1.));
++#else
+         stale = !r3fg(false, f) && zn > limit;
++#endif
+         exposedDepth=zc;
+         // A moving silhouette can expose real background in A while both
+         // views still hide the requested ray. The own-eye stale test must
+@@ -5252,7 +7158,24 @@
+       // texel, a renderer it does not know - and the ladder then painted the OLD hand beside the new one as untinted
+       // class 1: the displaced second hand outline. Hands come from the fresh image (guide 9, rule 1): not from here.
+       // World BEHIND the fresh hand (the hand nearer than the point) is untouched - guide 9.8 rule 3 stays as written.
++#if defined(AFW_R3_SETTLED)
++      // With both hands at rest there is no old hand beside the new one. A sword
++      // next to the fingers is then rightly there, seen by this very eye.
++      if (r3enabled(2147483648u) && !cH.fg && (which & 6144u) == 6144u && r3fg(false, f) && r3realHand(mz,r3d(false,f)) && abs(zc - mz) <= mz * 0.03 + 0.02 &&
++          !(cH.err<=.2 && cH.sz<.60 && r3settled())) stale = true;
++#else
++#if defined(R3_HILTKEEP)
++      // Integration: on the live line, with the test for a real hand mark kept.
++      [branch] if (r3enabled(2147483648u) && !cH.fg && (which & 6144u) == 6144u && r3fg(false, f) && r3realHand(mz,r3d(false,f)) && abs(zc - mz) <= mz * 0.03 + 0.02) {
++        stale=true;
++        hiltWait=cH.ok && r3gm()==3u && (asuint(r3d(true,r3texel(true,cH.su)))&32u)==0u;
++      }
++#elif defined(AFW_R3_PAIR_FAST)
++      if (r3enabled(2147483648u) && !cH.fg && (which & 6144u) == 6144u && r3fg(false, f) && r3realHand(mz,r3d(false,f)) && abs(zc - mz) <= mz * 0.03 + 0.02) stale = true;
++#else
+       if (r3enabled(2147483648u) && !cH.fg && (which & 6144u) == 6144u && r3fg(false, f) && abs(zc - mz) <= mz * 0.03 + 0.02) stale = true;
++#endif
++#endif
+       // A motion bit spans the interval before its source. An attachment
+       // can be still in H and A, leaving only H's bit. Reuse the actual
+       // projected center, not the background candidate on a failed seed.
+@@ -5292,6 +7215,58 @@
+         }
+       }
+       } }
++#if defined(R3_HILTKEEP)
++  // Binocular hiltmove and steelkeep. One call for all cases.
++  // 1 hiltWait: an unmarked sample beside the live hand. 2 the live eye has no answer here and the older image supplies a moving part
++  // without hand mark. Hilt and blade were then drawn at their old place. They are taken from the place they had in the hand.
++  // 3 the live eye found only something farther. The motion mark alone then threw the older steel out. It stays unless the live eye proves
++  // it gone: at the place where the hand has taken the steel, the live eye looks past it to something more than 3 % and 5 mm farther.
++  bool steel=cH.ok && !cH.fg && cH.sz<1.2 && r3gm()==3u && skin[10].w!=0 && (asuint(r3d(true,r3texel(true,cH.su)))&48u)==16u;
++  bool behind=steel && cF.ok && !cF.fg && cF.tz>cH.tz*1.05+.01;
++#if defined(AFW_R3_LOW_MOVE)
++  // 4 axis: nothing near was found on this ray, but it passes the hilt. Same proof, other start.
++  r3seekZ=0.;
++  [branch] if(!layerOn && !hiltWait && r3gm()==3u && skin[10].w!=0 && !(cF.ok && cF.fg) && !(steel && !behind && !stale)) {
++    r3seekZ=r3axisZ(ud);
++    // The handle ends within 5 cm of its line. Where the answer at hand is nearer than that, the proof below would refuse it anyway.
++    float edge=(r3seekZ-.05)*1.05+.01;
++    if((cF.ok && cF.tz<=edge) || (cH.ok && !stale && !behind && (cH.fg || cH.tz<edge)))r3seekZ=0.;
++  }
++  bool seek=r3seekZ>0.;
++  [branch] if(hiltWait || behind || seek || (steel && !cF.ok && !stale)) {
++    C3 first=cH;
++    r3hiltFound=false;
++    hiltKept=r3hiltKeep(ud,r3heldW(cH.su,cH.sz,false),cH.su,cH.tz,cH.sz) && hiltWait;
++    if(hiltKept)stale=false;
++    // Nearer than the near plane the game cuts the hilt off. So it is not drawn there either.
++    [branch] if((behind || seek) && !hiltKept) {
++      bool take=r3hiltFound && cH.tz>dP.w*1.001 && (!cF.ok || cF.tz>cH.tz*1.05+.01) &&
++        !(first.ok && !stale && !behind && (first.fg || first.tz<cH.tz*1.05+.01));
++      [branch] if(take) {
++        float2 to;float far;
++        bool looks=r3toA(dP.xyz+rotR(dR0,dR1,dR2,ray(dT,ud))*cH.tz,to,far) && all(to>=0.) && all(to<1.);
++        take=!looks || r3d(false,r3texel(false,to))*(far*1.03+.005)>aP.w;
++      }
++      if(take) {
++        if(!behind) { cH.have=true;cH.ok=true;cH.fg=false;cH.rimMotion=false;cH.clearMask=0u;cH.bladeEdge=0.; }
++        hiltKept=true;stale=false;exposed=false;cH.err=0.;
++      } else if(seek)cH=first;
++    }
++  }
++#else
++  [branch] if(hiltWait || behind || (steel && !cF.ok && !stale)) {
++    r3hiltFound=false;
++    hiltKept=r3hiltKeep(ud,r3heldW(cH.su,cH.sz,false),cH.su,cH.tz,cH.sz) && hiltWait;
++    if(hiltKept)stale=false;
++    // Nearer than the near plane the game cuts the hilt off. So it is not drawn there either.
++    [branch] if(behind && !hiltKept && r3hiltFound && cH.tz>dP.w*1.001 && cF.tz>cH.tz*1.05+.01) {
++      float2 to;float far;
++      bool looks=r3toA(dP.xyz+rotR(dR0,dR1,dR2,ray(dT,ud))*cH.tz,to,far) && all(to>=0.) && all(to<1.);
++      if(!looks || r3d(false,r3texel(false,to))*(far*1.03+.005)>aP.w) { hiltKept=true;stale=false;exposed=false;cH.err=0.; }
++    }
++  }
++#endif
++#endif
+   // A paired, current blade pose is required for each of the
+   // moving steel tests. Ownership includes source and timing checks.
+   bool activeBlade=!layerOn && (r3owners()&8u)!=0u && r3gm()==3u &&
+@@ -5304,7 +7279,14 @@
+   // are live and both world reconstructions agree on a finite surface.
+   [branch] if (((cF.clearMask&cH.clearMask&4u)==0u || cH.rimMotion) && r3enabled(16777216u) && R3_HELD_MOTION > 0.5 && cH.have && !cH.fg && ((cF.ok && !cF.fg) || (exposed && cH.ok && R3_FRESH_MOTION>.5))) {
+     uint held=asuint(r3d(true,r3texel(true,cH.su)));
++#if defined(AFW_R3_SETTLED)
++    // Steel carries the motion mark even at rest. A sword in a still hand has
++    // not uncovered any scenery.
++    bool moved=(held&16u)!=0u && (held&15u)>=settled && !(activeBlade && cH.sz<.60 && r3settled() &&
++       dot(skin[9].xyz,skin[9].xyz)<=1.e-6 && dot(skin[10].xyz-skin[11].xyz,skin[10].xyz-skin[11].xyz)<=.0015*.0015);
++#else
+     bool moved=(held&16u)!=0u && (held&15u)>=settled;
++#endif
+     if (cF.ok && !moved && R3_FRESH_MOTION > 0.5 && cH.ok && max(cF.tz,cH.tz) < 1e29 &&
+         abs(cF.tz-cH.tz) <= R3_STALE*min(cF.tz,cH.tz)+0.01)
+       moved = (asuint(r3d(false, r3texel(false,cF.su))) & 16u) != 0u;
+@@ -5314,7 +7296,18 @@
+     if(!layerOn && R3_FRESH_MOTION>.5 && (which&6144u)==6144u && r3enabled(1073741824u) &&
+        cF.ok && ((cF.clearMask&1u)!=0u) && cH.ok && cH.rimMotion &&
+        min(cF.sz,cH.sz)>1e29) moved=true;
++#if defined(R3_BOTH_SEEN)
++    // A near surface outside the other eye's image. What that eye finds on
++    // this ray lies behind it and says nothing about it. Hands excluded.
++    bool unseen=!inA && !layerOn && cH.ok && cH.sz<.7 && cF.tz>cH.tz*1.15+.02;
++    if (moved && cF.ok && !cF.fg && !unseen) stale=true;
++#else
++#if defined(R3_HILTKEEP)
++    if (moved && cF.ok && !cF.fg && !(hiltKept && cF.tz>cH.tz*1.05+.01)) stale=true;
++#else
+     if (moved && cF.ok && !cF.fg) stale=true;
++#endif
++#endif
+     [branch] if(stale && activeBlade && cF.ok && !cF.fg && cH.ok &&
+        cF.tz>1.65 && cH.tz>.17 && cH.tz<1.25 && cH.err<=.2 &&
+        (held&62u)==16u && dot(skin[9].xyz,skin[9].xyz)<.001*.001) {
+@@ -5400,7 +7393,7 @@
+   // Keep the normal visibility, geometry, and moving-world decisions.
+   bool effectOwn=false;
+   float skyHeld=0,flash=0;
+-#if defined(AFW_R3_SDR_COMMON) && defined(AFW_R3_UPRIGHT) && (defined(AFW_R3_STILL) == defined(AFW_R3_NO_BLADE))
++#if defined(AFW_R3_PAIR_FAST) || (defined(AFW_R3_SDR_COMMON) && defined(AFW_R3_UPRIGHT) && (defined(AFW_R3_STILL) == defined(AFW_R3_NO_BLADE)))
+   [branch] if ((cF.clearMask&cH.clearMask&16384u)==0u && r3enabled(33554432u) && (which&16u)!=0u && prm2.w>0.0 && prm4.w>0.5 && cF.ok && cH.ok && !cF.fg && !cH.fg) {
+ #else
+   [branch] if ((cF.clearMask&cH.clearMask&2u)==0u && r3enabled(33554432u) && (which&16u)!=0u && prm2.w>0.0 && prm4.w>0.5 && cF.ok && cH.ok && !cF.fg && !cH.fg) {
+@@ -5648,15 +7641,63 @@
+     }
+   }
+   bool freshNearer = cF.ok && cH.ok && cF.tz < cH.tz * (1.0 - R3_STALE);
++#if defined(R3_FRONT_LAST)
++  freshNearer=freshNearer || r3takeFresh(cF,cH,ud);
++#endif
++#if defined(R3_FRONT_LAST)
++  float walkShare=0.;
++#endif
++  // Surface: the shared SDR program takes this direct way too. All its own rules between here and the end of the color repairs need a
++  // marked surface, a missing or stale older one or a nearer fresh one, and this way asks for none of them.
++#if defined(AFW_R3_PAIR_FAST) || defined(R3_FRONT_LAST)
++  bool checkSheet=false,noSource=false;float4 quietColor=0.;
++  int cls = 7; float3 c = float3(0, 0, 0); float tz = 1e30; bool wb = false, wf = true; float2 wu = float2(0, 0);
++  float cw,ch;
++  CB.GetDimensions(cw,ch);
++  bool clearMask=(cH.clearMask&1u)!=0u && all(float2(r3dsz(true))<=float2(cw,ch));
++  // With a valid held world, the arm tests and foreground rules
++  // are ineligible. Keep source selection identical to class 1.
++  [branch] if(!layerOn && cH.ok && !cH.fg && !stale && !freshNearer &&
++              !(cF.ok && cF.fg) && !reveal && clearMask &&
++              (!activeBlade || (asuint(cH.bladeEdge)&48u)!=16u) &&
++              !(cH.sz>=4. && cH.sz<16. && cH.tz*1.20<cF.tz)) {
++    cls=1; c=r3plain(true,cH.su); wb=true; wu=cH.su; wf=false; tz=cH.tz;
++  } else {
++#endif
+   bool edgeBand = ud.x < 0.25 || ud.x > 0.75 || ud.y < 0.25 || ud.y > 0.75;
+   // Only the held-foreground rule consumes this visibility test.
+   bool hiddenHeldForeground = false,armInFront=false,armColor=false;
++#if defined(AFW_R3_SETTLED)
++  // At rest this eye's own last image is exact. If it has a near surface on
++  // this very ray, nothing is in front of it. The other eye can miss that
++  // surface, covered or out of view, and then supplies a deeper fold or the
++  // scenery. Sleeves follow a moving head, so allow .3 % of the distance.
++  bool ownEdge=false;
++#if !defined(AFW_R3_LOW_EMPTY)
++  [branch] if(cF.ok && cH.ok && !stale && cH.err<=.2 && cH.sz<.60) {
++    uint edge=r3ownEdge(cF.tz,cF.fg?1u:0u,cH.tz,cH.sz,cH.fg?1u:0u);
++    hiddenHeldForeground=edge==1u;armInFront=edge==2u;ownEdge=edge==3u;
++  }
++#else
++  [branch] if(cF.ok && cH.ok && !stale && cH.err<=.2 && cH.sz<.60 && r3settled()) {
++    float3 slide=bP.xyz-dP.xyz;
++    bool nearer=cF.tz>cH.tz*1.01+.001,rest=dot(slide,slide)<cH.sz*cH.sz*9.e-6;
++    hiddenHeldForeground=rest && cH.fg && !cF.fg && nearer;
++    armInFront=rest && cH.fg && cF.fg;
++    ownEdge=rest && !cH.fg && cF.fg && nearer;
++  }
++#endif
++#endif
+   bool deeper=cF.ok && cF.fg && r3state()==-1 && (r3owners()&8u)!=0u && cF.tz<.65 &&
+       cF.tz-cH.tz>.03*cF.tz+.005 && cF.tz-cH.tz<.060;
+   bool torso=R3_DOWN_42>=.42 && r3state()==-1 && (r3owners()&8u)!=0u &&
+       R3_HILT_MARK==1 && skin[10].w==0 && cF.ok && cH.tz>.20 && cH.tz<.50 &&
+       cF.tz-cH.tz>.03*cF.tz+.005 && cF.tz<.85;
++#if defined(AFW_R3_SETTLED)
++  [branch] if (!hiddenHeldForeground && !armInFront && !layerOn && (!(cF.ok && cF.fg) || deeper || torso) && cH.ok && cH.fg && !stale && (edgeBand || r3gm() != 0u)) {
++#else
+   [branch] if (!layerOn && (!(cF.ok && cF.fg) || deeper || torso) && cH.ok && cH.fg && !stale && (edgeBand || r3gm() != 0u)) {
++#endif
+     float2 uf; float mz;
+     hiddenHeldForeground = true;
+     float3 heldPoint=r3heldW(cH.su,cH.sz,true);
+@@ -5704,7 +7745,11 @@
+           r3state()==-1 && r3gm()==3u && (r3owners()&8u)!=0u &&
+           (which&6144u)==6144u && prm2.w>0 && R3_FRESH_MOTION>.5 && R3_HELD_MOTION>.5 &&
+           r3enabled(16777216u) &&
++#if defined(AFW_R3_PAIR_FAST)
++          skin[18].w>=1 && skin[18].w<=3 && skin[2].w>0 && skin[2].w<=50 && skin[5].w==0 && skin[10].w==0 &&
++#else
+           skin[18].w==1 && skin[2].w>0 && skin[2].w<=34 && skin[5].w==0 && skin[10].w==0 &&
++#endif
+           skin[1].w*skin[4].w*skin[13].w*skin[16].w>0) {
+         float3 l=hR1.xyz-hR0.xyz,r=hprm2.xyz-hT.xyz;
+         float3 el=skin[14].xyz-skin[13].xyz,er=skin[17].xyz-skin[16].xyz;
+@@ -5751,7 +7796,11 @@
+ #endif
+ #if defined(AFW_R3_SDR_COMMON) && defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_NO_BLADE) && defined(AFW_R3_STILL)
+       // Every successful arm witness requires this material stamp and age.
++#if defined(AFW_R3_PAIR_FAST)
++      [branch] if(skin[18].w>=1 && skin[18].w<=3 && skin[2].w>0 && skin[2].w<=50)
++#else
+       [branch] if(skin[18].w==1 && skin[2].w>0 && skin[2].w<=34)
++#endif
+ #endif
+       [branch] if(!hiddenHeldForeground && !armColor && cF.ok && !cF.fg &&
+           cH.err<=.20 && cH.sz>.25 && cH.sz<.60 &&
+@@ -5767,6 +7816,44 @@
+         armColor=r3armWitness(cF,cH,ud,heldPoint,uf,mz,raw);
+     }
+   }
++#if defined(AFW_R3_PAIR_FAST)
++  // Surface, edits_third2.
++  // Both starts of the fresh search can miss a narrow near surface. In faded fur the
++  // ground carries the hand mark too, so a search that ends there looks settled.
++  // This eye's older image knows where the surface was. Start once more from that
++  // place in the fresh image. Only a nearer surface on this very ray counts, so an
++  // outline that has moved on cannot return. The depth is the fresh one. The color
++  // comes from this eye if both images agree within 1.5 %.
++  [branch] if(!layerOn && !hiddenHeldForeground && !armInFront && !armColor && cF.ok && !cF.fg &&
++      cH.ok && cH.fg && !stale && (which&6144u)==6144u && cF.tz>cH.tz*1.05+.01) {
++#if defined(R3_BOTH_SEEN)
++    bool here=inA;float2 s=seenUV;
++#else
++    float2 s;float there;
++    bool here=r3toA(r3heldW(cH.su,cH.sz,true),s,there) && all(s>=0.) && all(s<1.);
++#endif
++    [branch] if(here) {
++      const float front=r3d(false,r3texel(false,s));
++      [branch] if((asuint(front)&48u)!=0u && front*cF.sz>1.05*aP.w) {
++        R3Ray way=r3ray(false,ud);
++        float z=1e30;bool fg=false,hit=false;
++        [loop] for(int i=0;i<4 && !hit;i++) {
++          int2 st=r3texel(false,s);
++          z=r3refineSample(false,st,fg);
++          float2 next=way.inf+way.scale/z,move=(next-s)*sz.xy;
++          s=next;
++          if(any(s<0.) || any(s>=1.))break;
++          hit=all(r3texel(false,s)==st) || (i==3 && dot(move,move)<=tol*tol);
++        }
++        float reach=(-z-way.o.z)/min(way.dir.z,-1e-5);
++        [branch] if(hit && reach>1e-5 && reach*1.05+.01<cF.tz && (asuint(r3d(false,r3texel(false,s)))&48u)!=0u) {
++          cF.su=s;cF.sz=z;cF.tz=reach;cF.fg=fg;cF.err=0.;
++          armColor=abs(reach-cH.tz)<=.015*cH.tz+.002;
++        }
++      }
++    }
++  }
++#endif
+ #if !defined(AFW_R3_NO_BLADE) && !defined(AFW_R3_UNGRIPPED) && (!defined(AFW_R3_UPRIGHT) || defined(AFW_R3_STILL))
+ #if defined(AFW_R3_SDR_COMMON) && !defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_NO_BLADE)
+   [branch] if(R3_DOWN_42<.42)
+@@ -5776,30 +7863,89 @@
+       cF.tz-cH.tz>.03*cF.tz+.005 && cF.tz<.25 && cH.err<=.20)
+     armInFront=r3stillStrip(cF,cH,ud);
+ #endif
++#if defined(R3_RIDE)
++  // STABILITY, near body only this eye sees. A sleeve or collar right before one eye is hidden from the other, or beyond its edge. The
++  // fresh image then offers the darker body far behind it, and the part was gone in every other frame. With resting hands the older
++  // image moves with the grips and is right. It stays in front unless the fresh image looks past that very point.
++  [branch] if(!layerOn && !armInFront && r3state()<-.5 && r3state()>-1.5 && (which&6144u)==6144u &&
++      cF.ok && cF.fg && cH.ok && cH.fg && !stale && cH.err<=.5 && cH.tz<cF.tz*.95-.005) {
++    float2 at;float away;
++    bool inside=r3toA(r3heldW(cH.su,cH.sz,true),at,away) && all(at>=0.) && all(at<1.);
++    armInFront=!inside || r3z(false,r3texel(false,at))<=away*(1.+R3_STALE)+.01;
++  }
++#endif
++#if !defined(AFW_R3_PAIR_FAST) && !defined(R3_FRONT_LAST)
+   bool checkSheet=false,noSource=false;float4 quietColor=0.;
++#endif
+ #if defined(AFW_R3_UPRIGHT) && defined(AFW_R3_STILL)
+   bool backed=false;
+ #endif
++#if !defined(AFW_R3_PAIR_FAST) && !defined(R3_FRONT_LAST)
+   int cls = 7; float3 c = float3(0, 0, 0); float tz = 1e30; bool wb = false, wf = true; float2 wu = float2(0, 0);   /* the chosen sample: source, uv, foreground */
++#endif
+   // 0.18.57 R3-3 (plan 0c.1, audit 2119 note 9b): with the native layer present it IS the hands - rules 1 / 2 only where it is missing, and
+   // no fresh / held foreground texel may land outside it as "world" (a second hand); counted (CNT[20])
++#if defined(R3_INFRONT)
++  // A hand or leg from this eye's older image does not cover a close surface without the mark
++  // that the fresh image shows well in front of it.
++  hiddenHeldForeground=hiddenHeldForeground && !(cF.ok && !cF.fg && cF.tz<.98 && cF.tz<cH.tz*.8);
++#endif
+   bool fgOut = layerOn && ((cF.ok && cF.fg) || (cH.ok && cH.fg));
+   if (smp && fgOut) InterlockedAdd(CNT[20], 1u);
+   // Single-hand recovery affects texture only. Keep the fresh Z.
+   [branch] if(quiet)quiet=cH.ok && cH.fg && !stale && cH.err<=.2 && abs(cH.tz-cF.tz)<=.01*cF.tz+.001 &&
+                        (asuint(r3d(true,r3texel(true,cH.su)))&(prm2.w>0?63u:48u))==32u;
++#if defined(R3_FRONT_LAST)
++  [branch] if(!quiet && !armColor && !armInFront && !stale && !layerOn)walkShare=r3walkShare(cF,cH);
++#endif
+   if(quiet || armColor) {
+     cls=4;c=r3plain(true,cH.su);wb=true;wu=cH.su;wf=true;tz=cF.tz;if(smp)InterlockedAdd(CNT[22],1u);
+   }
++#if defined(R3_FRONT_LAST)
++  else if(walkShare>0.) {
++    // Surface: both footprints are taken here, the common one below is skipped.
++    cls=walkShare>.5?0:4;wb=cls==4;wu=wb?cH.su:cF.su;wf=true;tz=lerp(cH.tz,cF.tz,walkShare);
++    c=lerp(r3footprint(true,cH.su,r3plain(true,cH.su),true,ud),r3footprint(false,cF.su,r3plain(false,cF.su),true,ud),walkShare);
++  }
++#endif
+   else if (!layerOn && r3state() < -0.5 && cF.ok && cF.fg && cH.ok && cH.fg && !stale && (r3state() > -1.5 ? armInFront || abs(cH.tz-cF.tz)<=0.03*cF.tz+0.005 : r3movingOwn(cF,cH))) { cls=4;c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg;tz=cH.tz;if(smp)InterlockedAdd(CNT[22],1u); }
++#if defined(AFW_R3_SETTLED)
++  else if (!layerOn && cF.ok && cF.fg && !ownEdge) { cls = 0; c = r3plain(false, cF.su); wb = false; wu = cF.su; wf = cF.fg; tz = cF.tz; }
++#else
++#if defined(R3_RIDE)
++  // Older gear that rides along, not refuted by the fresh image, stands in front of the farther leg.
++  else if (!layerOn && cF.ok && cF.fg && !(rides && cH.ok && !cH.fg && !stale && cH.err<=.5 && cH.sz<R3_GEAR && cH.tz<cF.tz*.97-.005)) { cls = 0; c = r3plain(false, cF.su); wb = false; wu = cF.su; wf = cF.fg; tz = cF.tz; }
++#else
+   else if (!layerOn && cF.ok && cF.fg) { cls = 0; c = r3plain(false, cF.su); wb = false; wu = cF.su; wf = cF.fg; tz = cF.tz; }
++#endif
++#endif
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_STILL) && (!(defined(AFW_R3_LOW) || defined(AFW_R3_LOW_EMPTY)) || defined(AFW_R3_LOW_MOVE) || defined(AFW_R3_LOW_EMPTY_MOVE))
++  // This eye's own older hand, sleeve or leg comes back where something nearer hides it from the other eye. If the other eye
++  // finds just that nearer surface on this very ray, a sword without the hand mark, it is in front here as well.
++  else if (hiddenHeldForeground && !(cF.ok && !cF.fg && cF.err<=.5 && cF.tz<cH.tz*.97-.005)) {
++#else
+   else if (hiddenHeldForeground) {
++#endif
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_SETTLED)
++    float2 groundUV;float groundZ;
++    [branch] if(r3ownGround(ud,cF,cH,groundUV,groundZ))
++      return po(afwDisplay(r3plain(true,groundUV)),saturate(dP.w/groundZ));
++#endif
+     cls=4;wu=r3garmentEdge(ud,cF,cH);c=r3plain(true,wu);wb=true;wf=cH.fg;tz=cH.tz;
+   }
+   else if (reveal) {cls=5;wb=false;wf=false;wu=revealUV;tz=revealZ;c=r3plain(false,wu);}
+   else if (cH.ok && !cH.fg && !stale && !freshNearer) { cls = 1; c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
+   else if (cH.have && !cH.ok && !cH.fg && cH.err < R3_NEARMISS && !stale && cF.ok && !cF.fg && cF.tz > cH.tz * (1.0 + R3_STALE)) { cls = 6; c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
+   else if (cF.ok && !(layerOn && cF.fg)) {
++#if defined(AFW_R3_SETTLED) && defined(AFW_R3_UP_DRAWN) && defined(AFW_R3_STILL)
++    [branch] if(freshNearer && activeBlade && !stale && !cF.fg && !cH.fg && cF.sz<1.25 && cH.err<=.2 && r3settled())
++    [branch] if(r3restSteel(cF)) {
++      if(smp)InterlockedAdd(CNT[9],1u);
++      // With open sky past the edge keep the depth of the sword. Writing none
++      // took the pixel out of the covered area.
++      return po(afwDisplay(r3plain(true,cH.su)),saturate(dP.w/(cH.tz<1e29?cH.tz:cF.tz)));
++    }
++#endif
+     // Distant cutouts can flicker even when a background gap is
+     // much deeper than the leaf or slat. The same-eye color is
+     // reprojected. Stop at 3 mm translation or half a pixel of motion.
+@@ -5908,6 +8054,9 @@
+     }
+ #endif
+   }
++#if defined(R3_BETWEEN)
++  else if (r3between(cH.ok && !stale,px,cH,ud,cF)) { cls = 0; c = r3plain(false, cF.su); wb = false; wu = cF.su; wf = true; tz = cF.tz; }
++#endif
+   else if (cH.ok && !stale && !(layerOn && cH.fg)) { cls = 3; c = r3plain(true, cH.su); wb = true; wu = cH.su; wf = cH.fg; tz = cH.tz; }
+   else { bool wF = cF.have && !cF.fg && cF.err < R3_NEARMISS, wH = cH.have && !cH.fg && !stale && cH.err < R3_NEARMISS;
+     if (wF || wH) { bool useH = wH && (!wF || cH.err <= cF.err); cls = 6; c = useH ? r3plain(true, cH.su) : r3plain(false, cF.su); wb = useH; wu = useH ? cH.su : cF.su; wf = useH ? cH.fg : cF.fg; tz = useH ? cH.tz : cF.tz; }
+@@ -5916,11 +8065,44 @@
+       bool lastH=cH.have && cH.err<R3_NEARMISS && !stale && (!cH.fg || r3enabled(2097152u)) && !(layerOn && cH.fg);
+       // Reuse the ordinary row search: no second search body/register set.
+       // The first six distances always run; farther distances only repair black.
++#if defined(R3_FRONT_LAST)
++      // STABILITY, the strip a hilt or sheath has just left. This eye's older image still shows the thing there, the fresh eye sees neither
++      // the thing nor what was hidden behind it. The search below takes the FARTHEST surface of the row, so beside a hilt over a leg or a near
++      // wall it drew the grass or the wall of the other side: a second, wrong outline along the hilt. The thing's distance is known. Whatever
++      // lies behind it and closest to the strip is what it slid across, so that surface goes on.
++      float gone=stale && cH.ok && !cH.fg && cH.tz<R3_BAND ? cH.tz*1.05+.01 : 1e30,besideZ=-1.;int besideS=-1;float2 besideU=0.;
++#endif
+       [loop] for (int distance=4;distance<max(129,(int)sz.x);distance*=2) {
+         if(distance>=256 && (!r3enabled(268435456u)||bs>=0||lastF||lastH))break;
++#if defined(AFW_R3_PAIR_FAST)
++        // Edges: nothing is farther than open sky.
++        if(bz>=1e30)break;
++#endif
+         [unroll] for (int sg = -1; sg <= 1; sg += 2) { int pxx = px.x + sg * distance; if (pxx < 0 || pxx >= (int)sz.x) continue; int2 q = int2(min(pxx / 2, sw.x - 1), min(px.y / 2, sw.y - 1));
+-        [unroll] for (int si = 0; si < 2; si++) { float4 s = r3seed(si == 1, q); uint f = (uint)floor(s.w); if ((f & 1u) == 0u || (f & 4u) != 0u || (f & 2u) != 0u || r3fg(si == 1, r3texel(si==1,s.xy))) continue; float zz = s.z < 1e29 ? s.z : 1e30; if (zz > bz) { bz = zz; bs = si; bu = s.xy; } } }
++        [unroll] for (int si = 0; si < 2; si++) { float4 s = r3seed(si == 1, q); uint f = (uint)floor(s.w); if ((f & 1u) == 0u || (f & 4u) != 0u || (f & 2u) != 0u
++#if !defined(AFW_R3_PAIR_FAST)
++          || r3fg(si == 1, r3texel(si==1,s.xy))
++#endif
++          ) continue; float zz = s.z < 1e29 ? s.z : 1e30;
++#if defined(AFW_R3_PAIR_FAST)
++          // Edges: only a farther seed can win, so only that one is asked for its hand mark.
++          [branch] if (zz > bz) { [branch] if(!r3fg(si == 1, r3texel(si==1,s.xy))) { bz = zz; bs = si; bu = s.xy; } }
++#else
++          if (zz > bz) { bz = zz; bs = si; bu = s.xy; }
++#endif
++
++#if defined(R3_FRONT_LAST)
++          // This eye's own image wins where both show the same surface. Its light goes on without a step.
++          if (zz > gone && (si==1 ? zz > besideZ*.98 : zz > besideZ)) { besideZ = zz; besideS = si; besideU = s.xy; }
++#endif
++        } }
++#if defined(R3_FRONT_LAST)
++        if(besideS>=0) { bz=besideZ;bs=besideS;bu=besideU;break; }
++#endif
+       }
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_STILL) && !defined(AFW_R3_UPRIGHT)
++      bool exposed=false;
++#endif
+       // Tracked grips and animation-driven attachments retain their own
+       // transport. In a source pair without either, a departing arm can
+       // uncover the world but leave the row search with only
+@@ -5950,6 +8132,9 @@
+             if(d>1.65 && all(expected>0) && all(expected<1) &&
+                (asuint(block)&48u)==48u && block*(-rayA.o.z-rayA.dir.z*bz)>aP.w){
+               bs=0;bu=back;bz=d;
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_STILL) && !defined(AFW_R3_UPRIGHT)
++              exposed=true;
++#endif
+             }
+           }
+         }
+@@ -6044,6 +8229,45 @@
+           }
+         }
+         cls=5; c=r3plain(wb,wu); wf=false; tz=bz;
++#if defined(AFW_R3_PAIR_FAST)
++        bool crack=false;
++#endif
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_STILL) && !defined(AFW_R3_UPRIGHT)
++        // A crack inside one surface: the mean of its two sides, not the scenery behind it.
++        [branch] if(!stale && !layerOn && !localFill && !exposed) {
++          float ru,rv,rz,ou,ov;uint bits=r3crackCall(px.x,px.y,ru,rv,rz,ou,ov);
++          [branch] if(bits!=0u) {
++            wb=(bits&1u)!=0u;wf=(bits&2u)!=0u;wu=float2(ru,rv);
++            if(!wf)wu=r3worldFillUV(wb,wu);
++            tz=rz;bz=rz;
++            c=.5*(r3plain(wb,wu)+r3plain((bits&16u)!=0u,float2(ou,ov)));
++            crack=true;
++          }
++        }
++#endif
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_SETTLED)
++        // No crack inside one surface: prefer the real scenery from this eye's own last image.
++        [branch] if(!crack && !localFill && !layerOn && (which&6144u)==6144u && R3_HELD_MOTION>.5) {
++          float2 rayUV;float rayZ;
++          [branch] if(r3ownRay(ud,rayUV,rayZ)) {
++            wb=true;wf=false;wu=rayUV;tz=rayZ;bz=rayZ;c=r3plain(true,wu);
++#if defined(R3_GAP_MOUNT)
++            crack=true;
++#endif
++          }
++        }
++#endif
++#if defined(R3_GAP_MOUNT)
++        // Edges: the row found nothing but a sheathed sword.
++        [branch] if(!crack && !localFill && !layerOn && !exposed && bz<1. && (asuint(r3d(bs==1,r3texel(bs==1,bu)))&48u)==16u) {
++          float gapU,gapV,gapDepth;uint gap=r3gapCall(px.x,px.y,gapU,gapV,gapDepth);
++          [branch] if(gap!=0u) {
++            wb=(gap&1u)!=0u;wf=(gap&2u)!=0u;wu=float2(gapU,gapV);
++            if(!wf)wu=r3worldFillUV(wb,wu);
++            tz=gapDepth;bz=gapDepth;c=r3plain(wb,wu);
++          }
++        }
++#endif
+         [branch] if(!layerOn && !stale && !localFill && !reveal && cF.have && cH.have &&
+            !cF.ok && !cH.ok && cF.fg && cH.fg && max(cF.sz,cH.sz)<.30 &&
+            bz>R3_BAND && bz<1e29 && !barsA && !barsB && (which&6144u)==6144u &&
+@@ -6080,8 +8304,14 @@
+   [branch] if(!layerOn && (cls==0 || cls==4 || (cls==2 && cH.have && !cH.fg && cH.sz<.42)) &&
+      tz>.08 && tz<2 && r3gm()==3u && (which&6144u)==6144u && R3_FRESH_MOTION>.5 && R3_HELD_MOTION>.5 &&
+      r3enabled(16777216u)) {
++#if defined(AFW_R3_PAIR_FAST)
++    float2 uv=0;float z=0;bool covered=false;
++    [branch] if(r3coverAhead(ud,tz))covered=r3nearCover(ud,tz,uv,z);
++    [branch] if(covered) {
++#else
+     float2 uv;float z;
+     [branch] if(r3nearCover(ud,tz,uv,z)) {
++#endif
+       if(smp)InterlockedAdd(CNT[10],1u);
+       return po(afwDisplay(r3plain(false,uv)),saturate(dP.w/z));
+     }
+@@ -6089,6 +8319,7 @@
+       uint cover=r3torsoCover(cF,cH,ud);
+       if(cover!=0u)return po(afwDisplay(r3plain(true,cH.su)),saturate(dP.w/(cover==2u?cH.tz:tz)));
+     }
++#if !defined(AFW_R3_OWN_MOUNT)
+     [branch] if(cls==0 && R3_DOWN_42<.42 && R3_HILT_MARK==1 &&
+                 (r3owners()&4u)!=0u && cF.fg && cF.tz>.18 && cF.tz<.85) {
+       float2 parkedUV;float parkedZ;
+@@ -6097,14 +8328,42 @@
+         return po(afwDisplay(r3plain(true,parkedUV)),saturate(dP.w/parkedZ));
+       }
+     }
++#endif
+   }
+   // Reuse the depth range and mask already inspected by the ridge test.
+   // At equal or upscaled resolution it covers both the linear taps and rim.
++#if defined(AFW_R3_PAIR_FAST) || defined(R3_FRONT_LAST)
++  clearMask=(cls==1 && ((cH.clearMask&1u)!=0u)) || (cls==2 && (((wb?cH.clearMask:cF.clearMask)&1u)!=0u));
++  if(!wb) CA.GetDimensions(cw,ch);
++#else
+   bool clearMask=(cls==1 && ((cH.clearMask&1u)!=0u)) || (cls==2 && (((wb?cH.clearMask:cF.clearMask)&1u)!=0u));
+   float cw,ch; if(wb) CB.GetDimensions(cw,ch); else CA.GetDimensions(cw,ch);
++#endif
+   clearMask=clearMask && all(float2(r3dsz(wb))<=float2(cw,ch));
++#if defined(R3_FRONT_LAST)
++  [branch] if (walkShare<=0. && (!wf || cls==0 || cls==4 || cls==3) && !clearMask && r3enabled(1073741824u))
++#else
+   [branch] if ((!wf || cls==0 || cls==4 || cls==3) && !clearMask && r3enabled(1073741824u))
++#endif
++#if defined(AFW_R3_PAIR_FAST)
++  {
++    c=r3footprint(wb,wu,c,wf,ud,cw,ch);
++#if defined(R3_CLEANRIM)
++    [branch] if(cls==1 && wb && !wf && !stale && !layerOn && !barsA && !barsB && tz>2.2 && tz<1e29) {
++      bool both=cF.ok && !cF.fg && abs(cF.tz-cH.tz)<=.02*cH.tz+.002;
++      [branch] if(!both)c=r3pushRim(cH.su,cH.sz,c);
++      else [branch] if((cF.clearMask&1u)!=0u && cF.err<=.4)c=r3cleanRim(cH.su,cF.su,cH.sz,c);
++    }
++#endif
++  }
++#else
+     c=r3footprint(wb,wu,c,wf,ud);
++#endif
++#if defined(AFW_R3_PAIR_FAST) || defined(R3_FRONT_LAST)
++  // Every color repair up to the end of this block needs class 1, 2 or 5.
++  // Hands and fills leave with one jump instead of one per repair.
++  [branch] if(cls==1 || cls==2 || cls==5) {
++#endif
+   [branch] if(activeBlade && cls==5 && stale && !reveal && !localFill && !cF.ok &&
+       cH.ok && !cH.fg && cH.err<=.2 && cH.sz<.40 && !barsA && !barsB && r3state()==-1) {
+     [branch] if(r3quietHilt(ud,cH,tz>R3_BAND,tz>cH.tz+.010 && cF.err>7))return po(afwDisplay(r3plain(true,cH.su)),saturate(dP.w/cH.tz));
+@@ -6360,7 +8619,18 @@
+     }
+     c=afwDecisionLerp(c,raw,w,glow,recent);
+   }
+-#if defined(AFW_R3_SDR_COMMON) && defined(AFW_R3_UPRIGHT) && defined(AFW_R3_STILL) && defined(AFW_R3_NO_BLADE)
++#if defined(AFW_R3_PAIR_FAST) || defined(R3_FRONT_LAST)
++  }
++  }
++#endif
++#if defined(AFW_R3_OWN_MOVE)
++  // While the hands move, this eye's older image on armor, near objects and fills is farther from native than the
++  // live eye, where that sees the same surface but the search from its seed did not find it.
++  [branch] if(r3state()!=-1 && tz<1.2 && (cls==1 || cls==5)) {
++    [branch] if(!cF.ok || abs(cF.tz-tz)>=.01*tz+.002)c=bnLive(ud,tz,c);
++  }
++#endif
++#if defined(AFW_R3_PAIR_FAST) && defined(AFW_R3_NO_BLADE)
+   // Sky recovery needs a missing fresh candidate. Surface detail
+   // needs a valid one beyond the actor range. Both use held world.
+   [branch] if(cls==1 && (!cF.ok || cF.sz>=1.8)) {
+@@ -6390,7 +8660,7 @@
+     c=r3surfaceDetail(wu,float2(cw,ch),c,ud,(cF.clearMask&cH.clearMask&2u)!=0u,
+         (cF.clearMask&cH.clearMask&4u)!=0u ? float2(-1.,-1.) : cF.su,
+         (cF.clearMask&cH.clearMask&4u)!=0u && cF.err==0. && cH.err==0. ? cF.su : float2(-1.,-1.),moderate,min(cH.sz,cF.sz));
+-#if defined(AFW_R3_SDR_COMMON) && defined(AFW_R3_UPRIGHT) && defined(AFW_R3_STILL) && defined(AFW_R3_NO_BLADE)
++#if defined(AFW_R3_PAIR_FAST) && defined(AFW_R3_NO_BLADE)
+     // Keep the fringe and blade paths eligible for later corrections.
+     if(!fringe && !activeBlade) {
+       if(smp)InterlockedAdd(CNT[9],1u);
+@@ -6403,6 +8673,22 @@
+   // checks has reached its final color. Keep the class counter.
+   [branch] if(cls==1 && !fringe && (!cF.ok || cF.sz>=1.8) &&
+               (!activeBlade || r3state()==-1)) {
++    if(smp)InterlockedAdd(CNT[9],1u);
++    return po(afwDisplay(c),tz<1e29?saturate(dP.w/tz):0.0);
++  }
++#endif
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_STILL) && !defined(AFW_R3_NO_BLADE)
++  // One swept-radius test serves this exit and both moving-steel paths.
++  float3 sweepDir=rotR(dR0,dR1,dR2,ray(dT,ud));
++  float3 sweepBase=skin[10].xyz-dP.xyz,sweepAxis=skin[18].xyz-skin[10].xyz;
++  float3 sweepNormal=cross(sweepDir,sweepAxis);
++  float sweepScale=dot(sweepNormal,sweepNormal),sweepSide=dot(sweepNormal,sweepBase);
++  bool inSweep=!(sweepScale<.012 || sweepSide*sweepSide>.032*.032*sweepScale);
++  // A held world pixel outside the actor, swept blade and grip
++  // paths has its final color. Keep the fringe and the class counter.
++  [branch] if(cls==1 && !fringe && r3nativePose()!=1 && (!cF.ok || cF.sz>=1.8) &&
++              (!activeBlade || ((r3state()==-1 || !inSweep) &&
++                 !(gripMotion.w>0 && tz>.35 && all(ud>=gripBounds.xy && ud<=gripBounds.zw))))) {
+     if(smp)InterlockedAdd(CNT[9],1u);
+     return po(afwDisplay(c),tz<1e29?saturate(dP.w/tz):0.0);
+   }
+@@ -6448,7 +8734,83 @@
+     }
+   }
+   bool steelDone=false;
++#if defined(AFW_R3_PAIR_FAST)
++  bool ownLit=false;   // own light supplied this pixel, the own-eye rules skip it
++#endif
++#if defined(AFW_R3_OWN_MOVE)
++  // Stability's stSteadyA, here and below, moving programs only. Where the light
++  // rules take this eye's older color for a hand pixel: offset from the fresh
++  // sample, weight, and one if any is taken.
++  float3 litFrom=c;float4 litAt=0;
++  float4 torsoSum=0;float torsoW=0,ownFade=0;float3 ownLate=0;
++  // Pacing: the right eye takes the smooth own light too, but on the torso only. In a real AFW
++  // frame of that eye the torso has its own camera's light, so the live eye's light flickered.
++  [branch] if((cls==0 || (cls==2 && !cF.fg && !fringe && !effectOwn)) && cF.ok && tz<2.) {
++    const bool leftEye=r3leftEye();
++#if defined(AFW_R3_UPRIGHT) && defined(AFW_R3_NO_BLADE)
++    float ownX,ownY,ownW,limb;
++    bool ownSeen=r3ownLightCall(ud.x,ud.y,tz,cF.su.x,cF.su.y,ownX,ownY,ownW,limb);
++    float2 ownUV=float2(ownX,ownY);
++    [branch] if(ownSeen) {
++#else
++    float2 ownUV;float ownW,limb;
++    [branch] if(r3ownLight(ud,tz,cF.su,ownUV,ownW,limb)) {
++#endif
++      [branch] if(limb<1.) {
++#if defined(AFW_R3_UPRIGHT) && defined(AFW_R3_NO_BLADE)
++        float red,green,blue,share;
++        r3ownTapsCall(cF.su.x,cF.su.y,ownUV.x,ownUV.y,(uint)pos.x,(uint)pos.y,red,green,blue,share);
++        torsoSum=float4(red,green,blue,share);
++#else
++        torsoSum=r3ownTaps(cF.su,ownUV,uint2(pos.xy));
++#endif
++        torsoW=leftEye ? ownW:ownW*(1.-limb);
++      }
++      [branch] if(limb>0. && leftEye) {
++        float3 lit=lerp(c,r3plain(true,ownUV),ownW);
++        [branch] if(limb>=1.) {
++          c=lit;
++          steelDone=true;
++          ownLit=true;
++        } else {
++          // The smooth light and the older path answer first, blended below.
++          ownLate=lit;ownFade=limb;
++        }
++      }
++    }
++  }
++#if !defined(AFW_R3_NO_BLADE) && !defined(AFW_R3_SETTLED)
++  // Right eye, moving blade: one even share of this eye's own older light.
++  [branch] if((cls==0 || (cls==2 && !fringe && !effectOwn)) && cF.ok && !cF.fg && tz<1.65 && r3bladeMark()>0 && !r3leftEye()) {
++    float bladeX,bladeY,bladeW;
++    [branch] if(r3ownBladeCall(ud.x,ud.y,tz,cF.su.x,cF.su.y,bladeX,bladeY,bladeW)) {
++      c=lerp(c,r3plain(true,float2(bladeX,bladeY)),bladeW);
++      steelDone=true;
++      ownLit=true;
++    }
++  }
++#endif
++  {
++    // Mean of the 2x2 block. Pixels without torso light add nothing.
++    float2 way=float2(((uint)pos.x&1u)!=0u ? -.5:.5,((uint)pos.y&1u)!=0u ? -.5:.5);
++    float4 block=torsoSum;float share=torsoW>0. ? 1.:0.;
++    block+=way.x*ddx_fine(block);share+=way.x*ddx_fine(share);
++    block+=way.y*ddy_fine(block);share+=way.y*ddy_fine(share);
++    [branch] if(torsoW>0.) {
++      // Pixels that already left the shader can return anything. Then this
++      // pixel's own six taps have to do.
++      bool sound=share>.249 && share<=1.001 && block.w>=0. && block.w<=6.*share+.001 && all(abs(block.xyz)<=block.w*(24./255.)+.0001);
++      float4 light=sound ? 4.*block:torsoSum;
++      // The older repairs below may still act on the result, and the shared
++      // weight has to start from it.
++      c=afwDecisionPack(afwDecision(c)+light.xyz*(torsoW*saturate(light.w/3.)/max(light.w,.001)));
++      litFrom=c;
++    }
++  }
++  [branch] if(!steelDone && (r3owners()&8u)!=0u && cF.ok && cF.sz<=1.65 && (cls<=2)) {
++#else
+   [branch] if((r3owners()&8u)!=0u && cF.ok && cF.sz<=1.65 && (cls<=2)) {
++#endif
+     // A few pixels of attachment motion can fall below the movement
+     // marker. Retain held visibility and only adjust UV at matching depth.
+     bool trackedStill=cls==1 && !cF.fg && cH.ok &&
+@@ -6494,6 +8856,9 @@
+         c=afwDecisionLerp(c,carried,strength,now,prior);
+       } else c=lerp(c,carried,strength);
+       steelDone=true;
++#if defined(AFW_R3_OWN_MOVE)
++      [flatten] if(cls==0 && strength>0.)litAt=float4(litUV-cF.su,strength,1.);
++#endif
+       if(smp)InterlockedAdd(CNT[23],1u);
+     }
+ #if defined(AFW_R3_SDR_COMMON) && !defined(AFW_R3_NO_BLADE) && (!defined(AFW_R3_UPRIGHT) || defined(AFW_R3_STILL))
+@@ -6502,7 +8867,12 @@
+ #if defined(AFW_R3_SDR_COMMON) && defined(AFW_R3_UPRIGHT) && !defined(AFW_R3_NO_BLADE) && defined(AFW_R3_STILL)
+       // The plate and non-quiet armor paths both reject an out-of-date pose.
+       bool used=false;
++      // Each helper checks its own age. This only skips the block early.
++#if defined(AFW_R3_PAIR_FAST)
++      [branch] if(!(skin[2].w<=0 || skin[2].w>50)) {
++#else
+       [branch] if(!(skin[2].w<=0 || skin[2].w>34)) {
++#endif
+         if(!stale && r3stillPlate(cF,cH,ud)) {
+           c=r3plain(true,cH.su);
+           if(smp)InterlockedAdd(CNT[23],1u);
+@@ -6521,6 +8891,9 @@
+         if(smp)InterlockedAdd(CNT[23],1u);
+       }
+       else if(r3armorRay(ud,cF,cH,false,litUV,strength)) {
++#if defined(AFW_R3_OWN_MOVE)
++        [flatten] if(strength>0.)litAt=float4(litUV-cF.su,strength,1.);
++#endif
+         c=lerp(c,r3plain(true,litUV),strength);
+         if(smp)InterlockedAdd(CNT[23],1u);
+       }
+@@ -6563,6 +8936,9 @@
+               cF.tz>.18 && cH.tz<1.04*cF.tz)))
+       c=r3heldSteelRim(cF,cH,ud,c);
+     else if(cls==0 && r3armorRay(ud,cF,cH,false,litUV,strength)) {
++#if defined(AFW_R3_OWN_MOVE)
++      [flatten] if(strength>0.)litAt=float4(litUV-cF.su,strength,1.);
++#endif
+       c=lerp(c,r3plain(true,litUV),strength);
+       if(smp)InterlockedAdd(CNT[23],1u);
+     }
+@@ -6572,10 +8948,63 @@
+     }
+ #endif
+   }
++#if defined(AFW_R3_OWN_MOVE)
++  [flatten] if(ownFade>0.) {
++    c=lerp(c,ownLate,ownFade);
++    steelDone=true;
++    ownLit=true;
++  }
++  // Each pixel passes or fails the light checks alone, so on moving hands and
++  // gear the older light switches on and off between neighbors and leaves
++  // speckle that neither image contains. Share one weight in each 2x2 quad. A
++  // pixel that failed borrows the place its neighbors found. Pixels that already
++  // show this eye's own light keep it and take no part.
++  {
++    // Stability's stSteadyB shares a second choice as well. Where the fresh solve
++    // just misses, the pixel falls back to the older image. On a slanted surface
++    // both alternate every few pixels. Share one mix of the two sources too: its
++    // mean stays, the dots go.
++    bool live=r3state()!=-1 && !layerOn;
++    float solved=live && cls==0 && !ownLit && cF.have ? 1.:0.,fell=live && cls==3 && cH.fg ? 1.:0.;
++    float2 way=float2(((uint)pos.x&1u)!=0u ? -.5:.5,((uint)pos.y&1u)!=0u ? -.5:.5);
++    float4 q=litAt*solved,F=float4((cF.su-ud)*solved,solved,fell);float slope=max(abs(ddx_fine(tz)),abs(ddy_fine(tz)));
++    q+=way.x*ddx_fine(q);F+=way.x*ddx_fine(F);
++    q+=way.y*ddy_fine(q);F+=way.y*ddy_fine(F);
++    // F.z: share of solved pixels, F.w: share of fallen ones. The size tests
++    // discard a quad whose other pixels already left the shader.
++    [branch] if(solved+fell>0. && F.z>.1 && F.z+F.w<=1.001 && q.w<=F.z+.001 && q.z<=q.w+.001 && all(abs(q.xy)<=q.w+.001) && all(abs(F.xy)<=F.z)) {
++      float weight=q.z/F.z;
++      bool mix=F.w>.1 && slope<.03*tz+.003 && (fell>0. || (cH.have && cH.fg && cH.err<=6. && all(cH.su>0.) && all(cH.su<1.)));
++      [branch] if(mix || (solved>0. && q.w>.1 && abs(weight-litAt.z)>.004)) {
++        float2 at=solved>0. ? cF.su:ud+F.xy/F.z,from=at+(litAt.w*solved>0. ? litAt.xy:q.xy/max(q.w,.1));
++        [branch] if(all(at>0.) && all(at<1.)) {
++          float3 even=solved>0. ? litFrom:r3plain(false,at);
++          [branch] if(q.w>.1 && all(from>0.) && all(from<1.))even=lerp(even,r3plain(true,from),weight);
++          [branch] if(mix)even=lerp(even,fell>0. ? c:r3plain(true,cH.su),F.w/(F.z+F.w));
++          c=even;
++        }
++      }
++    }
++  }
++#endif
++#if defined(AFW_R3_PAIR_FAST)
++  // The steel repairs below need class 1, 2, 5 or 6. Hands leave with one jump.
++  [branch] if(cls!=0 && cls!=4) {
++#endif
+   [branch] if(cls==2 && activeBlade && r3state()==-1 && cF.ok && !cF.fg && cH.ok && !cH.fg &&
+               cF.tz>.30 && cF.tz<1.15 && cF.err<=1.45 && cH.err<=.20 &&
+               ((!stale && cH.tz>1.8) || abs(cF.tz-cH.tz)<.05*cF.tz+.005))
+     c=r3steelRange(cF,cH,ud,c);
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_STILL) && !defined(AFW_R3_NO_BLADE)
++  // cH is valid on class 1, hence its own depth cannot be both
++  // below 1.2 and above 1.8. Only search and sweep can contribute.
++  // Their outermost ray test is .032 (.024 for search).
++  [branch] if(activeBlade && r3state()!=-1 && !cF.fg && !steelDone) {
++    [branch] if(cls!=1 || inSweep) {
++#endif
++#if defined(AFW_R3_REST_STEEL)
++  [branch] if(false)
++#endif
+   [branch] if(activeBlade && r3state()!=-1 && !cF.fg && !steelDone && (cls==1 || cls==2 || cls==5)) {
+     bool missing=stale && cH.ok && !cH.fg && cH.err<=.35 && cH.tz>.20 && cH.tz<1.2 &&
+        tz>1.8 && !barsA && !barsB && (cls==5 || (cF.ok && cF.tz>1.8));
+@@ -6606,11 +9035,15 @@
+   [branch] if(!cF.fg && !steelDone && !cH.fg) {
+ #if defined(AFW_R3_SDR_COMMON)
+     // Before any guide read, reject rays outside the swept blade radius.
++#if defined(AFW_R3_PAIR_FAST)
++    [branch] if(inSweep) {
++#else
+     float3 sweepDir=rotR(dR0,dR1,dR2,ray(dT,ud));
+     float3 sweepBase=skin[10].xyz-dP.xyz,sweepAxis=skin[18].xyz-skin[10].xyz;
+     float3 sweepNormal=cross(sweepDir,sweepAxis);
+     float sweepScale=dot(sweepNormal,sweepNormal),sweepSide=dot(sweepNormal,sweepBase);
+     [branch] if(!(sweepScale<.012 || sweepSide*sweepSide>.032*.032*sweepScale)) {
++#endif
+ #endif
+       bool primary=((cls==1 || cls==2) && !stale && cF.ok && cF.err<=.2 && cH.ok && cH.tz>1.8 && cH.err>1.5) ||
+         (cls==2 && cF.ok && ((!cH.ok && cH.err>1.) || (stale && cH.ok && cH.tz>.31))) ||
+@@ -6640,6 +9073,13 @@
+ #endif
+   }
+ #endif
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_STILL) && !defined(AFW_R3_NO_BLADE)
++    }
++  }
++#endif
++#if defined(AFW_R3_PAIR_FAST)
++  }
++#endif
+ #ifndef AFW_R3_DEFAULT
+   [branch] if(hprm.y<0 && !layerOn && cls==0 && cF.ok && cF.fg && cF.err<=.35 &&
+        cF.tz>4. && cF.tz<16. && (which&6144u)==6144u && r3enabled(16777216u) &&
+@@ -6688,6 +9128,10 @@
+     if(cls==7 && tz>=1e29)tz=bodyZ;
+     cls=bodyFg?4:1;
+   }
++#if defined(AFW_R3_PAIR_FAST)
++  // The remaining fills and attachments never apply to an accepted hand.
++  [branch] if(cls!=0 && cls!=4) {
++#endif
+   // A bounded last resort (even infinity), bracket, gap or fringe wins.
+   [branch]if(checkSheet && ((cls==7 && tz>=1e29) || cls==5)) {
+     float2 uv;float z;
+@@ -6698,6 +9142,14 @@
+       c=col;tz=z;cls=4;
+     }
+   }
++  // The black band lies below the body, and in motion also beside hands and gear.
++#if defined(R3_BLACK_SHARED) || (defined(AFW_R3_PAIR_FAST) && (!defined(AFW_R3_UPRIGHT) || !defined(AFW_R3_STILL)))
++  // Only the shipped policy, which refuses foreground near misses, reaches
++  // this state. It never competes with a fill: every one of them has failed.
++  // Keep class 7 and its infinite depth so the counters still report the ray.
++  [branch] if(cls==7 && tz>=1e29 && !layerOn && !barsA && !barsB &&
++     !r3enabled(2097152u) && r3enabled(268435456u))c=r3lastColor(ud,cF,cH,stale);
++#endif
+ #if defined(AFW_R3_NO_QUIET) && !defined(AFW_R3_UNGRIPPED) && !defined(AFW_R3_STILL) && !defined(AFW_R3_NO_BLADE)
+   // Preserve every accepted near hit, especially hands and sleeves.
+   [branch] if(gripMotion.w>0) {
+@@ -6725,8 +9177,13 @@
+   // rasters and an old marked center at the same pixel. Fade the
+   // partial coverage to zero as those measured surfaces separate.
+   // Keep the rim fractional. Fully measured interiors can use depth.
++#if defined(AFW_R3_OWN_MOUNT)
++  // The search for the whole handle has already answered this.
++  [branch] if(false) {
++#else
+   [branch] if(r3state()!=-1 && cls==2 && stale && R3_HILT_MARK==1 && cH.ok && !cH.fg &&
+               cH.tz>.13 && cH.tz<.70 && tz>cH.tz+.247 && tz<1e29) {
++#endif
+     float2 uv;float measured;
+     [branch] if(r3lowHilt(ud,cF,cH,uv,measured) && tz>measured+.25) {
+       float3 old=r3plain(true,uv),now=afwDecision(c),prior=afwDecision(old),delta=abs(prior-now);
+@@ -6740,6 +9197,35 @@
+         if(dot(drift,drift)>=2.25e-6)c=afwDecisionLerp(c,old,min(weight,(6./255.)/span),now,prior);
+       }
+     }
++  }
++#endif
++#if defined(AFW_R3_PAIR_FAST)
++  }
++#endif
++#if defined(R3_BOTH_SEEN)
++  // Both real images show this surface in the same color. A result far
++  // from both is a resolve error, so show this eye's own. The surface
++  // on the fresh ray can cover it only if this eye moved. Keep the
++  // result where that shift between the two surfaces reaches a pixel.
++  [branch] if(seen && !layerOn && !fringe) {
++    float3 own=r3plain(true,cH.su);
++    float b=r3luma(own),shown=r3luma(c);
++    [branch] if(abs(shown-b)>8./255.) {
++      float a=r3luma(r3plain(false,seenUV));
++      float2 slip=r3ray(true,ud).scale*sz.xy*(1./cF.tz-1./cH.tz);
++      [branch] if(abs(shown-a)-abs(b-a)>8./255. && dot(slip,slip)<1.)
++      [branch] if(r3unmarked(false,seenUV)) {
++        c=own;
++        if(smp)InterlockedAdd(CNT[23],1u);
++      }
++    }
++  }
++#endif
++#if defined(AFW_R3_PAIR_FAST) && !defined(AFW_R3_STILL) && !defined(AFW_R3_UPRIGHT)
++  // Pacing's fur seam: continue the soft rim with this eye's own last image. Depth stays.
++  [branch] if(((cls==2 && !wb && tz>R3_BAND) || cls==5) && !wf && !stale && !cH.ok && !layerOn && tz<1e29 && (which&6144u)==6144u) {
++    float su,sv;
++    [branch] if(r3seamCall(px.x,px.y,ud.x,ud.y,tz,cls==5?1u:0u,su,sv)!=0u) { wu=float2(su,sv);wb=true;c=r3plain(true,wu); }
+   }
+ #endif
+   if ((((int)(prm.y + 0.5)) & 1) != 0) { float3 tc[8] = { float3(0, 0.8, 0), float3(0.5, 0.5, 0.5), float3(0.1, 0.3, 1), float3(1, 0.1, 0.1), float3(1, 1, 0), float3(1, 0, 1), float3(0, 1, 1), float3(0, 0, 0) }; if (cls != 1) c = lerp(c, tc[cls], 0.5); }   // the tint (guide 14.2): green F hands, none H world, blue F world, red H fallback, yellow H hands unseen, magenta fill, cyan near-miss, black none
+@@ -6771,9 +9257,142 @@
+       }
+     }
+   }
++#if defined(AFW_R3_PAIR_FAST)
++  // Own-eye color, two rules, at most one per pixel and none after own light.
++  // Rule 1, stability's stSpareA. The eyes take turns, so a color that only the
++  // other eye supplies flickers at half rate. This eye's older hit is valid
++  // here and lost only to a nearer fresh one: move most of the way to it. Keep
++  // the fresh color for marked movers and near gear in moving hands, and next
++  // to an isolated bright point. Color only, depth stays untouched.
++  bool ownJudged=false;
++  [branch] if(!ownLit && cH.ok && !wb && !stale && (cls==2 || (cls==0 && r3state()==-1)) && !effectOwn && !fringe &&
++      !layerOn && (tz>=2. || (tz>.05 && r3state()==-1)) && cH.err<=1. && all(cH.su>=0.) && all(cH.su<1.) &&
++      (which&6144u)==6144u && R3_FRESH_MOTION>.5 && R3_HELD_MOTION>.5 && r3enabled(16777216u)) {
++    uint fresh=cF.have?asuint(r3d(false,r3texel(false,cF.su))):0u;
++    [branch] if((fresh&16u)==0u) {
++      ownJudged=true;
++      float3 own=r3plain(true,cH.su),was=afwDecision(own),now=afwDecision(c),gap=abs(was-now);
++      // Light: the other eye's surface is the nearer one and this eye still looks past it.
++      // Such a pixel is mostly the misplaced rim of that surface, often with a flame or
++      // smoke on it. If own color is the darker one take all of it, without the test for a
++      // bright point below, which kept a flame that is not there.
++      [branch] if(cls==2 && freshNearer && !cF.fg && !cH.fg && dot(was-now,float3(54,183,19))<=0. &&
++          ((fresh|asuint(r3d(true,r3texel(true,cH.su))))&48u)==0u)c=own;
++      else [branch] if(max(gap.x,max(gap.y,gap.z))>4./255.) {
++        // Stability's stSpareB: raw green of the brighter image, this place
++        // against a ring 5 pixels out. Green is monotone on either HDR route,
++        // so two decodes suffice.
++        bool older=dot(was-now,float3(54,183,19))>0.;float2 d=5./sz.xy;float top,ring;
++        [branch] if(older) {
++          top=r3max4(CB.GatherGreen(S0,cH.su));
++          ring=max(max(r3max4(CB.GatherGreen(S0,cH.su-d)),r3max4(CB.GatherGreen(S0,cH.su+d))),
++                   max(r3max4(CB.GatherGreen(S0,cH.su+float2(d.x,-d.y))),r3max4(CB.GatherGreen(S0,cH.su+float2(-d.x,d.y)))));
++        } else {
++          top=r3max4(CA.GatherGreen(S0,cF.su));
++          ring=max(max(r3max4(CA.GatherGreen(S0,cF.su-d)),r3max4(CA.GatherGreen(S0,cF.su+d))),
++                   max(r3max4(CA.GatherGreen(S0,cF.su+float2(d.x,-d.y))),r3max4(CA.GatherGreen(S0,cF.su+float2(-d.x,d.y)))));
++          if(!cF.have || any(cF.su<0.) || any(cF.su>=1.))top=ring;
++        }
++        if(afwDecision(top.xxx).g-afwDecision(ring.xxx).g<12./255.)c=afwDecisionLerp(c,own,.7,now,was);
++      }
++    }
++  }
++  // Rule 2, surface's sfAgeH1, only where rule 1 did not judge the pixel. A
++  // surface that looks nearer in the other eye replaced this eye's own valid
++  // sample. Where both colors are close take up to half of it, while it is at
++  // most 24 ms old, or in a still view. Fade out between 12 and 36 levels.
++  [branch] if(!ownLit && !ownJudged && cls==2 && freshNearer && !stale && !wb && !cF.fg && !cH.fg && !effectOwn && !fringe && !layerOn) {
++    float ownTrust=1.;
++    [branch] if(!(skin[2].w>0. && skin[2].w<=24.)) {
++      float2 ownShift=(cH.su-ud)*sz.xy;float3 ownStep=bP.xyz-dP.xyz;
++      float ownDrift=max(dot(ownShift,ownShift)/.25,dot(ownStep,ownStep)/9.e-6);
++      ownTrust=saturate(1.-ownDrift*ownDrift);
++    }
++    [branch] if(ownTrust>0.) {
++      float3 own=r3plain(true,cH.su),ownCode=afwDecision(own),nowCode=afwDecision(c);
++      float ownGap=255.*abs(dot(ownCode-nowCode,float3(54.,183.,19.)/256.));
++      c=afwDecisionLerp(c,own,.5*ownTrust*saturate((36.-ownGap)/24.),nowCode,ownCode);
++    }
++  }
++#endif
++#if defined(R3_FRONT_LAST)
++  // STABILITY, one light per eye on near hands and cloth, shared SDR program. The rebuilt picture shows the other eye's light there, the
++  // direct picture this eye's own, so the brightness jumps in every other frame. Pattern, outline and distance stay the fresh ones, only the
++  // light moves toward that of this eye's last image. The point is known, so it is moved back with the grip, or with a walking player, and
++  // looked up there directly. Measured on the raw images (steyefit1, steyefit2): at rest this eye's older light is off by 0.7 %, the other
++  // eye's by 8 %, so all of it is taken. In motion the light itself changes within two frames, so only a capped part is taken.
++  // Integration: not where Surface's rule for walking armor has mixed both images, its fade to the edge would be lost. The fresh color is
++  // read at the place chosen above.
++  [branch] if(cls==0 && !wb && walkShare<=0. && !layerOn && cF.fg && cF.tz<.6 && (which&6144u)==6144u && r3gm()!=0u) {
++    float3 e=rotR(dR0,dR1,dR2,ray(dT,ud))*cF.tz,p=dP.xyz+e,was=p,l=p-hR1.xyz,r=p-hprm2.xyz;float spin=0.;uint m=r3gm();
++    float ll=(m&1u)!=0u?dot(l,l):1e30,rr=(m&2u)!=0u?dot(r,r):1e30;
++    [branch] if(min(ll,rr)<=hR0.w*hR0.w) {
++      bool left=ll<=rr;float4 turn=left?hP:hR2;
++      was=(left?hR0.xyz:hT.xyz)+r3qrot(float4(-turn.xyz,turn.w),left?l:r);spin=length(turn.xyz);
++    }
++#if defined(R3_RIDE)
++    else if(r3rides())was=p-r3travel();
++#endif
++    float3 h=was-bP.xyz,v=rotT(bR0,bR1,bR2,h);float z=-v.z;
++    [branch] if(z>.03) {
++      float2 at=proj(bT,v);float raw=r3d(true,r3texel(true,at));
++      [branch] if(all(at>.004) && all(at<.996) && (asuint(raw)&32u)!=0u && abs(bP.w-z*raw)<=raw*(.01*z+.002)) {
++        // How far is each camera's view of this point from the wanted one? From the same direction there is nothing to gain.
++        float3 o=p-aP.xyz,co=cross(e,o),ch=cross(e,h);float other=dot(co,co)/max(1.e-9,dot(e,e)*dot(o,o)),own=dot(ch,ch)/max(1.e-9,dot(e,e)*dot(h,h)),w=other/max(1.e-9,other+own);
++        float3 first=r3plain(false,wu),a=first,b=r3plain(true,at),low=b-a,high=low;
++        [branch] if(w>.05) {
++          float2 far=6./sz.xy;
++          [unroll] for(int n=0;n<4;++n) {
++            float2 d=float2((n&1)!=0?far.x:-far.x,(n&2)!=0?far.y:-far.y);
++            float3 s=r3plain(false,wu+d),t=r3plain(true,at+d),g=t-s;low=min(low,g);high=max(high,g);a+=s;b+=t;
++          }
++          // All five places have to differ in the same direction. A slipped edge or a highlight only one camera sees does not.
++          float3 part=max(abs(low),abs(high)),even=float3(low.x*high.x>0.,low.y*high.y>0.,low.z*high.z>0.)*min(abs(low),abs(high))/max(part,1.e-4);
++          float top=max(part.x,max(part.y,part.z)),sure=part.x>=top ? even.x : part.y>=top ? even.y : even.z;
++          // At rest: neither the camera nor this point has turned or moved. From 0.3 degrees or 2 mm on it counts as motion.
++          float3 q0=dR0.xyz-bR0.xyz,q1=dR1.xyz-bR1.xyz,q2=dR2.xyz-bR2.xyz;
++          float rest=saturate(1.-sqrt(.5*(dot(q0,q0)+dot(q1,q1)+dot(q2,q2)))/.0052-spin/.0026-(length(dP.xyz-bP.xyz)+length(p-was))/.002);
++          float3 gap=log((b+.02)/(a+.02));float much=abs(log((dot(b,float3(.21,.72,.07))+.02)/(dot(a,float3(.21,.72,.07))+.02)));
++          // In motion 70 % of the difference, but never more than of a 25 % one: a larger one is mostly light that has moved on.
++          float take=w*lerp(.7*min(1.,.25/max(much,1.e-3)),1.,rest);
++          // From the raw fresh pixel: where a rule above already took this eye's light, both ways end at the same color.
++          c=lerp(c,saturate(first*exp(take*clamp(gap,-1.4,1.4))),saturate((sure-.1)/.3));
++        }
++      }
++    }
++  }
++#endif
+   if (smp) InterlockedAdd(CNT[8u + (uint)cls], 1u);   // the beat line: 1 pixel in 256 per class
+   if (smp && cls == 7 && !(cF.have && cF.err<R3_NEARMISS && (!cF.fg || r3enabled(2097152u)) && !(layerOn && cF.fg)) && !(cH.have && cH.err<R3_NEARMISS && !stale && (!cH.fg || r3enabled(2097152u)) && !(layerOn && cH.fg))) InterlockedAdd(CNT[21], 1u);   // 0.18.60 audit 2317 note 9: class 7 with no candidate at all (black) apart from the last resort
+   if (((uint)(pos.x) & 15u) == 0u && ((uint)(pos.y) & 15u) == 0u && cls != 1 && cls != 0 && cH.have && !cH.fg) InterlockedAdd(CNT[!cH.ok ? 16u : stale ? 17u : 18u], 1u);   // 0.18.56 audit 2119 note 8: why the held world was not taken (none within tolerance / stale / the fresh one nearer)
++#if defined(R3_FRONT_LAST)
++  // Depth: the start points rank every surface with the hand mark, the whole body, before any other one. A leg then covers the
++  // hilt in front of it. Whatever the rules above chose: if the fresh image has a surface without that mark on this very ray,
++  // clearly nearer, and no hand or leg before it, that surface is in front. No motion mark and no pose is needed. A hand, a leg
++  // or a guess is always asked, a clean find of the world only beside a much nearer start point.
++  [branch] if(!layerOn && !barsA && !barsB && (which&6144u)==6144u && tz>.28) {
++    bool ask=wf || cls==0 || cls>=3;
++    [branch] if(!ask && tz>.65) {
++      float2 at=pos.xy*.5/floor(sz.xy*.5);
++      float4 p=SA3.GatherBlue(S0,at,int2(-1,-1)),q=SA3.GatherBlue(S0,at,int2(1,1));
++      p+=1e30*float4(p<=.03);q+=1e30*float4(q<=.03);
++      ask=min(r3min4(p),r3min4(q))<min(1.2,tz*.9);
++    }
++    [branch] if(ask) {
++      float2 frontUV,overUV;float frontZ,overZ;
++      [branch] if(r3onRay(ud,.17,min(tz*.95-.005,.98),8,32u,frontUV,frontZ))
++        [branch] if(!r3onRay(ud,.17,frontZ*.95-.005,8,0u,overUV,overZ)) {
++          // Hands at rest and this eye where it was: its own last image is exact. If it has that surface, its light is the right
++          // one. If it sees past the place, nothing is there, and the find is only the rim of the outline in the other eye.
++          bool own=!stale && cH.ok && r3state()<-.5 && !r3eyeMoved(frontZ,.003);
++          [branch] if(!own)
++            return po(afwDisplay(r3plain(false,frontUV)),saturate(dP.w/frontZ));
++          [branch] if(cH.tz<frontZ*1.03+.002)
++            return po(afwDisplay(r3plain(true,cH.su)),saturate(dP.w/cH.tz));
++        }
++    }
++  }
++#endif
+   return po(afwDisplay(c), tz < 1e29 ? saturate(dP.w / tz) : 0.0); }
+ 
+ // Only the extra projection margin beyond the active lens and late-motion
+@@ -6814,6 +9433,15 @@
+ #ifdef AFW_R3_SDR_COMMON
+ #undef AFW_R3_SDR_COMMON
+ #endif
++#ifdef AFW_R3_PAIR_FAST
++#undef AFW_R3_PAIR_FAST
++#endif
++#ifdef AFW_R3_REST_LIGHT
++#undef AFW_R3_REST_LIGHT
++#endif
++#ifdef AFW_R3_REST_STEEL
++#undef AFW_R3_REST_STEEL
++#endif
+ #undef R3_FRESH_MOTION
+ #undef R3_HELD_MOTION
+ )HLSL"

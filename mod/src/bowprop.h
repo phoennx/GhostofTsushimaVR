@@ -9,6 +9,7 @@
 #include <string.h>
 #include <math.h>
 #include <cmath>
+#include "pose_blend.h"
 namespace bowprop {
 static inline float d3(const float *a, const float *b) { const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2]; return sqrtf(x * x + y * y + z * z); }
 // is j in the subtree of r (by walking up the parents)
@@ -119,6 +120,21 @@ static inline void rotTo(const float *u, const float *v, float *R) {
         for (int r = 0; r < 3; r++) for (int q = 0; q < 3; q++) R[r * 3 + q] = 2.0f * k[r] * k[q] - (r == q ? 1.0f : 0.0f); return; }
     const float f = 1.0f / (1.0f + d); const float K[9] = {0, -c[2], c[1], c[2], 0, -c[0], -c[1], c[0], 0};
     for (int r = 0; r < 3; r++) for (int q = 0; q < 3; q++) { float kk = 0; for (int m = 0; m < 3; m++) kk += K[r * 3 + m] * K[m * 3 + q]; R[r * 3 + q] = (r == q ? 1.0f : 0.0f) + K[r * 3 + q] + kk * f; } }
+// Aim by the shortest swing of the calibrated shooting axis, retaining
+// the grip point, hand roll and model scale in both gameplay and practice.
+static inline bool aimAtGrip(A &pose, const Ax &axes, const float *line) {
+    float grip[3], from[3], to[3] = {line[0], line[1], line[2]};
+    for (int k = 0; k < 3; ++k) {
+        grip[k] = pose.t[k] + dot(pose.R + 3*k, axes.grip);
+        from[k] = dot(pose.R + 3*k, axes.shoot);
+    }
+    if (!unit(from) || !unit(to)) return false;
+    A swing{};
+    rotTo(from, to, swing.R);
+    pose = mul(swing, pose);
+    for (int k = 0; k < 3; ++k) pose.t[k] = grip[k] - dot(pose.R + 3*k, axes.grip);
+    return true;
+}
 static inline bool unit3(float *v) { const float l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); if (!(l > 1e-6f)) return false; for (int k = 0; k < 3; k++) v[k] /= l; return true; }
 // the arrow turned (about its nock) so its shaft runs along dir; the nock stays where it is
 static inline bool arrowAlong(const A &m, const float *aLocal, const float *dir, A &out) {
@@ -132,6 +148,256 @@ static inline bool arrowOnBow(const A &Bv, const float *hand, const float *seatY
     float nx = hx / u; if (nx > nockMaxCm) nx = nockMaxCm; if (nockBackCm > 0.0f && nx < -nockBackCm) nx = -nockBackCm; A S{}; S.R[0] = S.R[4] = S.R[8] = 1.0f; S.t[0] = nx * u; S.t[1] = seatYZcm[0] * u; S.t[2] = seatYZcm[1] * u;
     const A W = mul(Bv, S); float wl = sqrtf(W.R[0] * W.R[0] + W.R[3] * W.R[3] + W.R[6] * W.R[6]); if (!(wl > 1e-6f)) return false;
     out = W; for (int k = 0; k < 9; k++) out.R[k] = W.R[k] * (sc / wl); return true; }
+// The drawing hand on the nock. The game's hand-to-arrow relation (637 against its animated right hand) is a grip only while the game really holds its
+// arrow there. With 637 parked or left behind, that relation puts the drawn hand as far from the string as the game's arrow is from the game's hand.
+// The left hand has the same kind of rule in bowApply (30 cm). Lost past 38 cm, held again under 30 cm, so it cannot flicker at the limit
+static inline bool arrowInHand(bool was, float cm) { return std::isfinite(cm) && cm < (was ? 38.0f : 30.0f); }
+// hand: your drawing hand as drawn; carried: 637 as that hand carries it; seated: 637 on the bow; fist: the centre of your drawn fist.
+// held: the hand moves with the arrow it carries (the game's grip kept). Not held: your own hand, its turn kept, moved so the fist is on the nock
+static inline bool handOnNock(const A &hand, const A &carried, const A &seated, bool held, const float *fist, A &out) {
+    if (held) { A ci; if (!inv(carried, ci)) return false; out = mul(mul(seated, ci), hand); return true; }
+    out = hand; for (int k = 0; k < 3; k++) { out.t[k] += seated.t[k] - fist[k]; if (!std::isfinite(out.t[k])) return false; }
+    return true; }
+// The arrow and the hand on it ease from where you held them onto the string over kMs, instead of jumping there. The weight
+// comes from the time of the nock, not from the poses drawn since, so every pose of one moment (either eye, any rate) gets the same place.
+struct SeatEase {
+    static constexpr unsigned kMs = 120;
+    A rel{}; const void *node = nullptr; unsigned long long at = 0; bool have = false;   // the arrow in your drawing hand's frame, as last held
+    static bool usable(const A &a) { float s = 0; for (float v : a.R) s += v; for (float v : a.t) s += v; return std::isfinite(s); }
+    void held(const void *nd, const A &hand, const A &arrow, unsigned long long now) { A hi; have = inv(hand, hi); if (!have) return; rel = mul(hi, arrow); have = usable(rel); node = nd; at = now; }
+    // 0 = as held, 1 = seated. Seated at once with no nock time, for another body, or when the held place is not from just before this nock
+    float weight(const void *nd, unsigned long long now, unsigned long long nockedAt) const {
+        if (!have || nd != node || !nockedAt || (nockedAt > at && nockedAt - at > 500)) return 1.0f;
+        if (now <= nockedAt) return 0.0f;
+        const float x = (float)(now - nockedAt) / (float)kMs; return x >= 1.0f ? 1.0f : x * x * (3.0f - 2.0f * x); }
+    A inHand(const A &hand) const { return mul(hand, rel); }
+    static A blend(const A &from, const A &to, float w) {   // rotations on the sphere, sizes and places straight (pose_blend.h)
+        if (w >= 1.0f || !usable(from)) return to;
+        if (!(w > 0.0f)) return from;
+        float a[16], b[16], o[16]; toPose(from, a); toPose(to, b); pose_blend::mix(a, b, w, o); const A r = fromPose(o); return usable(r) ? r : to; }
+};
+// The native draw, reload and brief aim cancellation can change attachment 637
+// independently of both controllers. Keep one verified grip for a physical draw.
+// All held poses below are local to the current wrist, arrow or bow.
+// The trigger sequence is shorter than the accompanying native re-equip.
+// This window covers both, while an unrelated stagger remains independent.
+inline bool cancelRecovery(uint64_t now, uint64_t cancelAt) {
+    return cancelAt && now >= cancelAt && now - cancelAt < 600;
+}
+inline bool gripAtBow(const A& bowInverse, const float* hand, const float* grip, float units) {
+    float local[3];
+    for (int i=0;i<3;++i) local[i]=bowInverse.t[i]+dot(bowInverse.R+3*i,hand);
+    return units>0 && d3(local,grip) < 10.f*units;
+}
+inline bool nearFist(const float* p, const A& wrist, float units) {
+    return units>0 && d3(p,wrist.t) < 16.f*units;
+}
+struct ArrowGrip {
+    A rel{};
+    bool locked=false, native=false;
+    // A parked arrow may still be close to the animated hand. Its shaft must also
+    // lie along the native bow, across the measured half/longbow rest area.
+    void latch(const A& hand, const A& arrow, const A& bow, float units, bool ready) {
+        if (locked) return;
+        locked=true; native=false;
+        A hi,bi,ai;
+        if (!ready || !(units>0) || !SeatEase::usable(arrow) ||
+            !(d3(arrow.t,hand.t) < 20.f*units) || !inv(hand,hi) || !inv(bow,bi) || !inv(arrow,ai)) return;
+        const A local=mul(bi,arrow);
+        float axis[3]; col(local,0,axis);
+        const float scale2=dot(axis,axis);
+        if (!(scale2>.25f && scale2<4.f)) return;
+        if (!unit(axis) || !(axis[0]>.94f && local.t[0]<-5.f*units && local.t[0]>-115.f*units &&
+              fabsf(local.t[1])<16.f*units && fabsf(local.t[2])<16.f*units)) return;
+        rel=mul(hi,arrow);
+        native=SeatEase::usable(rel);
+    }
+};
+// Carry both endpoints in the unsnapped wrist frame. A quick reversal starts
+// at the last visible pose, including a partially completed seat. Never reuse
+// a previous draw after release, a long gap, or a change of avatar or weapon.
+struct ArrowHandoff {
+    SeatEase lastArrow{}, lastHand{}, startArrow{}, startHand{};
+    uint64_t start=0;
+    bool wasNocked=false;
+    bool returning(uint64_t now) const {
+        return !wasNocked && start && now>=start && now-start<SeatEase::kMs;
+    }
+    void apply(const void* node, bool nocked, bool enabled, uint64_t now, uint64_t nockedAt,
+               const A& wrist, A& arrow, A& hand) {
+        const bool recent=enabled && lastArrow.have && lastHand.have && node==lastArrow.node &&
+            now>=lastArrow.at && now-lastArrow.at<=250;
+        if (!recent) start=0;
+        else if (wasNocked!=nocked) {
+            startArrow=lastArrow; startHand=lastHand;
+            start=nocked ? nockedAt : now;
+        }
+        const float w=startArrow.weight(node,now,start);
+        if (w<1.f) {
+            const A a0=startArrow.inHand(wrist), h0=startHand.inHand(wrist);
+            A hi0,hi1;
+            if (inv(h0,hi0) && inv(hand,hi1)) {
+                const A p0=mul(hi0,a0), p1=mul(hi1,arrow);
+                arrow=SeatEase::blend(a0,arrow,w);
+                hand=SeatEase::blend(h0,hand,w);
+                // Keep the pinch on the shaft through the arc of a wrist turn.
+                float pin[3]; for (int k=0;k<3;++k) pin[k]=p0.t[k]+(p1.t[k]-p0.t[k])*w;
+                for (int k=0;k<3;++k) hand.t[k]=arrow.t[k]-dot(hand.R+3*k,pin);
+            }
+        }
+        wasNocked=nocked;
+        lastArrow.held(node,wrist,arrow,now);
+        lastHand.held(node,wrist,hand,now);
+    }
+};
+// Auxiliary arrow attachments can be parked a metre from 637 during reload.
+// Learn a close offset only, and move that offset with the actual arrow.
+struct ArrowPart {
+    A rel{};
+    bool have=false;
+    bool place(const A& native, const A& part, const A& arrow, float units, bool ready, A& out) {
+        if (!have) {
+            A ai, pi;
+            if (!ready || !(units>0 && d3(part.t,native.t)<30.f*units) ||
+                !inv(native,ai) || !inv(part,pi)) return false;
+            rel=mul(ai,part);
+            have=SeatEase::usable(rel);
+        }
+        if (!have) return false;
+        out=mul(arrow,rel);
+        return SeatEase::usable(out) && d3(out.t,arrow.t)<30.f*units;
+    }
+};
+// The shaft rolls with the solved wrist. Keep the controller's actual pointing
+// ray even if the native arrow has just been parked or collapsed.
+inline bool carryFrame(const A& wrist, const float* fingers, const float* thumb, const float* dir,
+                       float scale, const A* last, A& out) {
+    const float x[3]={1,0,0};
+    if (!(scale>0) || !SeatEase::usable(wrist)) return false;
+    if (last) {
+        const A kept=mul(wrist,*last);
+        A turned;
+        if (arrowAlong(kept,x,dir,turned)) {
+            float hint[3]; col(turned,1,hint);
+            if (lineFrame(kept.t,dir,hint,out) && SeatEase::usable(out)) {
+                for (float& component : out.R) component*=scale;
+                return true;
+            }
+        }
+    }
+    float up[3]{};
+    auto transverse=[&](const float* axis) {
+        for (int k=0;k<3;++k) up[k]=dot(wrist.R+3*k,axis);
+        return unit(up) && fabsf(dot(up,dir))<.95f;
+    };
+    if (!transverse(fingers) && !transverse(thumb)) {
+        col(wrist,1,up);
+        if (!unit(up) || fabsf(dot(up,dir))>.95f) col(wrist,2,up);
+    }
+    if (!lineFrame(wrist.t,dir,up,out)) return false;
+    for (float& x : out.R) x*=scale;
+    return SeatEase::usable(out);
+}
+struct ArrowPose {
+    ArrowHandoff transition{};
+    ArrowGrip grip{};
+    ArrowPart part[4]{};
+    A inFingers{};
+    bool haveFingers=false;
+    float scale=0;
+};
+static inline bool arrowPoseTest() {
+    A I{}; I.R[0]=I.R[4]=I.R[8]=1;
+    A native=I; native.t[0]=-19.3f; native.t[1]=-1.6f; native.t[2]=3.6f;
+    A wrist=native; wrist.t[0]-=12;
+    ArrowGrip g; g.latch(wrist,native,I,1,true);
+    bool ok=g.native && fabsf(g.rel.t[0]-12)<1e-4f;
+    // A let-down can put 637 over a metre from the bow even after the left
+    // hand is back. Never copy that animation into a continued or new draw.
+    A parked=native; parked.t[0]=-79.5f; parked.t[1]=40.2f; parked.t[2]=58.3f;
+    rotXYZ(0,74,-12,parked.R);
+    g.latch(parked,parked,I,1,true);
+    ok &= g.native && fabsf(g.rel.t[0]-12)<1e-4f;
+    ArrowGrip bad;
+    bad.latch(parked,parked,I,1,true); ok &= !bad.native;
+    bad={}; bad.latch(wrist,native,I,1,false); ok &= !bad.native;
+    bad={}; bad.latch(wrist,A{},I,1,true); ok &= !bad.native;
+    A collapsed=native; for (float& v:collapsed.R) v*=.1f;
+    bad={}; bad.latch(wrist,collapsed,I,1,true); ok &= !bad.native;
+    bad={}; bad.latch(I,native,I,.75f,true); ok &= !bad.native;
+    ok &= cancelRecovery(1100,1000) && cancelRecovery(1550,1000) && !cancelRecovery(1600,1000)
+          && !cancelRecovery(800,1000) && !cancelRecovery(1,0);
+    const float grip[3]={-7.1f,3.5f,-3.9f},away[3]={38,0,0},close[3]={-7,4,-4};
+    ok &= gripAtBow(I,close,grip,1) && !gripAtBow(I,away,grip,1);
+    ok &= nearFist(close,I,1) && !nearFist(away,I,1);
+    const float finger[3]={0,1,0},thumb[3]={0,0,1},dir[3]={1,0,0};
+    A carried{},turned=I;
+    ok &= carryFrame(I,finger,thumb,dir,1,nullptr,carried);
+    carried.t[0]=8;
+    rotXYZ(0,0,90,turned.R); turned.t[0]=100;
+    A held{};
+    ok &= carryFrame(turned,finger,thumb,finger,1,&carried,held) &&
+          fabsf(held.t[0]-100)<1e-4f && fabsf(held.t[1]-8)<1e-4f && held.R[3]>.9999f;
+    ArrowPart p;
+    A helper=native; helper.t[0]-=110;
+    ok &= !p.place(native,helper,carried,1,true,held);
+    helper.t[0]=native.t[0]-7;
+    ok &= p.place(native,helper,carried,1,true,held) && fabsf(held.t[0]-1)<1e-4f;
+    ok &= p.place(parked,helper,turned,1,false,held) && fabsf(held.t[0]-100)<1e-4f && fabsf(held.t[1]+7)<1e-4f;
+    // Nock, peel away mid-seat, catch it again, and fully release. At every
+    // sample even a 90-degree wrist turn keeps the same pinch on the arrow.
+    ArrowHandoff pass;
+    const int owner=1,other=2;
+    A seat=turned; seat.t[0]=30;
+    A seated=seat; seated.t[1]=-8;
+    A arrow=carried,hand=I;
+    pass.apply(&owner,false,true,980,0,I,arrow,hand);
+    auto step=[&](bool docked,uint64_t now,uint64_t start) {
+        arrow=docked?seat:carried; hand=docked?seated:I;
+        pass.apply(&owner,docked,true,now,start,I,arrow,hand);
+        A hi;
+        if (!inv(hand,hi)) return false;
+        return d3(mul(hi,arrow).t,carried.t)<.001f;
+    };
+    ok &= step(true,1000,1000) && fabsf(arrow.t[0]-8)<1e-4f;
+    ok &= step(true,1060,1000) && fabsf(arrow.t[0]-19)<1e-4f;
+    ok &= step(false,1070,0) && pass.returning(1070) && fabsf(arrow.t[0]-19)<1e-4f;
+    ok &= step(false,1130,0) && fabsf(arrow.t[0]-13.5f)<1e-4f;
+    ok &= step(true,1140,1140) && fabsf(arrow.t[0]-13.5f)<1e-4f;
+    ok &= step(true,1260,1140) && !memcmp(&arrow,&seat,sizeof seat);
+    ok &= step(false,1270,0) && d3(arrow.t,seat.t)<1e-4f;
+    ok &= step(false,1390,0) && !pass.returning(1390) && !memcmp(&arrow,&carried,sizeof carried);
+    arrow=seat; hand=seated; pass.apply(&other,true,true,1400,1400,I,arrow,hand);
+    ok &= !memcmp(&arrow,&seat,sizeof seat);
+    arrow=carried; hand=I; pass.apply(&other,false,true,1800,0,I,arrow,hand);
+    ok &= !memcmp(&arrow,&carried,sizeof carried);
+    arrow=seat; hand=seated; pass.apply(&other,true,false,1810,1810,I,arrow,hand);
+    ok &= !memcmp(&arrow,&seat,sizeof seat);
+    return ok;
+}
+static inline bool seatEaseTest() {
+    bool ok = true; A hand{}, arrow{}, seat{}; hand.R[0] = hand.R[4] = hand.R[8] = 1.0f; arrow = hand; hand.t[0] = 10; arrow.t[0] = 18; arrow.t[1] = 4;
+    for (float &v : arrow.R) v *= 1.5f; seat.R[1] = -1.5f; seat.R[3] = 1.5f; seat.R[8] = 1.5f; seat.t[0] = 40; seat.t[2] = 6;   // the seat: a quarter turn, the arrow's own size
+    const int n0 = 0, n1 = 0; SeatEase E; ok &= E.weight(&n0, 1000, 1000) == 1.0f;   // never held: seated at once
+    E.held(&n0, hand, arrow, 990); ok &= E.weight(&n0, 1000, 0) == 1.0f && E.weight(&n1, 1000, 1000) == 1.0f && E.weight(&n0, 1600, 1600) == 1.0f;   // the option off / another body / held long ago
+    float last = -1; for (unsigned t = 0; t <= 130; t += 5) { const float w = E.weight(&n0, 1000 + t, 1000); ok &= w >= last && w <= 1.0f; last = w; } ok &= last == 1.0f && E.weight(&n0, 1000, 1000) == 0.0f && fabsf(E.weight(&n0, 1060, 1000) - 0.5f) < 1e-5f;
+    A moved = hand; moved.t[1] += 5; const A h = E.inHand(moved); ok &= fabsf(h.t[0] - 18.0f) < 1e-4f && fabsf(h.t[1] - 9.0f) < 1e-4f;   // it goes on with the hand
+    const A a = SeatEase::blend(h, seat, 0.0f), b = SeatEase::blend(h, seat, 1.0f), m = SeatEase::blend(h, seat, 0.5f); ok &= !memcmp(&a, &h, sizeof a) && !memcmp(&b, &seat, sizeof b);   // both ends exact: no jump at either
+    const float size = sqrtf(m.R[0] * m.R[0] + m.R[3] * m.R[3] + m.R[6] * m.R[6]); ok &= fabsf(m.t[0] - 29.0f) < 1e-3f && fabsf(size - 1.5f) < 1e-3f && fabsf(m.R[3] - m.R[0]) < 1e-3f;   // half way: an eighth turn, not shrunk
+    A bad = h; bad.t[0] = NAN; const A k = SeatEase::blend(bad, seat, 0.5f); ok &= !memcmp(&k, &seat, sizeof k);
+    return ok; }
+static inline bool drawHandTest() {
+    bool ok = arrowInHand(true, 12.0f) && arrowInHand(true, 37.0f) && !arrowInHand(true, 39.0f) && !arrowInHand(false, 37.0f) && arrowInHand(false, 29.0f) && !arrowInHand(true, NAN);
+    A hand{}, carried{}, seat{}, o{}; hand.R[0] = hand.R[4] = hand.R[8] = 1.0f; carried = hand; seat.R[1] = -1.0f; seat.R[3] = 1.0f; seat.R[8] = 1.0f;   // the seat: a quarter turn about z
+    hand.t[0] = 10; hand.t[1] = 20; hand.t[2] = 30; carried.t[0] = 18; carried.t[1] = 20; carried.t[2] = 30; seat.t[0] = 50; seat.t[1] = 60; seat.t[2] = 70;
+    const float fist[3] = {17, 21, 30};
+    ok &= handOnNock(hand, carried, seat, true, fist, o) && fabsf(o.t[0] - 50.0f) < 1e-3f && fabsf(o.t[1] - 52.0f) < 1e-3f && fabsf(o.t[2] - 70.0f) < 1e-3f && fabsf(o.R[3] - 1.0f) < 1e-4f;   // held: 8 cm behind the nock, turned with the arrow
+    carried.t[0] = 10; carried.t[1] = 20; carried.t[2] = -70;   // the game's arrow a metre from its hand
+    ok &= handOnNock(hand, carried, seat, true, fist, o) && fabsf(d3(o.t, seat.t) - 100.0f) < 1e-2f;   // the fault: the drawn hand a metre from the nock
+    ok &= handOnNock(hand, carried, seat, false, fist, o) && fabsf(o.t[0] - 43.0f) < 1e-3f && fabsf(o.t[1] - 59.0f) < 1e-3f && fabsf(o.t[2] - 70.0f) < 1e-3f && o.R[0] == 1.0f && o.R[1] == 0.0f;   // the fist on the nock, your wrist's turn kept
+    const A none{}; ok &= !handOnNock(hand, none, seat, true, fist, o) && handOnNock(hand, none, seat, false, fist, o);   // a collapsed arrow joint
+    const float badFist[3] = {NAN, 0, 0}; ok &= !handOnNock(hand, carried, seat, false, badFist, o);
+    return ok; }
 static inline bool selfTest2() {
     bool ok = true; const float up[3] = {0, 0, 1};
     // a bow animated with its local x along the model's up (the limb), local y pointing -model x (back toward Jin), local z = x cross y; scale 1.2
@@ -197,6 +463,9 @@ static inline bool selfTest() {
         hl[0] = 5.0f; for (int r = 0; r < 3; r++) hw[r] = Bv.t[r] + Bv.R[r * 3] * hl[0] + Bv.R[r * 3 + 1] * hl[1] + Bv.R[r * 3 + 2] * hl[2];
         ok &= arrowOnBow(Bv, hw, yz, -12.0f, u, 1.0f, o); L = mul(Bi, o); ok &= fabsf(L.t[0] + 12.0f) < 1e-3f; }   // a hand past the bow: the nock stays 12 cm back
     ok &= selfTest2();
+    ok &= drawHandTest();
+    ok &= seatEaseTest();
+    ok &= arrowPoseTest();
     return ok; }
 // 0.22.34 (owner: "shooting the longbow causes the left hand (which is holding the longbow) to play this weird animation that rotates around the bow, stop
 // that animation"): the bow is posed from your controller and the hand rides on it as the GAME's animation holds it (0.22.26) - so the game's release /
@@ -220,6 +489,18 @@ struct GripHold {
         if (nocked) { for (int s = 1; s < c; s++) { mark[s] = under(parents, c, s, hand); if (mark[s]) rel[s] = mul(bowAnimInv, fromPose(an + (size_t)s * 16)); } have = true; active = false; wasNocked = true; return false; }
         if (wasNocked) { wasNocked = false; active = have; }
         return active; }
+    // Observed adult bow helpers are two separate roots, not children of 639.
+    // Capture only the helpers actually at the hand; never move an unrelated root.
+    void bowExtras(const int16_t* parents,const float* an,const A& bi,int hand,float units) {
+        if (!have || cnt!=655 || !wasNocked || active) return;
+        for (int j=644;j<=647;++j) {
+            const int root=j==644 ? 644 : 645;
+            if (parents[root]!=0 || !under(parents,cnt,j,root) || (j!=root && !mark[parents[j]]) ||
+                !(d3(an+16*j+12,an+16*hand+12)<30.f*units)) continue;
+            rel[j]=mul(bi,fromPose(an+16*j));
+            mark[j]=SeatEase::usable(rel[j]);
+        }
+    }
     // Blowgun: after the first settled hold, do not recapture a later reload or
     // ammo-switch pose merely because a fixed timeout elapsed.
     bool stepStable(const void *nd,int bj,int c,bool steady,const int16_t *parents,int hand,const float *an,const A &inv) {
@@ -241,5 +522,17 @@ static inline bool gripHoldTest() {   // the hold: taken while nocked, used afte
     ok &= !G.step(&nd, 3, 4, true, par, 1, an, I);                                      // the next nock: the game's hold again (and taken anew)
     ok &= G.step(&nd, 3, 4, false, par, 1, an, I) && G.use(1, I, o) && fabsf(o.t[0] - 40.0f) < 1e-4f;
     const int nd2 = 8; ok &= !G.step(&nd2, 3, 4, false, par, 1, an, I) && !G.use(1, I, o);   // another bow: nothing held until its first nock
+    // Simulated native stow. Only known nearby helpers follow the retained
+    // hand, including through a moving bow and an unrelated, distant root.
+    static float adult[655*16]{}; static int16_t parAdult[655]{};
+    parAdult[0]=-1; parAdult[646]=645; parAdult[647]=646;
+    for (int j=644;j<=647;++j) toPose(I,adult+j*16);
+    toPose(I,adult+16); adult[644*16+12]=42; adult[645*16+12]=2;
+    G.reset(); G.step(&nd,639,655,true,parAdult,1,adult,I);
+    G.bowExtras(parAdult,adult,I,1,1);
+    ok &= G.step(&nd,639,655,false,parAdult,1,adult,I);
+    A shifted=I; shifted.t[0]=40;
+    ok &= G.use(645,shifted,o) && o.t[0]==42 && G.use(647,shifted,o) && !G.use(644,shifted,o);
+    G.reset();
     return ok; }
 } // namespace bowprop

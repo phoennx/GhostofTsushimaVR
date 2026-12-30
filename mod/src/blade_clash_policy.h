@@ -23,6 +23,8 @@ struct GuardReceipt {
     GuardKey key{}; unsigned hands=0;bool confirmed=false,visualPending=false,native=false,made=false;
     const void *tpl=nullptr;
     float point[3]{}; bool hasPoint=false, nativeAudio=false; unsigned nativeInFlight=0;
+    bool plateHandled=false,plateSpark=false;
+    std::uint32_t plateSound=0;
 };
 inline bool instanceStarted(bool sinkSucceeded,const void *before,const void *after){
     return sinkSucceeded||(after&&after!=before);
@@ -81,22 +83,6 @@ struct Defense {
     bool ready(Time now,int configuredWait) const {
         const Time delay=configuredWait>0 && Time(configuredWait)<nativeGrace ? Time(configuredWait) : nativeGrace;
         return impact && now>=impact && now-impact>=delay;
-    }
-};
-// A nearby native impact takes priority, including one posted shortly before
-// the contact reached the mod. Never play catch-up audio after a game hitch.
-struct SilentContact {
-    Time impact=0, made=0, epoch=0;
-    float world[3]{};
-    const void *enemy=nullptr;
-    Time stroke=0;
-    bool confirmedGuard=false;
-    bool covers(Time event) const {
-        return event && (event>=impact || impact-event<=65);
-    }
-    bool due(Time now) const { return made && now>=made && now-made>=32 && now>=impact && now-impact>=100u; }
-    bool valid(Time scene,Time now) const {
-        return scene==epoch && recent(now,impact,190) && recent(now,made,150);
     }
 };
 }

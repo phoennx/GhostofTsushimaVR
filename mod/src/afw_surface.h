@@ -9,6 +9,22 @@ namespace afw_surface {
 // Renderer-owned traversal surfaces must never pair with a solved VR arm,
 // even when the skeleton, anchor and render epoch happen to be unchanged.
 inline constexpr unsigned NativePose=1u<<6;
+// Slot three can describe a sheathed grip instead of a drawn blade. Keep
+// bit 3 clear in that case so older readers ignore it. root then identifies
+// one continuous attachment, never an address or a joint number.
+inline constexpr unsigned SheathedHilt=1u<<7;
+struct HiltHistory {
+    uintptr_t entity=0;
+    unsigned serial=0,mount=0,lastFrame=0;
+    unsigned observe(uintptr_t current,unsigned joint,unsigned frame) {
+        if(current!=entity || joint!=mount || frame-lastFrame>1u) {
+            entity=current;mount=joint;
+            if(!++serial)++serial;
+        }
+        lastFrame=frame;
+        return current?serial:0;
+    }
+};
 inline float dot(const float* a, const float* b) {
     return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
 }
@@ -74,7 +90,9 @@ template<class Anchor> inline GvSurface local(const GvSurface& in,const Anchor& 
     };
     out.frame=in.frame;out.epoch=in.epoch;out.rig=in.rig;
     for(int i=0;i<6;i++) {
-        if(!(in.mask&(1u<<i)))continue;
+        const bool hilt=i==3 && (in.mask&SheathedHilt);
+        if(hilt && (!in.root || (in.mask&(NativePose|8u))))continue;
+        if(!hilt && !(in.mask&(1u<<i)))continue;
         const GvPose& p=in.pose[i];
         GvPose v{};
         if(!point(p.p,v.p))continue;
@@ -89,7 +107,7 @@ template<class Anchor> inline GvSurface local(const GvSurface& in,const Anchor& 
             for(int k=0;k<3;k++)out.tip[k]=tip[k];
             out.root=in.root;
         }
-        out.pose[i]=v;out.mask|=1u<<i;
+        out.pose[i]=v;out.mask|=hilt?SheathedHilt:(1u<<i);
     }
     if(out.mask)out.mask|=in.mask&NativePose;
     return out;
@@ -102,7 +120,14 @@ template<class Image> inline unsigned common(const Image& a,const Image& b) {
        !f.rig||f.rig!=h.rig||f.epoch!=a.epoch||h.epoch!=b.epoch||a.epoch!=b.epoch||
        f.frame!=afw_frame::actual(a.imgFrame,a.imgFlags)||
        h.frame!=afw_frame::actual(b.imgFrame,b.imgFlags)||age==0||age>3)return 0;
-    return f.mask&h.mask&(f.root==h.root?63u:55u);
+    const unsigned both=f.mask&h.mask,either=f.mask|h.mask;
+    unsigned mask=both&55u;
+    if(f.root==h.root) {
+        if(!(either&SheathedHilt))mask|=both&8u;
+        else if(f.root && (both&SheathedHilt) && (both&7u)==7u && !(either&(NativePose|8u)))
+            mask|=SheathedHilt;
+    }
+    return mask;
 }
 inline bool valid(const Joint& v){
     float d[3];

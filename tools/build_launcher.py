@@ -155,9 +155,10 @@ if args.tests:
     shutil.copytree(ui / 'defaults', tests / 'ui/launcher/defaults')
     run(sys.executable, 'tests/make_test_zips.py', tests / 'zips')
     run(cxx, '-shared', '-static', 'tests/ofxr_exports_fixture.cpp', '-o', tests / 'ofxr-fixture.dll')
-    for name in ('ini_test', 'svc_test', 'gamegfx_test', 'companions_test', 'update_test', 'update_order_test', 'report_test', 'webview_setup_test', 'uninstall_test'):
+    for name in ('ini_test', 'cheeky_center_save_test', 'svc_test', 'gamegfx_test', 'companions_test', 'update_test', 'update_order_test', 'report_test', 'webview_setup_test', 'uninstall_test'):
         exe = tests / (name + '.exe')
         unicode = [] if name in ('ini_test', 'update_order_test') else ['-municode']
         run(cxx, *common, '-DGOTVR_TEST_STATE', *unicode, f'tests/{name}.cpp', *objects, '-o', exe, *libs)
-        run(*runner, exe)
+        extra = [tests / 'cheeky-center'] if name == 'cheeky_center_save_test' else []
+        run(*runner, exe, *extra)
 print(f'Launcher built at {out}; not installed or launched.')

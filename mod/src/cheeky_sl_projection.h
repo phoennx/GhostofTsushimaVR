@@ -76,7 +76,7 @@ struct Evaluation {
     int eye;
     u32 epoch, width=0, height=0;
     bool warped=false, projection=false, motion=false;
-    u32 sourceFrame=0,sourceEpoch=0;
+    u32 sourceFrame=0,sourceEpoch=0,gridInput=0;
     void *output=nullptr;
     Evaluation(int nextEye,u32 generation,const void *frame,void *cmd,const void **inputs,u32 count)
         : previous(current), eye(nextEye), epoch(generation) {
@@ -128,7 +128,7 @@ struct Motion {
 // Both low-bit fields belong to this exact velocity/depth capture, not
 // any other DLSS call with a matching size. A private motion binding, if
 // accepted, lives only across this exact original evaluation and is restored.
-static void afwGuides(const Evaluation& s,void* cmd,void* params,Motion& motion) {
+static void afwGuides(Evaluation& s,void* cmd,void* params,Motion& motion) {
     if(!s.motion || !afwGuidesActive() || g_camEye.load()!=s.eye || !dep::scratch ||
        dep::captureRenderFrame.load(std::memory_order_relaxed)!=s.sourceFrame)return;
     auto **vt=*(void***)params;
@@ -138,6 +138,8 @@ static void afwGuides(const Evaluation& s,void* cmd,void* params,Motion& motion)
         if(refused++<3)logf("AFW guides: different depth or input region at SL native evaluation, skipping");
         return;
     }
+    // This is the actual rendered texture, not the feature's maximum size.
+    if (s.projection && mvApplyOk()) s.gridInput=dep::sw;
     using GetU=int(*)(void*,const char*,unsigned*);
     unsigned reset=0;
     const bool resetEval=((GetU)vt[12])(params,"Reset",&reset)==1 && reset;
@@ -161,6 +163,8 @@ static u32 evaluate(void *cmd,void *handle,void *params,void *callback) {
     if(scope && scope->output && cmd && handle && optsSecond.load() && slEpoch.load()==scope->epoch &&
        matchesOutput(params,scope->output)) {
         scope->output=nullptr; // Exactly one native evaluation for this tagged output.
+        const auto model=cheeky_center::select(int(slOptionsKey.load()>>32)-1,slPreset.load(),g_dlssPreset,
+                                              slCenterK.load(),true,dlssMajor,dlssMinor,readable);
         if (scope->warped) {
             if(!afwPacket(scope->eye) || g_cur.frame!=scope->sourceFrame || g_cur.epoch!=scope->sourceEpoch)
                 return original(cmd,handle,params,callback);
@@ -171,7 +175,7 @@ static u32 evaluate(void *cmd,void *handle,void *params,void *callback) {
                 if(!scope->projection)return original(cmd,handle,params,callback);
                 render_addons::AfwEvaluationScope afw(cmd,handle,params,scope->eye,scope->sourceFrame,scope->sourceEpoch,
                                                       scope->width,scope->height,true,-1,
-                                                      render_addons::cfg.foveated && render_addons::cfg.autoCenterMotion && slCenterK.load());
+                                                      model,scope->gridInput);
                 return original(cmd,handle,params,callback);
             };
             const u32 result=run();
@@ -186,7 +190,7 @@ static u32 evaluate(void *cmd,void *handle,void *params,void *callback) {
         Motion vectors(*scope,cmd,params);
         if(!scope->projection || !nativeStereo())return original(cmd,handle,params,callback);
         render_addons::AfwEvaluationScope native(cmd,handle,params,scope->eye,0,0,scope->width,scope->height,false,scope->eye,
-            render_addons::cfg.foveated && render_addons::cfg.autoCenterMotion && slCenterK.load());
+            model);
         return original(cmd,handle,params,callback);
     }
     return original(cmd,handle,params,callback);

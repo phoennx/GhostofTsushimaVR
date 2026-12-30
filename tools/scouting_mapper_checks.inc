@@ -26,6 +26,11 @@ static bool stScoutMapper() {
     *(u64*)(marker+0x7f8)=(u64)target; *(u64*)target=(u64)klass; *(u64*)(klass+0x20)=(u64)code;
     vrin::resetScoutUse(); wui::note(marker);
     bool pass=!vrin::scoutUse();
+    // A generic use or invalid marker must keep the normal headset coverage.
+    const float eye[4]={-.98f,.98f,.99f,-.99f};
+    const float lens=1.f;
+    const float coverage=render_policy::coverageFov(lens,eye,eye,1.f,6.f);
+    pass &= coverage>2.f && scoutCameraFov(lens,coverage,false)==coverage;
     code[1]=6;code[2]=1; // CInvestigateTarget = 262
     g_jinMode=1; wui::note(marker);g_jinMode=7;pass &= !vrin::scoutUse();
     // Reproduce the sequence with the first objective 47 ms after entry.
@@ -62,15 +67,33 @@ static bool stScoutMapper() {
     const bool first=!one.sThumbLY && one.sThumbRX<0 && one.sThumbRY<0 && !(one.wButtons&vrin::XB_A);
     auto confirm=poll(true);
     pass &= first && (confirm.wButtons&vrin::XB_A) && vrin::lookConfirmSeq.load()==oldSeq+1;
+    // The engine approaches each requested angle. The state-3 return from
+    // a confirmed point has no timeout, so sending stick input alone is
+    // insufficient. Do not fake convergence or hold the pre-zoom value.
+    const auto nearLens=[](float live,float request){return std::fabs(live-request)<.1f;};
+    pass &= !nearLens(coverage,lens) && !nearLens(scoutCameraFov(.5f,coverage,false),lens);
+    for(const float native:{.95f,.7f,.5f,.7f,.95f,lens})
+        pass &= scoutCameraFov(native,coverage,false)==native;
+    pass &= nearLens(scoutCameraFov(.5f,coverage,false),.5f) &&
+            nearLens(scoutCameraFov(lens,coverage,false),lens) &&
+            scoutCameraFov(lens,coverage,true)==coverage;
+    for(const int activity:{scripted_activity::Cutscene,scripted_activity::Bamboo,
+                            scripted_activity::Haiku,scripted_activity::Clash}){
+        g_activityMode=activity;pass &= scoutCameraFov(lens,coverage,false)==coverage;
+    }
+    g_activityMode=scripted_activity::None;
+    g_gameCamView=1;pass &= scoutCameraFov(lens,coverage,false)==coverage;g_gameCamView=0;
     // No further drawings for this use, look the other way without pausing.
     tNow+=8000; vrin::headYawNow=-40;vrin::headPitchNow=12;
     auto two=poll(false);const bool second=two.sThumbRX>0 && two.sThumbRY>0 && !(two.wButtons&vrin::XB_A);
     pass &= second && (poll(true).wButtons&vrin::XB_A) && vrin::lookConfirmSeq.load()==oldSeq+2;
     poll(false);vrin::resetScoutUse();pass &= !vrin::scoutUse() && !vrin::lookTgtAt.load();
     vrin::noteScout("stale marker",vrin::lookUse.load()-1);pass &= !vrin::scoutUse();
+    pass &= scoutCameraFov(lens,coverage,false)==coverage;
     // Even with a marker for the same use, keep an actual paired challenge.
     challenge(true,vrin::XB_Y);wui::note(marker);scoutHandoff(tNow);
-    pass &= soState==1 && g_mythStandoff.load() && vrin::forceUntil.load()>tNow;
+    pass &= soState==1 && g_mythStandoff.load() && vrin::forceUntil.load()>tNow &&
+            scoutCameraFov(lens,coverage,false)==coverage;
     vrin::resetScoutUse(); challenge(false,vrin::XB_X); moveUntil=tNow+500;
     cbt::gtr::jinModeAt=tNow; g_jinAct=marker; g_jinActAt=tNow;
     g_jinActId=0xe4e5e370cbbcaedcull; scoutHandoff(tNow); pass &= !vrin::scoutUse(); // generic idle
@@ -93,7 +116,7 @@ static bool stScoutMapper() {
     vrin::lookUse=oldUse;vrin::observedScout=oldSeen;vrin::lookConfirmSeq=oldSeq;
     vrin::kickAt=oldKick;vrin::last=saveLast;vrin::packet=savePacket;
     wui::assn::vtUiMarker=oldMarker;wui::wOn=wasOn;
-    logf("Scouting input: mode 21 handoff, paired protection, animation, class 262 to right stick with HUD off, turn, A, scan, A, exit %s (%d %d, stick %d %d -> %d %d)",
+    logf("Scouting input: mode 21 handoff, paired protection, animation, class 262 to right stick with HUD off, turn, A, native zoom and return, scan, A, exit %s (%d %d, stick %d %d -> %d %d)",
          pass?"PASS":"FAIL",first,second,one.sThumbRX,one.sThumbRY,two.sThumbRX,two.sThumbRY);
     vrin::cfg=cfg;vrin::nowMs=clock;S=shared;
     return pass;

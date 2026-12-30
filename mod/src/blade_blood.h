@@ -35,7 +35,6 @@ struct Intent {
     uint64_t generation=0, sample=0, at=0;
     uint32_t scene=0;
     int32_t trackingOrigin=0;
-    bool elbow=false;
     uint64_t drawStart=0;
     bool wetOnEarlierAttempt=false;
     WipeProgress progress{};

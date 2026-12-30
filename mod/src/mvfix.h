@@ -245,7 +245,7 @@ bool markSupport(int2 at,float center,float2 delta) {
 // only the missing object step, using the intervening render as a donor.
 // A disocclusion, an invalid view or disagreed motion leaves the native
 // vector alone. In particular, never double a vector on a failed lookup.
-float2 afwHistory(float2 uv,float z,float2 mv,float2 delta,float motion2,out float coherent) {
+float2 afwHistory(float2 uv,float z,float2 mv,float2 delta,float motion2,bool faint,out float coherent) {
     coherent=0;
     float4 pos=float4(uv,z,1);
     float w=dot(pos,sw);
@@ -285,6 +285,10 @@ float2 afwHistory(float2 uv,float z,float2 mv,float2 delta,float motion2,out flo
     if(!(all(full>=0) && all(full<1) &&
          min(full.y,uv.y)*sz.y>=ov.z && max(full.y,uv.y)*sz.y<sz.y-ov.z))return mv;
     float confidence=saturate((.36-error2/motion2)*5.0);
+    // The weakest cover can be a dilated neighbor. Fade back to the
+    // native vector at 30% disagreement or four input pixels, whichever
+    // comes first. A relative test alone can miss a wide silhouette gap.
+    if(faint)confidence=saturate(min((.09-error2/motion2)*20.0,4.0-.25*error2));
     coherent=confidence;
     float strength=saturate((sqrt(motion2)-.4)*1.65);
     // A slow actor can move less than a pixel per game tick. Accept
@@ -337,10 +341,13 @@ float2 afwHistory(float2 uv,float z,float2 mv,float2 delta,float motion2,out flo
   float coherent=0;
   [branch] if(prm.w>.5) {
     float2 result=mv;
-    // Low four depth bits are meaningful only when this render measured
-    // transparency. Leave those pixels with the engine's velocity.
-    [branch] if(valid && z>prm2.z && d2>prm2.y && (ou.x<.5 || (bits&15u)==0))
-      result=afwHistory((float2(p)+.5)*sz.zw,z,mv,delta,d2,coherent);
+    // Only consult this render's cover. Its faintest 3x3 fringe can
+    // mask a moving opaque surface. Reuse the verified object step
+    // within one meter for marked motion above a pixel per tick.
+    uint cover=ou.x>.5 ? (bits&15u) : 0u;
+    bool faint=cover==1u && moved && d2>1 && ou.w>0 && z>ou.w;
+    [branch] if(valid && z>prm2.z && d2>prm2.y && (cover==0u || faint))
+      result=afwHistory((float2(p)+.5)*sz.zw,z,mv,delta,d2,faint,coherent);
     O[p]=result;
   }
   // Between-eye head and fabric detail can advance an output pixel

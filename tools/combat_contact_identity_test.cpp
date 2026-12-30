@@ -3,6 +3,7 @@
 #include "blow_times_seed.h"
 #include "melee.h"
 #include "attack.h"
+#include "strike_motion.h"
 #include <cstdio>
 #include <initializer_list>
 
@@ -99,7 +100,6 @@ static void shortHistory() {
     }
 }
 
-#include "strike_motion.h"
 static void followUp(int hz,bool two,int jitter) {
     using strike_motion::measure;
     using Tick=strike_motion::Tick;
@@ -107,6 +107,20 @@ static void followUp(int hz,bool two,int jitter) {
     cfg.minSpeed=1.8f;cfg.minTravelCm=14.f;
     atk::Intent m{};
     combat_contact::BladePass passes;
+    {
+        combat_contact::BladePass held{};
+        const auto first=held.sample(1010,1000,1000,true,false,false,0,70);
+        check(held.movingId(1000,true)==first && first,"active tracked intercept");
+        held.sample(1140,0,1000,false,true,true,0,70);
+        check(held.id==first && !held.movingId(0,false),"quiet hit identity must not claim a new parry");
+        combat_contact::EnemyAttack a{};
+        a.actor=&held;a.query(17,300);a.offer(10,300,held.movingId(0,false));
+        const auto second=held.sample(1160,1140,1140,false,true,false,0,70);
+        a.query(17,316);a.offer(10,316,held.movingId(1140,false));
+        check(second!=first && a.interceptsLight(second,333,245,false,0),"parry before recognition owns new moving pass");
+        a.offer(10,332,second+1);
+        check(!a.interceptsLight(second+1,333,245,false,0),"a genuine reversal remains independent");
+    }
     melee::Core blade;
     melee::Cfg hit{};hit.minSpeed=cfg.minSpeed;hit.minTravelCm=cfg.minTravelCm;hit.sweepMs=1;
     hit.contactCm=10;hit.rigidArc=true;hit.reevalInside=true;
@@ -208,7 +222,213 @@ static void acceptedDefensePass(){
     a=saved;a.first++;check(!paired(),"same attack used again");
     a=saved;a.nextWindup=true;check(!paired(),"next wind-up");
 }
+static void movingIntercept() {
+    using namespace combat_contact;
+    using I=LateIntercept;
+    using D=I::Decision;
+    int foe,other,query;
+    const Time now=74345812;
+    const AttackOwner owner{&query,50,70,3,12,41};
+    EnemyAttack a{};a.actor=&foe;a.query(20,now-266,owner);a.query(20,now,owner);
+    BladePass p{};p.id=74347619;p.recognizedPass=true;
+    bool heel=false;
+    auto consider=[&](float cm,float gap,float speed,Time last){
+        return I::approaching(a,&foe,20,now,p,p.id,last,cm,gap,speed,4.f,18.f,heel);
+    };
+    auto q=consider(53,29,17.3f,now-94);
+    check(q.actor==&foe && !heel && q.movingPass==p.id,"first blow: wait for nearby moving steel");
+    check(q.decide(&a,now,now+46)==D::Pending,"impact before the intercept");
+    a.crossed(now+47,p.id);
+    check(q.decide(&a,now,now+47)==D::Defended,"47 ms crossing vetoes outgoing contact");
+    check(q.decide(&a,now,now+86)==D::Defended,"late drain preserves evidence");
+    auto changed=a;changed.crossPass++;
+    check(q.decide(&changed,now,now+64)==D::Deliver,"separate cut is independent");
+    changed=a;changed.owner.occurrence++;
+    check(q.decide(&changed,now,now+47)==D::Deliver,"same enemy, new occurrence");
+    changed=a;changed.actor=&other;
+    check(q.decide(&changed,now,now+47)==D::Deliver,"different enemy");
+    a.crossAt=0;a.crossPass=0;
+    check(!consider(80,97,17.6f,now-47).actor && !heel,"no delay far from attacking weapon");
+    p.recognizedPass=false;
+    q=consider(17,69,4.2f,now-6500);
+    check(q.movingPass==p.id && !heel,"unrecognized but strong close cut");
+    check(q.decide(&a,now,now+63)==D::Deliver,"no evidence, never drop a real contact");
+    a.crossed(now+31,p.id);
+    check(q.decide(&a,now,now+46)==D::Defended,"31 ms same close swing");
+    check(!consider(17,64,3.9f,now-5578).actor && heel,"guard moving into attacker");
+    check(!consider(17,60,1.5f,now-2390).actor && heel,"slow heel brush");
+    check(!consider(35,60,1.5f,now-2390).actor && !heel,"outer steel unaffected");
+    p.recognizedPass=true;
+    check(!consider(17,60,1.5f,now-70).actor && !heel,"genuine close swing recognized");
+    p.recognizedPass=false;a.nativePerfect=now;
+    check(!consider(17,10,1.5f,now-2390).actor && !heel,"perfect counter exemption");
+    a.nativePerfect=0;a.nativeParry=now;
+    check(!consider(17,10,1.5f,now-2390).actor && !heel,"parry counter exemption");
+    a.nativeParry=0;a.last=now-66;
+    check(!consider(17,10,1.5f,now-2390).actor && !heel,"stale attack cannot suppress contact");
+    a.last=now;a.crossAt=0;
+    for(unsigned hz:{20u,30u,36u,45u,50u,60u,72u,80u,90u,100u,120u,144u,165u,240u}){
+        auto trial=a;
+        for(unsigned frame=0;frame<10;++frame){
+            const auto time=now+1000*frame/hz;
+            if(time<now+20)continue;
+            trial.offer(10,time,p.id);
+            check(q.decide(&trial,now,time)==D::Defended,"same timed defense regardless of sampling rate");
+            break;
+        }
+    }
+}
+
+// On a real cut, deceleration may happen on the very sample of contact.
+// An early start inside the body must use measured controller travel.
+// Extra render submissions never enter either calculation.
+static void physicalCuts(int hz,bool two,bool owed,int rearmMs,int scenario) {
+    using Tick=std::uint64_t;
+    enum {Resting,Tip,SlowAtContact,SevenCm,Walk,AfterParry,Wall,Plate,ContactOff,Replaced,Turn};
+    melee::Cfg cfg{};
+    cfg.minSpeed=1.8f;cfg.minTravelCm=14;cfg.bladeSkipCm=15;cfg.contactCm=10;
+    cfg.sweepMs=1;cfg.rigidArc=true;cfg.oneTarget=0;cfg.rearmMs=rearmMs;
+    atk::Cfg ac{};ac.minSpeed=cfg.minSpeed;ac.minTravelCm=cfg.minTravelCm;
+    ac.rearmSpeed=.8f;ac.turnCm=10;
+    melee::Core core{};atk::Intent intent{};combat_contact::BladePass phys{};
+    Tick lastSwing=0;
+    int count=0,shortCount=0,finishes=0;
+    const int last=hz/10;
+    for(int i=-hz/3;i<=hz/3;++i) {
+        const int offset=int(std::lround(1000.*i/hz));
+        const Tick now=2000+offset;
+        const float distance=fminf(80.f,.6f*fmaxf(0.f,float(offset)));
+        float x=-17.f+distance;
+        if(scenario==SevenCm)x=-17.f+fminf(7.f,distance);
+        if(scenario==SlowAtContact){
+            x=-36.5f-58.f*(1.f-fminf(1.f,float(i)/last));
+            if(i<=0)x=-94.5f;
+            if(i>last)x=fminf(52.f,-36.5f+.06f*float(std::lround(1000./hz))+
+                .45f*float(std::lround(1000.*(i-last-1)/hz)));
+        }
+        const bool still=scenario==Walk || scenario==Turn;
+        const float hand=still?-17.f:x;
+        const atk::V3 grips[]={{hand-10,0,110},{hand,0,110}};
+        const auto event=intent.step(now,{hand,70,110},grips,two,0.f,ac);
+        const bool recognized=(event&atk::E_SWING)!=0;
+        if(recognized)lastSwing=now;
+        const auto pass=phys.sample(now,intent.motionAt,intent.swingBeganAt,recognized,
+            intent.armed,intent.lastSpeed<ac.rearmSpeed,intent.turns,cfg.rearmMs);
+        const auto evidence=strike_motion::measure(intent,now,pass);
+        const bool finish=phys.recognizedPass && !phys.rearmed &&
+            strike_motion::impactFinish(intent,now,pass,ac);
+        cfg.cutFrom=phys.rearmed?0:strike_motion::cutStart(intent,now,pass,evidence,ac);
+        cfg.cutPass=cfg.cutFrom?pass:0;
+        if(still)check(!cfg.cutFrom && !finish,"no tracked motion cannot earn an early cut");
+        melee::Target t{};t.stroke=pass;t.swingClockNow=now+850;t.swingAt=lastSwing?lastSwing+850:0;
+        t.id=melee::bodyOwnerId(0,1);
+        const float y=scenario==Tip?105.85f:60.f;
+        t.a={0,y,25};t.b={0,y,170};t.r=26;
+        t.reeval=t.reevalPass=lastSwing && now-lastSwing<400;
+        if(scenario!=AfterParry)t.review=[](const melee::Target&,melee::MotionRetry&,Tick,float){
+            return melee::MotionReview::Cancel;};
+        t.awaitMotion=(owed && !evidence.contact(ac) && !finish) || scenario==ContactOff;
+        if(scenario==Plate)t.shieldPending=true;
+        if(scenario==Replaced)t.id=melee::bodyOwnerId(0,1+i+hz);
+        const melee::V3 guard={x,0,110},tip={x,70,110},body={scenario==Walk?distance:0,0,0};
+        melee::Edge edge{guard,tip};edge.limited=scenario==Wall;
+        melee::Hit hits[4]{};
+        const int n=core.step(now,guard,tip,&t,1,cfg,hits,4,{},&body,0,&edge);
+        if(n){
+            if(hits[0].cutFrom){
+                ++shortCount;
+                check(hits[0].stroke && hits[0].cutFrom>=hits[0].stroke &&
+                      hits[0].speed>=cfg.minSpeed && hits[0].travel>=cfg.minTravelCm,
+                      "real station, time, speed and travel required for recovery");
+            }
+            if(finish && !evidence.contact(ac))++finishes;
+            count+=n;
+        }
+    }
+    if(scenario<=SlowAtContact)check(count==1,"one real close or slowing cut reaches judgment once");
+    if(scenario==SevenCm || scenario==Walk || scenario==ContactOff)
+        check(!count,"short movement, walking and pending motion remain harmless");
+    if(scenario>=AfterParry)check(!shortCount,"no recovery on unavailable or protected targets");
+    if(scenario==SlowAtContact && hz==90 && owed)check(finishes==1,"one slowing follow-up reaches guard at impact");
+}
+
+// Recognition can survive one slowing sample. No reversal, stopped
+// hand, tracking break, stale sample or tiny restart earns a follow-up.
+static void guardedTail(int hz) {
+    using Time=std::uint64_t;
+    atk::Cfg cfg{}; cfg.minSpeed=1.8f; cfg.minTravelCm=14; cfg.rearmSpeed=.8f;
+    constexpr Time start=52820;
+    // Explicit history avoids coupling negative tests to the gesture
+    // classifier's choice of exactly when it recognized the stroke.
+    atk::Intent a{};
+    a.n=3;a.swings=1;a.armed=false;a.haveDir=true;a.sdir={1,0,0};
+    a.lastSpeed=4;a.swingBeganAt=start;
+    const Time dt=(1000+hz-1)/hz;
+    a.tms[0]=start;a.tms[1]=start+dt;a.tms[2]=a.lastNow=start+2*dt;
+    a.tp[0]={0,0,0};a.tp[1]={22,0,0};a.tp[2]={22.f+.06f*float(dt),0,0};
+    a.grip[2]={9,0,0};
+    const auto legal=[&](const atk::Intent& m){return strike_motion::impactFinish(m,m.lastNow,start,cfg);};
+    check(legal(a),"continuous slowing at contact remains eligible");
+    auto b=a;b.tp[2]=b.tp[1];check(!legal(b),"held at contact");
+    b=a;b.tp[2].x=21;check(!legal(b),"reversed at contact");
+    b=a;b.tp[2]={22,3,0};check(!legal(b),"side twitch");
+    b=a;b.tp[2].x=22.f+.009f*float(dt);check(!legal(b),"stationary tracking noise");
+    b=a;b.tp[1].x=6;b.tp[2].x=7;check(!legal(b),"short travel");
+    b=a;b.swingBeganAt--;check(!legal(b),"old recognition");
+    b=a;b.tms[2]=b.lastNow+=61;check(!legal(b),"missing tracking");
+    b=a;b.armed=true;check(!legal(b),"rearmed tip");
+    b=a;b.swings=0;check(!legal(b),"unrecognized tip");
+    b=a;b.tp[1].x=22;b.tp[2].x=22.5f;b.tp[3].x=23;
+    b.tms[1]=start+20;b.tms[2]=start+30;b.tms[3]=b.lastNow=start+40;
+    b.grip[3]={10,0,0};b.n=4;check(!legal(b),"cannot borrow two slow samples");
+    check(!strike_motion::impactFinish(a,a.lastNow+51,start,cfg),"expired pose");
+}
+
+// A single sample can cross every scan entry. Per-actor deduplication
+// must be independent of result capacity, shape order and frame rate.
+static void crowdHits(int hz,int capacity,bool paired) {
+    constexpr int limit=melee::shapeLimit;
+    melee::Core blade{};
+    melee::Cfg cfg{};
+    cfg.oneTarget=0;cfg.rigidArc=true;cfg.minSpeed=1.8f;cfg.minTravelCm=14.f;
+    cfg.contactCm=10;cfg.bladeSkipCm=15;cfg.sweepMs=1;cfg.rearmMs=40;
+    melee::Target tg[limit]{};
+    melee::Hit out[limit]{};
+    const melee::V3 body{};
+    const uint64_t dt=(1000+hz-1)/hz;
+    for(int i=0;i<limit;++i) {
+        auto& t=tg[i];
+        t.id=melee::bodyOwnerId(i,1);
+        t.owner=paired?melee::bodyOwnerId(i%(limit/2),1):t.id;
+        t.a={0,40,25};t.b={0,40,170};t.r=26;
+        t.reeval=t.reevalPass=true;t.stroke=1000;t.swingAt=1001;
+    }
+    auto sample=[&](int n,float x,int cap) {
+        for(auto& t:tg)t.swingClockNow=1000+n*dt;
+        return blade.step(1000+n*dt,{x,0,110},{x,70,110},tg,limit,cfg,out,cap,{},&body);
+    };
+    const int opportunities=paired?limit/2:limit;
+    const int expected=capacity<opportunities?capacity:opportunities;
+    check(!sample(0,-57,limit),"no early crowd contacts");
+    check(sample(1,-33,capacity)==expected,"one contact per owner up to capacity");
+    int spent=0;
+    for(int i=0;i<blade.nt;++i)spent+=blade.ownerAt[i]!=0;
+    check(spent==expected,"no cooldown when the output did not fit");
+    check(sample(2,-12,limit)==opportunities-expected,"only unspent targets remain eligible");
+    check(!sample(3,8,limit),"no duplicate on the next tick of the same pass");
+}
+
 int main() {
+    for(int hz:{20,30,36,45,60,72,80,90,96,120,144,165,180,240})guardedTail(hz);
+    for(int hz:{36,45,60,72,80,90,96,120,144})
+        for(int capacity:{0,4,8,melee::shapeLimit})for(bool paired:{false,true})
+            crowdHits(hz,capacity,paired);
+    for(int hz:{36,45,60,72,80,90,96,120,144})
+        for(bool two:{false,true})for(bool owed:{false,true})
+            for(int rearm:{40,120})for(int scenario=0;scenario<=10;++scenario)
+                physicalCuts(hz,two,owed,rearm,scenario);
+
+    movingIntercept();
     acceptedDefensePass();
     for (int hz : {24,30,36,40,45,48,50,60,64,72,75,80,85,90,96,100,110,120,144,165,180,200,216,240})
         for(bool two : {false,true})for(int jitter : {0,210})followUp(hz,two,jitter);

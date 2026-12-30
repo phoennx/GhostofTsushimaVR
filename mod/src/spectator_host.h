@@ -198,19 +198,96 @@ static ComPtr<ID3D12Resource> hudAtlas,wristArt;
 static ComPtr<ID3D12DescriptorHeap> hudRtv;
 static uint64_t hudTag=0,wristTag=0,atlasRetire=0;
 static LONG hudGeneration=0;
+// Keep AFW wrist ownership separate from the ordinary mirror path. hudEnd
+// has already advanced atlasRetire to this pending list before wristCopy.
+// A small, unrelated image must only wait for its own previous use.
+static ComPtr<ID3D12Resource> afwWristArt;
+static uint64_t afwWristRetire=0;
+static bool afwWristCurrent=false;
+// Only a failed optional allocation can delay another attempt. Keep
+// the headset copy and all desktop requests on their ordinary schedule.
+static struct AfwWristFailure {
+    uint64_t retryAt=0;LONG generation=0;unsigned w=0,h=0;DXGI_FORMAT fmt{};
+} afwWristFailure;
 static bool sized(ComPtr<ID3D12Resource>& image,unsigned w,unsigned h,DXGI_FORMAT fmt){
     if(image){const auto d=image->GetDesc();if(d.Width==w&&d.Height==h&&d.Format==fmt)return true;}
     if(ownFence&&ownFence->GetCompletedValue()<atlasRetire)return false;
     return texture(image,w,h,fmt,false);
 }
-// A mixed/odd request must get a redraw, just like an outstanding one.
-static bool hudIdle(bool afw=false){
+// Mixed and odd requests always use the full redraw path.
+static bool hudIdle(bool afw=false,bool* freshRequest=nullptr){
+    if(freshRequest)*freshRequest=false;
     if(!connection.view || !writtenFence)return true;
     Request live{};LONG sequence=0;bool expired=false;
     // A minimized consumer can leave its last coherent request mapped.
     // Never let an odd, changed or invalid request authorize a repeat.
-    if(readRequest(connection.view,live,&sequence,afw?&expired:nullptr))return sequence==lastConsumer;
+    if(readRequest(connection.view,live,&sequence,afw?&expired:nullptr)){
+        if(freshRequest)*freshRequest=afw && sequence!=lastConsumer;
+        return sequence==lastConsumer;
+    }
     return expired;
+}
+// AFW can retain exact released XR layers even on a new desktop request.
+// Only reuse existing private targets. No allocation or CPU/GPU wait.
+static bool afwMirrorReady(const Chain& chain,const int* wristBox){
+    if(!ownFence || !writtenFence || !hudAtlas || !hudRtv ||
+       !hudRtv->GetCPUDescriptorHandleForHeapStart().ptr)return false;
+    const auto done=writtenFence->GetCompletedValue();
+    if(done==UINT64_MAX || done+1<nextFence || ownFence->GetCompletedValue()==UINT64_MAX)return false;
+    const auto d=hudAtlas->GetDesc();
+    if(d.Width!=chain.w || d.Height!=chain.h || d.Format!=chain.fmt)return false;
+    if(!wristBox)return true;
+    if(!afwWristArt || wrist::sc.fmt!=chain.fmt)return false;
+    const auto b=afwWristArt->GetDesc();
+    return b.Width==unsigned(wristBox[2]) && b.Height==unsigned(wristBox[3]) && b.Format==chain.fmt;
+}
+static UiTarget afwMirrorBegin(ID3D12GraphicsCommandList* c){
+    trans(c,hudAtlas.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_RENDER_TARGET);
+    return {hudAtlas.Get(),hudRtv->GetCPUDescriptorHandleForHeapStart(),true,false};
+}
+static void recordAfwWrist(ID3D12GraphicsCommandList* c,const Shown& ui,
+                           const D3D12_TEXTURE_COPY_LOCATION& src,const D3D12_BOX& box){
+    D3D12_TEXTURE_COPY_LOCATION art{afwWristArt.Get(),D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};
+    trans(c,afwWristArt.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_COPY_DEST);
+    c->CopyTextureRegion(&art,0,0,0,&src,&box);
+    trans(c,afwWristArt.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_COMMON);
+    wristTag=ui.fence;afwWristRetire=ownNext;afwWristCurrent=true;
+    afwWristFailure.retryAt=0;
+}
+static void captureAfwWrist(ID3D12GraphicsCommandList* c,const Shown& ui,
+                            const D3D12_TEXTURE_COPY_LOCATION& src,const D3D12_BOX& box){
+    if(!ownFence || !writtenFence || box.left>=box.right || box.top>=box.bottom)return;
+    const auto desk=writtenFence->GetCompletedValue(),done=ownFence->GetCompletedValue();
+    if(desk==UINT64_MAX || desk+1<nextFence || done==UINT64_MAX)return;
+    const unsigned w=box.right-box.left,h=box.bottom-box.top;
+    const auto fmt=wrist::sc.fmt;
+    if(afwWristArt){
+        const auto d=afwWristArt->GetDesc();
+        if(d.Width==w && d.Height==h && d.Format==fmt){
+            recordAfwWrist(c,ui,src,box);return;
+        }
+        if(done<afwWristRetire)return;
+    }
+    ComPtr<ID3D12Resource> image;
+    auto& failure=afwWristFailure;
+    if(failure.retryAt && failure.generation==uiGenOpen && failure.w==w && failure.h==h &&
+       failure.fmt==fmt && GetTickCount64()<failure.retryAt)return;
+    if(!texture(image,w,h,fmt,false)){
+        failure={GetTickCount64()+1000,uiGenOpen,w,h,fmt};
+        return;
+    }
+    afwWristArt=image;
+    recordAfwWrist(c,ui,src,box);
+}
+static void afwMirrorEnd(ID3D12GraphicsCommandList* c,const Shown& ui,
+                         const D3D12_TEXTURE_COPY_LOCATION& src,const int* p){
+    // Leave the private atlas uncut. The desktop applies its own cuts.
+    trans(c,hudAtlas.Get(),D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COMMON);
+    hudGeneration=uiGenOpen;hudTag=ui.fence;atlasRetire=ownNext;wristTag=0;afwWristCurrent=false;
+    if(!p)return;
+    // Same raw wrist rectangle as forwardWrist. Converted sources never enter.
+    const D3D12_BOX box{UINT(p[0]),UINT(p[1]),0,UINT(p[0]+p[2]),UINT(p[1]+p[3]),1};
+    recordAfwWrist(c,ui,src,box);
 }
 static UiTarget hudBegin(ID3D12GraphicsCommandList* c,Chain& chain,unsigned index,bool onDemand){
     UiTarget result{chain.img[index],{},false};
@@ -247,7 +324,7 @@ static UiTarget hudBegin(ID3D12GraphicsCommandList* c,Chain& chain,unsigned inde
 static void hudEnd(ID3D12GraphicsCommandList* c,const UiTarget& target,ID3D12Resource* xrImage,const Shown& ui){
     if(!target.captured)return;
     forwardHud(c,target.image,xrImage);
-    hudGeneration=uiGenOpen;hudTag=ui.fence;atlasRetire=ownNext;wristTag=0;
+    hudGeneration=uiGenOpen;hudTag=ui.fence;atlasRetire=ownNext;wristTag=0;afwWristCurrent=false;
 }
 static bool wristCopy(ID3D12GraphicsCommandList* c,const UiTarget& target,const Shown& ui,const D3D12_BOX& box,
                       const D3D12_TEXTURE_COPY_LOCATION& src,const D3D12_TEXTURE_COPY_LOCATION& dst){
@@ -454,7 +531,8 @@ static void publish(const Shown pick[2],int afwA,const bool transparent[2],bool 
     if(hdrPair)for(int e=0;e<2;++e)
         cb.eye[e].depth[3]=eyeblit::tenBit(im[e].color.tex->GetDesc().Format)?-eyeblit::paperWhite:eyeblit::paperWhite;
     const bool hudMatches=u.haveUi&&u.image&&u.image->fence==hudTag&&hudGeneration==uiGenOpen;
-    ID3D12Resource* layers[3]={hudMatches?hudAtlas.Get():nullptr,hudMatches&&wristTag==hudTag?wristArt.Get():nullptr,gaugeImage(cmd,t,u)};
+    auto* wristImage=afwWristCurrent ? (u.afw ? afwWristArt.Get() : nullptr) : wristArt.Get();
+    ID3D12Resource* layers[3]={hudMatches?hudAtlas.Get():nullptr,hudMatches&&wristTag==hudTag?wristImage:nullptr,gaugeImage(cmd,t,u)};
     for(int e=0;e<2;e++){t.held[2*e]=im[e].color.tex;t.held[2*e+1]=im[e].depth.tex;}
     for(int a=0;a<3;a++)t.held[4+a]=layers[a];
     auto states=[&](bool begin){

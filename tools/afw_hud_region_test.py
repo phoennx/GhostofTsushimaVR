@@ -15,7 +15,7 @@ host=(src/'host.cpp').read_text(encoding='utf-8')
 i=host.index('    afw_hud::KeyRegion hudRegion{};')
 draw=host[i:host.index('    bool mirrorTransparents[2]',i)]
 assert 'if (!hideRoomPanel && !(uiFlags & GV_UI_NOPANEL))' in host
-assert 'partsStamp.matches(priorParts) && spectator_host::hudIdle(afwPanel)' in host
+assert 'partsStamp.matches(priorParts) && spectator_host::hudIdle(afwPanel,&mirrorRequest)' in host
 assert 'uiFlags&~GV_UI_NOPANEL' in host
 
 t=r'''
@@ -46,6 +46,7 @@ struct Chain {
 };
 struct Commands {
     int copies=0,clears=0,barriers=0;
+    u32 counts[64]{};
     void ResourceBarrier(int n,const D3D12_RESOURCE_BARRIER *b){
         assert(n==1 && b->image->state==b->before);
         b->image->state=b->after;++barriers;
@@ -53,7 +54,8 @@ struct Commands {
     void ClearRenderTargetView(D3D12_CPU_DESCRIPTOR_HANDLE desc,const float* rgba,u32 n,const RECT* rr){
         auto& dst=*(Img*)desc.ptr;assert(dst.state==D3D12_RESOURCE_STATE_RENDER_TARGET);
         const u32 value=u32(rgba[0]*255)+256*u32(rgba[1]*255)+65536*u32(rgba[2]*255);
-        ++clears;
+        assert(n<=32 && (n==0 || rr!=nullptr) && clears<64);
+        counts[clears++]=n;
         if(!n){for(auto& row:dst.pixels)for(auto& v:row)v=value;return;}
         for(u32 i=0;i<n;++i){
             auto r=rr[i];assert(r.left>=0 && r.top>=0 && r.right<=LONG(W) && r.bottom<=LONG(H));
@@ -92,12 +94,17 @@ static bool draw(Commands*,Img** images,u32 index,LONG,D3D12_CPU_DESCRIPTOR_HAND
 namespace spectator_host {
 struct Target {Img* image;D3D12_CPU_DESCRIPTOR_HANDLE rtv;bool captured,deferred;};
 bool want=false;
+bool hudIdle(bool,bool*){assert(false);return false;}
+bool afwMirrorReady(const Chain&,const int*){assert(false);return false;}
+Target afwMirrorBegin(Commands*){assert(false);return {};}
+void afwMirrorEnd(Commands*,const Shown&,const D3D12_TEXTURE_COPY_LOCATION&,const int*){assert(false);}
 Img record{};
 Target hudBegin(Commands*,Chain& ch,u32 i,bool){
     if(want && ch.rtv)return {&record,{uintptr_t(&record)},true,false};
     return {ch.img[i],{ch.rtv?uintptr_t(ch.img[i]):0},false,false};
 }
 void hudEnd(Commands*,const Target& t,Img* xr,const Shown&){if(t.captured)*xr=*t.image;}
+void captureAfwWrist(Commands*,const Shown&,const D3D12_TEXTURE_COPY_LOCATION&,const D3D12_BOX&){}
 bool wristCopy(Commands*,const Target&,const Shown&,const D3D12_BOX&,
     const D3D12_TEXTURE_COPY_LOCATION&,const D3D12_TEXTURE_COPY_LOCATION&){return false;}
 }
@@ -125,6 +132,9 @@ static void replay(Result& result,bool afwPanel,u32 uiFlags,u32 bits,GvShared::W
     if(!(bits%109))wuiSc.h--;
     const bool afwHudMode=afwPanel,reuseTheatre=false,hideRoomPanel=false;
     key::seenRim=key::seenFull=false;
+    const bool mirrorOnly=false;
+    const int *mirrorWrist=nullptr;
+    const auto privateAfwSource=[&](){return afwPanel && uiFlags==GV_UI_WORLD;};
     const bool nativeHudRepeat=false,reuseRoom=false,reuseParts=false,fgContext=false;
     const bool fgFlat=!(bits%53),fgRepeat=!(bits%47);
     render_bridge::requested=!(bits%71);
@@ -189,7 +199,42 @@ static void bounds(){
         p[0].px[i]=old;
     }
 }
+static void denseBorders(){
+    // 0.4 issue #6: four interior rectangles and six clipped at the
+    // left edge yield 34 strips. Include every 3/4-strip combination,
+    // the 32, 33, 34 and 64 boundaries, and a zero-strip full atlas.
+    GvShared::Wui pieces[GV_WUI_N]{};
+    Result old{},guard{};
+    bool exercised[4]{};
+    for(u32 n=1;n<=GV_WUI_N;++n)for(u32 clipped=0;clipped<=n;++clipped){
+        for(u32 i=0;i<n;++i){
+            auto& p=pieces[i];p.kind=1;
+            p.px[0]=i<clipped?0:4+int(7*(i%7));
+            p.px[1]=int(2+2*i);p.px[2]=6;p.px[3]=5;
+        }
+        const u32 strips=n*4-clipped;
+        replay(old,false,GV_UI_WORLD,1,pieces,n);
+        replay(guard,true,GV_UI_WORLD,1,pieces,n);
+        assert(filtered(old.world,guard.world,0x4433eeeeu,true,pieces,n)==1);
+        assert(!memcmp(&old.panel,&guard.panel,sizeof(old.panel)));
+        const int batches=strips>32?2:1;
+        assert(guard.c.clears==old.c.clears+batches);
+        const int start=guard.c.clears-batches-1; // followed by the panel cutout
+        assert(start>=0 && guard.c.counts[start]==(strips>32?32:strips));
+        if(batches==2)assert(guard.c.counts[start+1]==strips-32);
+        if(strips>=32 && strips<=34)exercised[strips-32]=true;
+        if(strips==64)exercised[3]=true;
+    }
+    for(bool ok:exercised)assert(ok);
+    int32_t full[]={0,0,int(W),int(H)};
+    memcpy(pieces[0].px,full,sizeof(full));
+    replay(old,false,GV_UI_WORLD,1,pieces,1);
+    replay(guard,true,GV_UI_WORLD,1,pieces,1);
+    assert(guard.c.clears==old.c.clears && !memcmp(&old.world,&guard.world,sizeof(old.world)));
+    puts("PASS dense world UI, 0/32/33/34/64 borders, bounded calls and unchanged cutouts");
+}
 int main(){
+    denseBorders();
     bounds();neighbors();
     // Opaque menus, full-view effects, activities, hidden/head panels and
     // the native path bypass AFW room edge treatment. Letterbox keeps it.

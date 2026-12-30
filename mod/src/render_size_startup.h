@@ -22,6 +22,7 @@ inline bool rectangleFits(EyeSize requested, EyeSize picture, EyeSize buffer) {
 // dimension to even pixels, just as the launcher does.
 struct StepAspect {
     int width = 0, height = 0;
+    bool alignAfw = false;
     static StepAspect parse(const wchar_t* value) {
         int w = 0, h = 0;
         wchar_t extra = 0;
@@ -37,7 +38,11 @@ struct StepAspect {
         const int longer = width > height ? width : height;
         const int shorter = width > height ? height : width;
         const int even = 2 * ((side * shorter + longer) / (2 * longer));
-        const int other = even < 512 ? 512 : even;
+        // The engine aligns its final color, DLSS output and UI to 8.
+        // Publishing a narrower buffer adds a second fractional resample
+        // before AFW sees either eye. Preserve exact custom sizes above.
+        const int aligned = alignAfw && side % 8 == 0 ? (even + 7) & ~7 : even;
+        const int other = aligned < 512 ? 512 : aligned;
         return width > height ? EyeSize{side, other} : EyeSize{other, side};
     }
 };

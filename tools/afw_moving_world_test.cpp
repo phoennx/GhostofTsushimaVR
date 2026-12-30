@@ -41,5 +41,25 @@ int main() {
     cfg.heldMoveBit=false;afwseed::warpS(k,a,b,true,true,cfg,out,st);auto baseline=out.c;
     cfg.heldMoveBit=true;afwseed::warpS(k,a,b,true,true,cfg,out,st);
     bool same=baseline==out.c;printf("held foreground retains existing ladder: %s\n",same?"PASS":"FAIL");fail+=!same;
+    // A moving blade can leak a thin silhouette into a distant fresh
+    // sample while this eye independently sees clear background.
+    cfg.worldColorFootprint=true;cfg.grid=3;cfg.heldMoveBit=true;
+    k[75]=k[78]=1;
+    constexpr int p=16*W+16;
+    auto mark=[](float z,u32 flags){return (asU(.1f/z)&~63u)|flags;};
+    for(int off:{-2,2,-2*W,2*W})for(int mode=0;mode<12;++mode) {
+        std::fill(dz.begin(),dz.end(),mark(mode==5?12.f:30.f,2));
+        std::fill(hz.begin(),hz.end(),mark(42.f,2));
+        dz[p+off]=mark(mode==2?.55f:.2f,mode==1?2u:mode==3?50u:mode==4?20u:18u);
+        if(mode==6)hz[p+off]=mark(1.4f,2u);
+        if(mode==7)hz[p+off]|=16u;
+        if(mode==8)hz[p+off]|=32u;
+        if(mode==9)hz[p+off]|=4u;
+        cfg.heldMoveBit=mode!=10;k[75]=mode==11?0.f:1.f;
+        afwseed::warpS(k,a,b,true,true,cfg,out,st);
+        const bool ok=(mode==0?out.c[3*p+1]:out.c[3*p])>.9f && fabsf(out.d[p]-asF(dz[p]))<1.e-5f;
+        if(!ok)printf("rim mode %d off %d RGB %.2f %.2f D %.5g expected %.5g\n",mode,off,out.c[3*p],out.c[3*p+1],out.d[p],asF(dz[p]));
+        fail+=!ok;
+    }
     return fail?1:0;
 }

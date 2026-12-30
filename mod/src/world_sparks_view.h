@@ -3,8 +3,8 @@
 namespace world_spark_event {
 struct Eye {bool valid=false,anchor=false;uint32_t epoch=0,origin=0;bool flat=false;};
 inline bool pair(const Event &event,uint64_t now,uint32_t epoch,uint32_t origin,
-                 bool gameplay,const Eye (&eyes)[2]){
-    if(!gameplay||!live(event,now,epoch,origin))return false;
+                 bool gameplay,const Eye (&eyes)[2],uint32_t duration=260){
+    if(!gameplay||!live(event,now,epoch,origin,duration))return false;
     for(const auto &e:eyes)if(!e.valid||!e.anchor||e.flat||e.epoch!=epoch||e.origin!=origin)return false;
     return true;
 }

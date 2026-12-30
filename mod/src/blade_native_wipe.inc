@@ -108,6 +108,16 @@ struct Outcome {
     Result result=Result::Unavailable;
     bool flagKnown=false,wasDirty=false,wasVisible=false,flagCleared=false,spray=false,enabled=false;
 };
+static bool bloodEnabled(){
+    using Scale=float(*)(u8*);
+    const float intensity=reinterpret_cast<Scale>(g_base+0x637570)(g_base+0x14ace68);
+    return std::isfinite(intensity) && intensity>=1.f;
+}
+// Simulation thread only, read-only. A partial stroke must never clean the blade.
+static bool wet(uintptr_t blade){
+    State s{};
+    return inspect(blade,s) && (!s.removed || s.dirty) && bloodEnabled();
+}
 template<class Spawn> static Outcome apply(uintptr_t blade,Spawn fire){
     Outcome out;
     State initial{};
@@ -116,9 +126,7 @@ template<class Spawn> static Outcome apply(uintptr_t blade,Spawn fire){
     out.wasDirty=initial.dirty;
     out.wasVisible=!initial.removed;
     if(initial.removed && !initial.dirty){out.result=Result::Clean;return out;}
-    using Scale=float(*)(u8*);
-    const float intensity=reinterpret_cast<Scale>(g_base+0x637570)(g_base+0x14ace68);
-    out.enabled=std::isfinite(intensity) && intensity>=1.f;
+    out.enabled=bloodEnabled();
     using Remove=void(*)(uintptr_t,u64);
     if(!initial.removed)reinterpret_cast<Remove>(g_base+0x58f150)(blade,groupKey);
     State after{};

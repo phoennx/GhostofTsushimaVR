@@ -3,7 +3,31 @@
 #include <cstdio>
 #include <initializer_list>
 using namespace scripted_activity;
-int main(){State s;Observation o;o.valid=o.alive=true;o.hero=1;o.count=1;o.members[0]={131,2};
+int main(){
+ for(const auto id:{clashHero,clashHeroKhan}) {
+    ClashLead lead;
+    lead.launch(8,9,id,16521359,true);
+    assert(!lead.active(16521358)&&lead.active(16521359)&&lead.active(16521458)&&!lead.active(16521459));
+    lead.reconcile(8,16521375,false,false);assert(lead.active(16521375));
+    lead.launch(9,54,clashEnemy,16521376,false);assert(lead.active(16521376));
+    lead.launch(9,9,clashEnemy,16521377,false);assert(!lead.active(16521377));
+    lead.launch(8,9,id,16521380,true);lead.reconcile(10,16521381,true,true);assert(!lead.active(16521381));
+    lead.launch(8,9,id,16521380,true);lead.reconcile(8,16521381,true,false);assert(!lead.active(16521381));
+    for(int control=0;control<=6;control++){
+       State duel;Observation d;d.hero=8;d.valid=true;d.alive=false;d.lowHealthDuel=control!=1;
+       d.scene=control==2?300:0;d.standoff=control==3;
+       duel.launch(control==4?10:8,9,control==5?haikuStart:id,701,16521359);
+       if(control==6)duel.stop(9);
+       d.time=16521375;assert(duel.observe(d)==(control?None:Clash));
+       if(control)continue;
+       duel.launch(32,11,clashEnemy,701,16521359);
+       d.count=1;d.members[0]={5,32};d.time=16521718;
+       assert(duel.observe(d)==Clash && duel.held.actor==32);
+       d.time=16523953;d.alive=true;d.lowHealthDuel=false;assert(duel.observe(d)==Clash);
+       d.count=0;duel.stop(9);assert(duel.observe(d)==None);
+    }
+ }
+ State s;Observation o;o.valid=o.alive=true;o.hero=1;o.count=1;o.members[0]={131,2};
  assert(s.observe(o)==None);s.launch(1,10,haikuStart);assert(s.observe(o)==Haiku);
  s.stop(10);assert(s.observe(o)==Haiku);
  o.valid=false;assert(s.observe(o)==None);o.valid=true;assert(s.observe(o)==Haiku); // idle/action change inside poem is not its exit

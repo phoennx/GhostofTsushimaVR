@@ -1,10 +1,12 @@
 #pragma once
 #include "fragment_prepare.h"
+#include "fragment_impulse.h"
+#include "fragment_landing.h"
 #include "fingers.h"
 #include <cstring>
 
-// Simulation-space centimetres. This is a cosmetic trajectory. No rigid body,
-// hitbox, navmesh, animation, IK or character controller is created or moved.
+// Simulation-space centimetres. A private rigid body for mesh-only pieces.
+// The victim, game physics scene and hit detection are never modified.
 namespace part_view {
 struct Row {float m[12];};
 static_assert(sizeof(Row)==48);
@@ -36,27 +38,160 @@ inline bool jointPivot(const Row& m,const Row& inverse,V3& result) {
 }
 
 struct Flight {
-    V3 anchor{},velocity{},axis{},end{},bend{};
-    float floor=0,radius=0,spin=0;
-    bool init(V3 start,V3 extremity,V3 middle,V3 direction,float speed,float z,Part part) {
+    struct Rotation {
+        V3 q{};
+        float w=1;
+        V3 relative(V3 v) const {
+            const V3 t=mul(cross3(q,v),2.f);
+            return add(v,add(mul(t,w),cross3(q,t)));
+        }
+        void normalize(){
+            const float factor=1.f/sqrtf(w*w+dot(q,q));
+            q=mul(q,factor);w*=factor;
+        }
+        void step(V3 omega,float dt){
+            const auto delta=mul(omega,.5f*dt);
+            const auto dq=add(mul(delta,w),cross3(delta,q));
+            w-=dot(delta,q);q=add(q,dq);normalize();
+        }
+    };
+    struct Pose { V3 center{}; Rotation turn{}; };
+    static constexpr int rate=120, steps=210;
+    Pose path[steps+1]{};
+    V3 anchor{},center{},arm[3]{};
+    float floor=0,radius=0;
+    unsigned contacts=0;
+    float lowest(const Rotation& r)const{
+        return fminf(r.relative(arm[0]).z,fminf(r.relative(arm[1]).z,r.relative(arm[2]).z));
+    }
+    bool init(V3 start,V3 extremity,V3 middle,V3 direction,float speed,float z,Part part,
+              const Landing* patch=nullptr) {
         if(!mask(part)||!valid(start)||!valid(extremity)||!valid(middle)||!valid(direction)||
            !std::isfinite(z)||!(speed>0&&speed<=60)||!(len(direction)>.4f)||
            !(len(sub(start,extremity))<=145.f && len(sub(start,middle))<=95.f))return false;
-        direction=unit(direction,{1,0,0});
-        anchor=start;end=sub(extremity,start);bend=sub(middle,start);
-        radius=part==Part::Head?10.f:part==Part::LeftThigh||part==Part::RightThigh?7.f:4.3f;
+        const auto launch=death_fx::launch(part,direction,speed);
+        if(!(launch.turn>0))return false;
+        const auto end=sub(extremity,start),bend=sub(middle,start);
+        const bool head=part==Part::Head;
+        anchor=start;
+        // A heavier proximal segment brings the centroid a little inboard.
+        center=head?mul(end,.5f):add(mul(bend,.49f),mul(end,.21f));
+        arm[0]=mul(center,-1.f);arm[1]=sub(bend,center);arm[2]=sub(end,center);
+        radius=head?10.f:part==Part::LeftThigh||part==Part::RightThigh?7.f:4.3f;
         floor=fmaxf(start.z-260.f,fminf(start.z-radius,z));
-        const float rate=fminf(170.f,55.f+speed*6.f);
-        velocity=mul(direction,rate);
-        velocity.z=fmaxf(-60.f,velocity.z+54.f);
-        axis=unit(cross3(unit(end,{0,0,1}),direction),unit(cross3(direction,{0,0,1}),{0,1,0}));
-        spin=fminf(8.f,2.5f+speed*.37f);
+        // No pop on the first frame when a ragdoll boot is already buried.
+        const float contactPlane=fminf(floor-start.z+radius,center.z+lowest({}));
+        floor=start.z+contactPlane-radius;
+        auto v=launch.velocity;
+        auto omega=mul(unit(cross3(direction,unit(end,{0,0,1})),
+                            unit(cross3(direction,{0,0,1}),{0,1,0})),launch.turn);
+        const float inverseI=1.f/(.4f*radius*radius+.24f*dot(arm[0],arm[0])+
+            .49f*dot(arm[1],arm[1])+.21f*dot(arm[2],arm[2]));
+        contacts=0;
+        const auto base=patch?sub(start,patch->base):V3{};
+        if(!patch || !patch->count || patch->count>Landing::capacity || !(len(base)<=160.f))patch=nullptr;
+        const auto resolve=[&](V3 r,V3 n,int pass){
+            auto impulse=[&](V3 axis,float speedChange,float cap){
+                const auto torque=cross3(r,axis);
+                const float magnitude=fminf(cap,speedChange/(1.f+dot(torque,torque)*inverseI));
+                v=add(v,mul(axis,magnitude));
+                omega=add(omega,mul(torque,magnitude*inverseI));
+                return magnitude;
+            };
+            const float inward=dot(add(v,cross3(omega,r)),n);
+            if(inward>=0)return;
+            const float push=impulse(n,-inward*(pass==0&&inward<-85.f?1.16f:1.f),2000.f);
+            auto tangent=add(v,cross3(omega,r));
+            tangent=sub(tangent,mul(n,dot(tangent,n)));
+            const float slip=len(tangent);
+            if(slip>.001f)impulse(mul(tangent,-1.f/slip),slip,.55f*push);
+        };
+        Pose p{center,{}};
+        path[0]=p;
+        // Integrate once at publication. A late/repeated eye does no physics.
+        // Three rounded supports use the seam, elbow/knee, and distal end.
+        // Solve normal and tangential impulses including angular motion.
+        constexpr float dt=1.f/(2*rate);
+        float minLevel=contactPlane;
+        for(int i=1;i<=steps;++i){
+            bool resting=false;
+            for(int substep=0;substep<2;++substep){
+                const auto prior=p;
+                p.turn.step(omega,dt);
+                p.center=add(p.center,mul(v,dt));
+                p.center.z-=490.5f*dt*dt;
+                v.z-=981.f*dt;
+                bool grounded=false;
+                if(patch){
+                    // A verified lower tread may supersede the boot estimate.
+                    // If the mesh ends mid-flight, keep the last lower limit.
+                    for(const auto& rel:arm){
+                        const V3 r=p.turn.relative(rel);
+                        V3 point=add(add(p.center,r),base);
+                        const V3 old=add(add(prior.center,prior.turn.relative(rel)),base);
+                        float below=0.f;
+                        const Landing::Face* contact=nullptr;
+                        for(unsigned k=0;k<patch->count;++k){
+                            const auto& q=patch->face[k];
+                            if(point.x<q.lo.x-radius || point.x>q.hi.x+radius ||
+                               point.y<q.lo.y-radius || point.y>q.hi.y+radius)continue;
+                            const float signedHeight=dot(sub(point,q.a),q.n);
+                            if(q.n.z>=.60f && point.z>=q.lo.z && signedHeight>=radius &&
+                               q.supports(sub(point,mul(q.n,signedHeight)),.05f)){
+                                const float level=point.z-base.z-(signedHeight-radius)/q.n.z;
+                                if(level>=contactPlane-50.f && level<minLevel)minLevel=level;
+                            }
+                            const float penetration=radius-signedHeight;
+                            if(penetration<=below || penetration>fminf(radius+.5f,9.f) ||
+                               !q.supports(sub(point,mul(q.n,signedHeight)),.09f))continue;
+                            // Only the side actually approached can act as a
+                            // stop. A cut born on a wall must not teleport.
+                            const float before=dot(sub(old,q.a),q.n);
+                            if(before<radius-.35f && signedHeight<=before-.01f)continue;
+                            if(before<radius-.35f && penetration>.5f)continue;
+                            contact=&q;below=penetration;
+                        }
+                        if(contact){
+                            const auto n=contact->n;
+                            p.center=add(p.center,mul(n,below));
+                            resolve(sub(r,mul(n,radius)),n,0);
+                            grounded|=n.z>=.60f;
+                            ++contacts;
+                        }
+                    }
+                }
+                const float low=lowest(p.turn);
+                if(p.center.z+low<=minLevel){
+                    grounded=true;
+                    p.center.z=minLevel-low;
+                    for(int pass=0;pass<2;++pass)for(const V3& support:arm){
+                        V3 r=p.turn.relative(support);
+                        if(r.z>low+.24f)continue;
+                        r.z-=radius;resolve(r,{0,0,1},pass);
+                    }
+                }
+                resting=grounded;
+                if(grounded){
+                    omega=mul(omega,head?.963f:.95f);
+                    v.x*=.973f;v.y*=.973f;
+                }
+                const float w=len(omega);
+                if(w>15.f)omega=mul(omega,15.f/w);
+            }
+            path[i]=p;
+            if(!valid(p.center) || !std::isfinite(p.turn.w))return false;
+            if(resting && len(v)<.7f && len(omega)<.03f){
+                while(i<steps)path[++i]=p;
+                break;
+            }
+        }
+        floor=start.z+minLevel-radius;
         return true;
     }
     struct Rigid {
-        V3 t,axis;
-        float c,s;
-        V3 relative(V3 p)const{return rotate(p,axis,c,s);}
+        V3 t;
+        Rotation orientation;
+        V3 relative(V3 p)const{return orientation.relative(p);}
         bool apply(const Row& local,Row& moved)const{
             for(unsigned k=0;k<3;++k){
                 const V3 r=relative({local.m[k],local.m[4+k],local.m[8+k]});
@@ -66,32 +201,22 @@ struct Flight {
             return finite(moved);
         }
     };
-    // A bounded fixed-step settle evaluated from the original pose and game
-    // time. The same timestamp gives both eyes the same solution. Collision
-    // here is with the floor estimated from the victim's two feet only.
+    // Interpolate the center of mass and orientation at the game clock.
+    // Rebasing the seam last preserves rotation about the moving center.
     Rigid sample(float seconds,V3 origin)const{
-        float remain=fmaxf(0.f,fminf(seconds,1.75f));
-        V3 offset{},v=velocity;
-        float a=0,omega=spin,c=1,s=0;
-        for(int steps=0;steps<211&&remain>0;++steps){
-            const float dt=fminf(1.f/120.f,remain);
-            remain-=dt;
-            a+=omega*dt;
-            c=cosf(a);s=sinf(a);
-            v.z-=981.f*dt;
-            offset=add(offset,mul(v,dt));
-            const float low=fminf(0.f,fminf(rotate(end,axis,c,s).z,rotate(bend,axis,c,s).z));
-            const float required=(floor-anchor.z)+radius-low;
-            if(offset.z<=required) {
-                offset.z=required;
-                const float damp=expf(-16.f*dt);
-                v.x*=damp;v.y*=damp;
-                if(v.z<0)v.z=v.z<-85.f?-v.z*.18f:0;
-                omega*=expf(-24.f*dt);
-                if(len(v)<.55f&&omega<.02f)break;
-            }
+        const float frame=fminf(float(steps),fmaxf(0.f,seconds*rate));
+        const int tick=(int)frame;
+        const float frac=frame-tick;
+        Pose p=path[tick];
+        if(frac>0.f && tick<steps){
+            const Pose& next=path[tick+1];
+            p.center=add(p.center,mul(sub(next.center,p.center),frac));
+            p.turn.q=add(p.turn.q,mul(sub(next.turn.q,p.turn.q),frac));
+            p.turn.w+=(next.turn.w-p.turn.w)*frac;
+            p.turn.normalize();
+            p.center.z=fmaxf(p.center.z,(floor-anchor.z)+radius-lowest(p.turn));
         }
-        return {add(sub(anchor,origin),offset),axis,c,s};
+        return {add(sub(anchor,origin),sub(p.center,p.turn.relative(center))),p.turn};
     }
 };
 
@@ -140,14 +265,15 @@ struct Frozen {
     Flight flight;
     unsigned count=0;
     Row original[maxRig];
-    bool take(const Row* rows,const Row& inverse,const Bones& bones,V3 origin,const Marker& mark) {
+    bool take(const Row* rows,const Row& inverse,const Bones& bones,V3 origin,const Marker& mark,
+              const Landing* patch=nullptr) {
         if(count||!rows||!bones.n||bones.n>maxRig||bones.joint<0||bones.joint>=int(bones.n)||
            !valid(origin))return false;
         V3 relative{};
         if(!jointPivot(rows[bones.joint],inverse,relative))return false;
         const V3 anchor=add(relative,origin),off=sub(anchor,mark.at);
         if(!(len(off)<160.f)||!flight.init(anchor,add(mark.tip,off),add(mark.bend,off),
-                                             mark.direction,mark.speed,mark.ground,mark.part))return false;
+                                             mark.direction,mark.speed,mark.ground,mark.part,patch))return false;
         for(unsigned i=0;i<bones.n;++i){
             if(!finite(rows[i]))return false;
             original[i]=rows[i];

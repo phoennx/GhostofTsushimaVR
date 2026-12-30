@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 namespace scripted_activity {
@@ -45,9 +46,30 @@ constexpr uint64_t clashHero=0xa9ab2a9dfdfa1978ULL,clashEnemy=0x2102e0d22d5dca56
 // Khotun bind is a clash from the tick it is launched, like clashHero.
 constexpr uint64_t clashHeroKhan=0xf415045c2b3907ddULL;
 inline bool isClashHero(uint64_t id){return id==clashHero||id==clashHeroKhan;}
+// The action launch can dispatch a pose job before the next membership
+// snapshot. Only the two recorded Jin binds can acquire this short bridge.
+// Writers share the activity lock. Readers only need the published time.
+struct ClashLead {
+    std::atomic<uint64_t> started{0};
+    uintptr_t owner=0,object=0;
+    void clear(){started.store(0,std::memory_order_release);owner=object=0;}
+    void stop(uintptr_t obj){if(obj&&object==obj)clear();}
+    void launch(uintptr_t actor,uintptr_t obj,uint64_t id,uint64_t time,bool eligible){
+        stop(obj);
+        if(!actor||!obj||!time||!eligible||!isClashHero(id))return;
+        owner=actor;object=obj;started.store(time,std::memory_order_release);
+    }
+    bool active(uint64_t now)const{
+        const uint64_t t=started.load(std::memory_order_acquire);
+        return t&&now>=t&&now-t<100;
+    }
+    void reconcile(uintptr_t actor,uint64_t now,bool valid,bool bound){
+        if(object && (actor!=owner||!active(now)||(valid&&!bound)))clear();
+    }
+};
 struct Member {int key=0;uintptr_t actor=0;};
 struct Action {uintptr_t actor=0,object=0;uint64_t id=0;uint32_t frame=0;uint64_t time=0,serial=0;};
-struct Observation {uintptr_t hero=0,scene=0;bool valid=false,alive=false;Member members[8]{};int count=0;uintptr_t combatPartner=0;uint64_t time=0;bool standoff=false;};
+struct Observation {uintptr_t hero=0,scene=0;bool valid=false,alive=false;Member members[8]{};int count=0;uintptr_t combatPartner=0;uint64_t time=0;bool standoff=false;bool lowHealthDuel=false;};
 struct State {
     Action actions[256]{};uintptr_t hero=0;Kind kind=None;Member held{};
     uint64_t sequence=0,evictions=0;Action pairedHero{};Member pairedMember{};
@@ -68,11 +90,23 @@ struct State {
         return kind==Bamboo&&hero&&held.actor&&(has(hero,bambooStand)||has(hero,bambooRound));
     }
     bool has(uintptr_t actor,uint64_t id)const{for(const auto &a:actions)if(a.actor==actor&&a.id==id)return true;return false;}
+    bool heroBind(uintptr_t actor)const{
+        return actor && (has(actor,clashHero)||has(actor,clashHeroKhan));
+    }
+    // 0.22.289: Jin can fight a duel at exactly 1 HP. The unrelated
+    // last-stand, cutscene and interaction policies keep their own threshold.
+    bool lowBind(const Observation &o)const{
+        return !o.alive && o.lowHealthDuel && !o.standoff && !o.scene &&
+            o.hero && (heroBind(o.hero) ||
+                (hero==o.hero && kind==Clash && pairedHero.object &&
+                 isClashHero(pairedHero.id) && o.count==1 &&
+                 pairedMember.actor==o.members[0].actor && pairedMember.key==o.members[0].key));
+    }
     Kind observe(const Observation &o) {
         // A torn read cannot prove an exit. Publish no ownership for this tick,
         // but retain the occurrence so the next valid snapshot can resolve it.
         if(!o.valid)return None;
-        if(!o.alive || !o.hero || o.count<0 || o.count>8){kind=None;held={};clearPair();if(o.valid&&!o.alive)for(auto &a:actions)a={};return kind;}
+        if(!o.hero || o.count<0 || o.count>8 || (!o.alive && !lowBind(o))){kind=None;held={};clearPair();if(o.valid&&!o.alive)for(auto &a:actions)a={};return kind;}
         if(hero && hero!=o.hero){kind=None;held={};clearPair();for(auto &a:actions)if(a.actor==hero)a={};}
         hero=o.hero;
         bool retained=false;for(int i=0;i<o.count;i++)retained|=o.members[i].actor==held.actor && o.members[i].key==held.key;
@@ -108,7 +142,7 @@ struct State {
         // Jin's recorded bind animation owns the body before membership is
         // published and through its recovery tail. Facing requires the paired
         // opponent's matching action, never an arbitrary nearby actor.
-        if(!o.scene&&!o.standoff&&(has(hero,clashHero)||has(hero,clashHeroKhan))) {
+        if(!o.scene&&!o.standoff&&heroBind(hero)) {
             kind=Clash;held=priorClash;
             if(o.count==1&&has(o.members[0].actor,clashEnemy))held=o.members[0];
             return kind;

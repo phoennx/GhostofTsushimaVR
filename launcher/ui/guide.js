@@ -1,11 +1,11 @@
-/* First-start walkthrough: four pages, shown once for each launcher build (first install and after every update) and again
-   from "First steps" in the footer. Nothing here reads or writes a settings file; "seen" is remembered in the launcher's own
-   browser storage (%LOCALAPPDATA%\GoTVR\Launcher\WebView2), keyed by the mod files this launcher carries. */
+/* The install/update chooser saves only edited combat settings. The four-page
+   walkthrough can be reopened from First steps without prompting again. Seen
+   state is local to the launcher's WebView2 profile and the bundled package. */
 window.GOTVR_GUIDE = (() => {
   'use strict';
   const KEY = 'gotvr.guideSeen';
   const buglog = window.GOTVR_BUGLOG;
-  const GUIDE_REVISION = '4|' + (buglog?.revision || 'missing');
+  const GUIDE_REVISION = '6|' + (buglog?.revision || 'missing');
   const esc = s => String(s).replace(/[&<>"]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]));
   const list = items => '<ul>' + items.map(i => Array.isArray(i) ? `<li>${esc(i[0])}<ul>${i.slice(1).map(x => `<li>${esc(x)}</li>`).join('')}</ul></li>` : `<li>${esc(i)}</li>`).join('') + '</ul>';
   const SETTINGS = [
@@ -20,7 +20,7 @@ window.GOTVR_GUIDE = (() => {
   ];
   const TIPS = [
     ["Rendering", [
-      "START WITH NATIVE STEREO. THIS IS THE MOST TESTED AND VISUALLY BEST. THEN AER. AFW HAS A LOT OF ISSUES AND NEEDS IMPROVEMENT.",
+      "Start with Native Stereo for the best-tested image. Try AER or AFW if you need more performance. Start with the Quality preset for AFW.",
       "For frame generation, the order goes FidelityFX > DLSS-G > Optical Flow, REGARDLESS OF GPU. EVEN WITH AN RTX 5080, FidelityFX has better performance. FG can be used in native stereo.",
       "NVIDIA Reflex can be turned on if you experience heavy input lag, but I’m not sure how that will impact the game.",
       "Please use the shipped game settings first, and then tune from there. I tried to make the game perform well on default Medium settings.",
@@ -50,7 +50,7 @@ window.GOTVR_GUIDE = (() => {
       "Bringing your left hand up to your head and hitting the trigger will show your objectives.",
       "Bringing your right hand up to your head and hitting the trigger will blow wind.",
       "Bowing in game is done by bowing in real life.",
-      "Flick your wrist to flick the blood off your blade.",
+      "Wipe blood off your katana by drawing the blade across your left sleeve near the elbow.",
       "A is jump, B is dodge, Y is chain assassinate (IF AVAILABLE), and X is heal (REGULAR ASSASSINATE IF AVAILABLE).",
       "Tap X to heal or hold X for the item wheel. To open the game menu, keep holding X, point the right stick down and let the stick return to centre.",
       "Left trigger alone is focus, or standoff when the option is available.",
@@ -79,32 +79,118 @@ window.GOTVR_GUIDE = (() => {
        <p>The grab locations below are the defaults. To move or resize a zone, open <b>Settings › Combat › Edit grab zones</b>. Reach into the zone before squeezing the grip.</p>
        ${TIPS.map(s => `<h3>${esc(s[0])}</h3>${list(s[1])}`).join('')}`},
   ];
-  let page = 0, sig = '';
+  let page = 0, sig = '', automatic = false, chooser = null, saving = false;
   const dlg = () => document.getElementById('guide');
   function draw() {
     const d = dlg(); if (!d) return; const p = PAGES[page], last = page === PAGES.length - 1;
+    d.querySelector('#guide-skip').textContent = 'Close';
+    d.querySelector('#guide-next').disabled = false;
     d.querySelector('#guide-step').textContent = `${page + 1} / ${PAGES.length}`;
     d.querySelector('#guide-title').textContent = p.title;
     const b = d.querySelector('#guide-body'); b.innerHTML = p.body(); b.scrollTop = 0;
     d.querySelector('#guide-back').hidden = page === 0;
     d.querySelector('#guide-next').textContent = last ? 'Done' : 'Next';
   }
-  function seen() { try { localStorage.setItem(KEY, sig || 'seen'); } catch {} }
-  function open(at) { const d = dlg(); if (!d) return; page = at || 0; draw(); if (!d.open) d.showModal(); d.querySelector('#guide-next').focus(); }
+  function seen() {
+    if (!automatic) return;
+    automatic = false;
+    try { localStorage.setItem(KEY, sig); } catch {}
+  }
+  function open(at) {
+    const d = dlg(); if (!d) return;
+    chooser = null;
+    d.querySelector('#guide-next').disabled = false;
+    page = at || 0; draw();
+    if (!d.open) d.showModal();
+    d.querySelector('#guide-next').focus();
+  }
+  function choose(style) {
+    const d = dlg(), b = d.querySelector('#guide-body');
+    chooser = style;
+    d.querySelector('#guide-step').textContent = 'Set up';
+    d.querySelector('#guide-title').textContent = 'Choose your combat style';
+    d.querySelector('#guide-back').hidden = true;
+    const skip = d.querySelector('#guide-skip'), next = d.querySelector('#guide-next');
+    skip.textContent = 'Skip';
+    const details = {
+      realism: 'Tighter timing, hitboxes need to line up better with actual sword contact, and more intentional movement. Harder, but more realistic, and closer to the flat game.',
+      classic: 'Combat from old builds. Timing is looser, yet more tested and very fun (in a different way - almost a mix of Sekiro/Ghost of Tsushima and Hack-and-Slash). Still difficult and requires a focus on parrying/blocking.'
+    };
+    const timing = style.timing;
+    const options = timing.options.slice();
+    if (!options.some(([v]) => v === timing.value)) options.unshift([timing.value, 'Custom (' + timing.value + ')']);
+    b.innerHTML = '<p id="guide-training" role="note"><strong>Combat style does not affect Young Jin’s training fight.</strong> ' +
+      'It uses a different backend combat system and can still feel a bit janky.</p>' +
+      '<div class="guide-timing"><label for="guide-difficulty">VR combat timing difficulty</label>' +
+      '<select id="guide-difficulty" aria-describedby="guide-timing-help">' +
+      options.map(([v,label]) => `<option value="${esc(v)}" ${v===timing.value?'selected':''}>${esc(label)}</option>`).join('') +
+      '</select></div><p id="guide-timing-help">Applies to both styles. Easy gives you more time to block and parry. Hard requires more precise timing.</p>' +
+      '<fieldset class="guide-styles" aria-label="Combat Style" aria-describedby="guide-training">' +
+      style.options.map(([value,label]) =>
+        `<label><input type="radio" name="guide-style" value="${esc(value)}" ${value===style.value?'checked':''}><span><strong>${esc(value === 'realism' ? 'Realism (RECOMMENDED, Experimental)' : label)}</strong><small>${esc(details[value])}</small></span></label>`).join('') +
+      '</fieldset><p>Change either option any time in <b>Settings › Combat</b>. Changes apply on the next launch.</p>' +
+      '<div id="guide-error" role="alert"></div>';
+    const difficulty = b.querySelector('#guide-difficulty');
+    const selected = () => b.querySelector('input:checked');
+    const refresh = () => {
+      next.disabled = !selected();
+      next.textContent = selected() && (selected().value!==style.value || difficulty.value!==timing.value) ? 'Save & continue' : 'Continue';
+    };
+    const choices = b.querySelector('fieldset');
+    choices.onchange = difficulty.onchange = refresh;
+    refresh();
+    b.scrollTop = 0;
+    if (!d.open) d.showModal();
+    (selected() || b.querySelector('input')).focus({preventScroll:true});
+    b.scrollTop = 0;
+  }
+  async function nextPage() {
+    const d = dlg();
+    if (!chooser) {
+      if (page < PAGES.length - 1) { page++; draw(); } else d.close();
+      return;
+    }
+    const value = d.querySelector('#guide-body input:checked')?.value;
+    if (saving || !value) return;
+    const difficulty = d.querySelector('#guide-difficulty').value;
+    if (value !== chooser.value || difficulty !== chooser.timing.value) {
+      const controls = d.querySelectorAll('fieldset,select,button');
+      const error = d.querySelector('#guide-error');
+      error.textContent = '';
+      saving = true;
+      controls.forEach(el => el.disabled = true);
+      try { await chooser.save(value,difficulty); }
+      catch (e) { error.textContent = e?.message || 'Could not save your combat settings.'; }
+      finally { saving = false; controls.forEach(el => el.disabled = false); }
+      if (error.textContent) { d.querySelector('#guide-next').focus(); return; }
+    }
+    open(0);
+  }
   function init() {
     const d = dlg(); if (!d || d.dataset.ready) return; d.dataset.ready = '1';
     d.querySelector('#guide-back').onclick = () => { if (page > 0) { page--; draw(); } };
-    d.querySelector('#guide-next').onclick = () => { if (page < PAGES.length - 1) { page++; draw(); } else d.close(); };
-    d.querySelector('#guide-skip').onclick = () => d.close();
+    d.querySelector('#guide-next').onclick = nextPage;
+    d.querySelector('#guide-skip').onclick = () => { if (chooser) open(0); else d.close(); };
+    d.addEventListener('cancel', e => {
+      if (chooser) { e.preventDefault(); if (!saving) open(0); }
+    });
     d.addEventListener('close', seen);
     const again = document.getElementById('guide-open'); if (again) again.onclick = e => { e.preventDefault(); open(0); };
   }
-  // signature: what identifies this launcher build (the mod files it carries). Shown when it differs from the one last seen.
-  function maybeShow(signature) {
-    init(); sig = GUIDE_REVISION + '|' + (signature || 'seen');
+  function maybeShow(signature, style, force=false) {
+    init();
+    if (!dlg() || dlg().open || location.hash === '#crash') return false;
+    sig = GUIDE_REVISION + '|' + (signature || 'seen');
     let last = ''; try { last = localStorage.getItem(KEY) || ''; } catch {}
-    if (last === sig || location.hash === '#crash') return false;
-    open(0); return true;
+    if (!force && last === sig) return false;
+    // A temporarily unreadable profile must not consume the style choice.
+    if (style && !style.writable) {
+      sig += '|guide-only';
+      if (!force && last === sig) return false;
+    }
+    automatic = true;
+    if (style?.writable) choose(style); else open(0);
+    return true;
   }
   document.addEventListener('DOMContentLoaded', init);
   return {maybeShow, open, pages: PAGES.length};

@@ -25,6 +25,7 @@ template<class R> int age(const R& a,const R& b) {
 template<class R> bool history(const R& a,const R& b,bool fixed,bool* jumped=nullptr) {
     if (jumped) *jumped=false;
     if (fixed || !a.valid || !spatial(b,a.epoch) || a.localOrigin!=b.localOrigin ||
+        ((a.imgFlags^b.imgFlags)&GV_SLOT_AFW_VIEW_GRID)!=0 ||
         !b.fence || b.fence>=a.fence || a.tex==b.tex || !b.dW || !b.dH || b.dFrame!=b.imgFrame ||
         !(a.imgFlags & b.imgFlags & GV_SLOT_CUT_VALID) || a.guideCutSerial!=b.guideCutSerial) return false;
     const int ticks=age(a,b);

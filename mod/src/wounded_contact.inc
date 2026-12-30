@@ -189,8 +189,13 @@ static void sample(Pass pass,int slot,u64 now,const float *heroAt,melee::V3 guar
 // validated adult query, once per simulated tick, before live hit delivery.
 static void scan(u64 now,melee::V3 body,melee::V3 guard,melee::V3 tip,bool two,
                  const melee::Cfg &rules,const melee::Edge *edge) {
-    auto pass=begin(false);
     const u64 motion=physicalStroke.load();
+    // Keep any legitimate, already adjudicated contact. Do not bank a
+    // refused pass as a pre-recognition touch on a crawling actor.
+    if(contactSamples.rhythm.active(now) || contactSamples.rhythm.rejected(motion)){
+        ne=0;return;
+    }
+    auto pass=begin(false);
     const bool tracing=edge&&rules.rigidArc&&rules.sweepMs>0&&motion&&physicalPass.id==motion&&
         !physicalPass.rearmed&&now>=motion&&now-motion<=150&&intent.motionAt==motion&&
         intent.n>=2&&intent.lastNow<=now&&now-intent.lastNow<=100;

@@ -7,6 +7,8 @@ struct NativeTarget { uint32_t offset,signature; };
 struct Layout {
     uint32_t worker,clock,ticks,fragmentVt,expiryVt,preference,preferenceRead,bloodManager;
     NativeTarget spawn, root, groups, removeGroup, addGroup, joint, attach, detach, simulate, linear, angular, destroy, update, material, visualState, bloodMake, bloodStart, decals, indexedPaint;
+    uint32_t animationEvent, animationFactories;
+    NativeTarget spawnAttached, particleRoot;
 };
 inline constexpr Layout june{
     0x68f2d0,0x1489df4,0x1115f78,0x1160ba8,0x1160f28,0x1ce064a,0x5547e1,0x1497e68,
@@ -29,6 +31,9 @@ inline constexpr Layout june{
     {0x74d630,0x2f5b5f57u},   // bloodStart
     {0x5870f0,0x12503290u},   // decals
     {0x586df0,0xaa08d487u},   // decal by pose index (rigid pieces have only the root)
+    0x9ea467,0x1804098,           // animation particle event and factory directory
+    {0x5a41d0,0xea3b3257u},       // spawn already attached to a joint
+    {0x5a3840,0x137171e2u},       // take a typed root from that assembly
 };
 inline constexpr Layout november{
     0x68f3d0,0x149edf4,0x1127ef8,0x1172778,0x1172ad0,0x1cf535b,0x5548e1,0x14ace68,
@@ -51,6 +56,9 @@ inline constexpr Layout november{
     {0x74d730,0x2f5b5f57u},   // bloodStart
     {0x587250,0x12503290u},   // decals
     {0x586f50,0xaa08d487u},   // decal by pose index (rigid pieces have only the root)
+    0x9ea957,0x1819108,           // animation particle event and factory directory
+    {0x5a4330,0xea3b3257u},       // spawn already attached to a joint
+    {0x5a39a0,0x137171e2u},       // take a typed root from that assembly
 };
 
 inline uint32_t signature32(const unsigned char* data) {

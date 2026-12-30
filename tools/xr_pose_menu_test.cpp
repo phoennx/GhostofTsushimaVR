@@ -143,6 +143,23 @@ int main(){int failures=0;
  S->sceneFadeRequest=2;
  failures+=!fx::want(1350,false);
  failures+=fx::blackReceipt(); // old black image cannot acknowledge request 2
+ // Reposition during the held phase without another flash. The old
+ // combined dirty signature missed a 20 degree change by itself.
+ fx::on=true;fx::transition={};fx::drawnRequest=0;fx::drawnFade=0;
+ S->sceneFadeRequest=0;S->sceneFadeApplied=0;
+ S->atkAmp=1.f;S->atkDirDeg=-80.f;++S->atkSeq;
+ fx::want(2000,true);failures+=!fx::want(2060,true);
+ failures+=fx::atkI!=1.f || fx::atkAt!=2000 || fx::atkDir!=-80.f;
+ fx::lastDrawSig=fx::pendingDrawSig;fx::drawnAtkDir=fx::atkDir;fx::drawnAtkI=fx::atkI;
+ failures+=fx::want(2065,true);
+ S->atkDirDeg=-60.f;
+ failures+=!fx::want(2080,true);
+ failures+=fx::atkAt!=2000 || fx::atkDir!=-60.f || fx::atkI!=1.f;
+ failures+=!fx::want(2090,true); // failed upload must retry
+ S->atkAmp=0.f;fx::want(2100,true);failures+=fx::atkI!=0 || fx::atkAt!=0;
+ S->atkAmp=1.f;fx::want(2130,true);failures+=fx::atkI!=0;
+ ++S->atkSeq;fx::want(2200,true);fx::want(2250,true);failures+=fx::atkI!=1.f;
+ fx::want(2270,false);fx::want(2300,true);failures+=fx::atkI!=0;
  for(auto &upload:fx::up)upload=nullptr;
  fx::sc.sc=XR_NULL_HANDLE;
  printf("OBS source and full-view theatre framing, XR validity flags, failed locate, inferred-valid poses, poisoned position, startup menu, loss/recovery/recenter: %d failures\n",failures);

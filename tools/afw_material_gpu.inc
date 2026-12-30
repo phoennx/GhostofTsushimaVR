@@ -4,11 +4,15 @@
 // moves the stripe back to the current point. Lighting MUST NOT move depth.
 namespace afw_light_test {
 int run(GPU& gpu,Shader& ps,u32 flags) {
-    int bad=0,total=0;
+    int bad=0,total=0,staleBad=0,staleCount=0;
     constexpr int W=240,H=128;
     for(int div:{1,2}) {
         Pass p(gpu,W,H,W/div,H/div);
-        for(int side:{-1,1})for(int hz:{60,72,80,90,120,144})for(int mode=0;mode<=27;mode++) {
+        for(int side:{-1,1})for(int hz:{60,72,80,90,120,144})for(int sample=0;sample<=29;sample++) {
+            // Keep the pre-roll fabric controls as a second run of 18/19.
+            // An expired pose cannot switch the stripe to tracked wrist lighting.
+            const bool stale=sample>=28;
+            const int mode=stale ? sample-10 : sample;
             // 21..27 test an attachment moving below the motion-mask
             // threshold. 22 is an adjacent flat surface, 23 subpixel
             // jitter, 24 the transition, 25 large displacement, 26 auto
@@ -46,7 +50,7 @@ int run(GPU& gpu,Shader& ps,u32 flags) {
                 float* r=skin+j*12;r[3]=r[7]=1;r[4]=x;r[8]=x+travel;
                 r[5]=r[9]=y;r[6]=r[10]=-.5f;
             };
-            skin[11]=1000.f/hz;skin[75]=1;
+            skin[11]=stale ? 51.f : 1000.f/hz;skin[75]=1;
             place(0,0,0);place(4,0,-.25f);place(2,0,.2f);
             if(mode!=5)place(3,-.2f,0);
             skin[72]=.4f;skin[74]=-.5f;
@@ -90,7 +94,13 @@ int run(GPU& gpu,Shader& ps,u32 flags) {
                 const float a=std::max(0.f,std::min(1.f,(t-lo)/(hi-lo)));
                 return a*a*(3-2*a);
             };
-            const float mix=unmarked ? (accept ? (mode==27?1.f:.875f)*cubic(shift*shift,.0625f,1.44f)*
+            // The center sample sits on the wrist, with no depth slope,
+            // no elbow weight and a full ring of opaque neighbors. At both
+            // angles roll is saturated. Preserve more current-eye light as
+            // rotation increases. The stale controls retain the cloth fade.
+            const bool palm=!stale && (mode==18 || mode==19);
+            const float mix=palm ? .72f-.37f*cubic(t,.0005f,.0025f) :
+                            unmarked ? (accept ? (mode==27?1.f:.875f)*cubic(shift*shift,.0625f,1.44f)*
                                              (1-cubic(shift*shift,36.f,81.f)):0.f) :
                                       mode>=10 && accept ? (steel?.875f-.40f*cubic(t,.0004f,.0100f)
                                                   :1.f-cubic(t,.00072f,.0016f))
@@ -98,12 +108,14 @@ int run(GPU& gpu,Shader& ps,u32 flags) {
             const float expected=mix*.82f+(1-mix)*old[i+1];
             const bool ok=(unmarked?old[i]<.15f:old[i]>.8f) && std::abs(rgb[i+1]-expected)<.003f &&
                 (accept || old[i]==rgb[i]) && z0==z1;
-            ++total;
+            ++(stale ? staleCount : total);
             if(!ok) {
-                if(++bad<10)printf("material mode=%d %dHz side=%d div=%d old=%.4f,%.4f new=%.4f,%.4f expected=%.4f Z=%d\n",mode,hz,side,div,old[i],old[i+1],rgb[i],rgb[i+1],expected,int(z0==z1));
+                ++(stale ? staleBad : bad);
+                if(bad+staleBad<10)printf("material mode=%d %dHz side=%d div=%d old=%.4f,%.4f new=%.4f,%.4f expected=%.4f Z=%d\n",mode,hz,side,div,old[i],old[i+1],rgb[i],rgb[i+1],expected,int(z0==z1));
             }
         }
     }
-    printf("AFW material GPU %d/%d scenes passed\n",total-bad,total);return bad;
+    printf("AFW expired wrist controls %d/%d passed\n",staleCount-staleBad,staleCount);
+    printf("AFW material GPU %d/%d scenes passed\n",total-bad,total);return bad+staleBad;
 }
 }

@@ -45,7 +45,7 @@ struct Hand {u32 buttons=0;float trigger=0,squeeze=0;};
 static Wheel wheel;
 static manual_third_person::CarriedHand carried[2];
 static bool assnXHeld=false,promptXHeld=false,chainXHeld=false;
-static bool blowOnCfg=false,blowgunOn=false;
+static bool blowOnCfg=false,blowgunOn=false;static std::atomic<u64> rangedChosenAt{0};
 static std::atomic<bool> bowHeld{},ghostLock{},sheathTriggerReserved{};
 static bool vive=false;
 static std::atomic<int> thrHeld[2]{},gwTestKind{};

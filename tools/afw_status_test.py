@@ -38,6 +38,8 @@ fixture = r'''
 #include <atomic>
 #include <thread>
 #include "cheeky_afw_api.h"
+#include "cheeky_center.h"
+#include "afw_crop_grid.h"
 namespace render_addons {
 static const wchar_t*g_dir=L"fixture";
 static void logf(const char*,...) {}

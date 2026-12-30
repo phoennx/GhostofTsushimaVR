@@ -46,6 +46,7 @@ scope=block(s,'struct HitScope {')
 hook=s[s.index('    trainingNative::HitScope trainingHit(rec);',s.index('static void hHitProc(')):
        s.index('    if (g_playFlat && !injecting && !parryReplay',s.index('static void hHitProc('))].replace('trainingNative::','')
 pre+=r'''
+#include "combat_style.h"
 #include <cstring>
 #include <initializer_list>
 #include "game_layout.h"
@@ -307,7 +308,10 @@ assert 'cbt::physicalStroke.store(pass.stroke)' in s and 'if(!attacks){' in s
 if 'static bool awaitingApproach(' in s:
     assert 'const u64 lessonEpoch=childSample?cbt::trainingAxisEpoch:0;' in s
     assert 'cbt::intent.strikeKind(),guardOwner,lessonEpoch,gate.localOnly());' in s
-    assert 'vrin::cfg.turnSmooth!=0,fp::rigKind.load()==655 && g_cfg.xr==4' in s
+    assert 'const bool trackedAdultCut=fp::rigKind.load()==655 && g_cfg.xr==4 && !g_playFlat &&' in s
+    assert '!g_flatRender.load() && !vrin::manualThird() && !g_mythStandoff.load() && intentValid;' in s
+    assert 'vrin::cfg.turnSmooth!=0,trackedAdultCut);' in s
+    assert 'cbt::acfg,allowSwing,stab.thrust,!combat_style::classic() && trackedAdultCut && !childSample);' in s
     assert 'const bool mayStep=gate.assist &&' in s
 assert 'physicalIntent.owns(cbt::intent.swingBeganAt)' in s and 'cbt::intent.swDz>cbt::lungeRiseCm&&!trainingCut' in s
 assert 'if(held && (!intentValid || !gripOk[1] || (tw2>.5f && !gripOk[0])))interruptTrainingGrip();' in s

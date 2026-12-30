@@ -30,7 +30,8 @@ alignas(16) static u8 rigMem[0x240]{};
 static float *model=(float*)(rigMem+0x150);
 static bool walkingOwner=true;
 static bool walkingEyeOwner(){return walkingOwner;}
-namespace fp { static u8 *node=rigMem;static int nJ=4;using ::rigOwner;using ::walkingEyeOwner;}
+static bool mountedEyeOwner(){return false;}
+namespace fp { static u8 *node=rigMem;static int nJ=4;using ::rigOwner;using ::walkingEyeOwner;using ::mountedEyeOwner;}
 static bool readable(const void*,size_t){return true;}
 static std::atomic<int>g_afwAnchorHold{0},apubIdx{0};
 static int apubLock;

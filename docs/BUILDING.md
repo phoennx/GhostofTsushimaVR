@@ -22,8 +22,29 @@ sh mod/build.sh
 Both produce `mod/build/xinput1_4.dll`, `mod/build/HID.DLL` and `mod/build/GoTVRHost.exe`. `MH` overrides
 `deps/minhook`; `OXR` overrides `deps/openxr/include`. The shell build also accepts
 `CC`, `CXX` and `STRIP`. The Python build accepts `--output` and compiler overrides.
-Checked-in AFW shader bytecode allows builds without a Windows shader compiler;
-when changing shader source regenerate it using `tools/build_afw_shaders.py` on Windows.
+Ordinary builds use the embedded AFW shader caches. After changing the shared
+HLSL or the patches in `mod/src/afw_presets/`, regenerate the caches on Windows with
+LLVM-MinGW and the x64 DirectX Shader Compiler (DXC 1.9.2609.5 for this cache).
+Use the DXC distribution with its matching dxcompiler and dxil libraries.
+
+```powershell
+python tools/build_afw_shaders.py --compiler <path-to-clang++.exe>
+python tools/build_afw_sm6.py --compiler <path-to-clang++.exe> --dxc <path-to-dxc.exe>
+python tools/build_afw_presets.py --compiler <path-to-clang++.exe> --dxc <path-to-dxc.exe>
+python tools/build_afw_hdr_presets.py --compiler <path-to-clang++.exe> --dxc <path-to-dxc.exe>
+```
+
+Append `--check` to each of the last three commands to compare regenerated
+bytecode without writing it. The HDR generator derives all eight variants per
+preset from the same sources as SDR, preserving HDR10 transfer and output handling.
+The host reads `[gotvr] afw_preset` at startup. `quality` (default), `balanced`
+and `performance` select siQual16, siBal18 and siPerf16 respectively. The input
+signal determines which shader family to load. The launcher UI can be checked
+with Playwright using `node launcher/tests/afw_preset.cjs`.
+
+AFW checks the HLSL hash and shader model at startup. If the SM6 cache is stale,
+the device lacks support, or pipeline creation fails, the host uses the SM5
+vertex and pixel shaders together. No DXC installation is needed to play.
 
 ### Verify a retail update
 

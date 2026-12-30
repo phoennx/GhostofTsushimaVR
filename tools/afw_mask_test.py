@@ -30,7 +30,7 @@ assert 'nh::tick((u8 *)frame);' in game
 assert 'nh::clearSkipped(dev,producerOrder.producer,frame);' in game
 assert game.index('q->ExecuteCommandLists(1, l);',game.index('static void copyFrame('))<game.index('nh::submitted(')
 assert 'dep::captureRenderFrame.load(std::memory_order_relaxed)==frame' in game
-assert 'pk.valid, depthThisFrame, nhBit)' in game
+assert 'pk.valid, depthThisFrame, nhBit, fineNear)' in game
 replay=block(hero,'static int replay(', 'static bool csInit(')
 assert replay.index('!want()')<replay.index('replayScratch()')<replay.index('if(!scratch)return 0;')<replay.index('scratch->keys')
 
@@ -430,7 +430,7 @@ int main(){
             prior[i]=S->layer[i].fence;
         }
         const int idx=frame%3;
-        bool nhBit=false;const int nhLi=nh::record(dev,cl,idx,frame,nh::eyeA,true,valid,nhBit);
+        bool nhBit=false;const int nhLi=nh::record(dev,cl,idx,frame,nh::eyeA,true,valid,nhBit,0.f);
         const bool accepted=valid && (!(native||dump)||!held);
         assert(accepted==nhBit);
         assert((nhLi>=0)==(native && accepted));

@@ -6,6 +6,32 @@ using namespace impact_feedback;
 int main(){
     int a,b;
     const GuardKey k{&a,123,12,1000,1}, other{&b,123,12,1000,1};
+    for(bool two:{false,true})for(unsigned ms:{0u,16u,47u,63u,94u,95u,110u,150u,151u}){
+        ContactHistory h{};
+        h.defer(k,two);h.defer(other,two);
+        const auto x=h.lookup(k);
+        assert(!x.posted && x.waiting==(two?3u:2u));
+        assert(!h.landed(x,999,1.f,70).rightMs);
+        auto wrong=k;++wrong.generation;
+        assert(!h.landed(h.lookup(wrong),1001,1.f,70).rightMs);
+        const auto result=h.landed(x,1000+ms,1.f,70);
+        const auto direct=contact(false,1.f,70);
+        assert(result.rightMs==(ms<=150?direct.rightMs:0u));
+        assert(result.leftMs==(ms<=150&&two?direct.leftMs:0u));
+        assert(result.amp==(ms<=150?direct.amp:0.f));
+        assert(!h.landed(x,1000+ms,1.f,70).rightMs);
+        assert(!h.landed(h.lookup(other),1000+ms,1.f,70).rightMs);
+        h.defer(k,two);h.note(k,2);
+        assert(!h.landed(x,1050,1.f,70).rightMs);
+    }
+    // Actual first-contact shape: no onset, confirmed 16 ms later.
+    for(float gain:{0.f,.16f,.9f,1.f})for(unsigned span:{0u,24u,70u,100u}){
+        ContactHistory pending{};pending.defer(k,true);
+        auto x=pending.lookup(k);
+        auto a=pending.landed(x,1016,gain,span),b=contact(false,gain,span);
+        assert(a.rightMs==b.rightMs && a.leftMs==b.leftMs && a.amp==b.amp);
+        assert(!pending.landed(x,1017,gain,span).rightMs);
+    }
     ContactHistory sent{};
     assert(!sent.lookup(k).key.actor);sent.note(k,2);assert(sent.lookup(k).posted==2&&!sent.lookup(other).posted);
     sent.note(other,0);

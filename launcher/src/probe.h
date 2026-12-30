@@ -5,6 +5,8 @@
 #include "json.h"
 #define XR_NO_PROTOTYPES
 #include <openxr/openxr.h>
+#include "ofxr_discovery.h"
+#include "../../mod/src/ofxr_startup.h"
 
 namespace probe {
 
@@ -19,11 +21,22 @@ inline int child(const std::wstring &modDir, const std::wstring &manifest) {
     };
     if (!manifest.empty() && manifest != L"-") SetEnvironmentVariableW(L"XR_RUNTIME_JSON", manifest.c_str());
     SetEnvironmentVariableW(L"XRFG_DISABLE_OFXR_BRIDGE", L"1"); // as GoTVRHost: OFXR's global tray layer stays out
+    // Enumerate only. Do not enable frame generation during a headset probe.
+    const bool checkOFXR=win::isFile(win::join(modDir,L"OFXR\\XR_APILAYER_OFXRBridge.json"));
+    const bool pathOK=checkOFXR && ofxr_discovery::privatePath(modDir);
     SetDllDirectoryW(modDir.c_str());
     HMODULE loader = LoadLibraryExW(win::join(modDir, L"openxr_loader.dll").c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!loader) return finish("GoTVR\\openxr_loader.dll could not be loaded.");
     auto gipa = (PFN_xrGetInstanceProcAddr)(void *)GetProcAddress(loader, "xrGetInstanceProcAddr");
     if (!gipa) return finish("openxr_loader.dll has no xrGetInstanceProcAddr.");
+    if (checkOFXR) {
+        PFN_xrEnumerateApiLayerProperties list = nullptr;
+        gipa(XR_NULL_HANDLE,"xrEnumerateApiLayerProperties",(PFN_xrVoidFunction *)&list);
+        const auto layer=ofxr_startup::census(list,[](const XrApiLayerProperties &,uint32_t){});
+        w.kv("ofxrDiscovery",ofxr_discovery::restricted(ofxr_discovery::integrity()) ? "restricted" :
+             !pathOK ? "path" : layer==ofxr_startup::Status::present ? "listed" :
+             layer==ofxr_startup::Status::absent ? "missing" : "unknown");
+    }
     PFN_xrCreateInstance create = nullptr;
     gipa(XR_NULL_HANDLE, "xrCreateInstance", (PFN_xrVoidFunction *)&create);
     if (!create) return finish("The OpenXR loader is not usable.");

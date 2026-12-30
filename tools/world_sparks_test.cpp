@@ -9,6 +9,98 @@
 using u64=uint64_t;using u32=uint32_t;
 static GvShared shared{};static GvShared *S=&shared;static u32 g_consumedLocalOrigin=3;
 #include "../mod/src/contact_world_sparks.inc"
+#include "../mod/src/fragment_runtime.h"
+#include "../mod/src/combat_blood.h"
+#include <atomic>
+namespace combat_fixture {
+namespace game_layout { static bool updated=true; }
+static uintptr_t g_base=0x140000000ull;
+static std::atomic<u32> t_tick{0},g_renderEpoch{7},g_consumedLocalOrigin{11};
+static bool g_playFlat=false,readable=true;
+static std::atomic<bool> g_flatRender{false};
+static struct { int xr=4; } g_cfg;
+static float g_nativeUnitsPerM=100.f;
+static unsigned char preference=1;
+static int reads=0;
+static bool safeCopy(void *d,const void *p,size_t n){
+    ++reads;
+    assert(n==1 && uintptr_t(p)==g_base+(game_layout::updated?death_fx::november:death_fx::june).preference);
+    if(!readable)return false;
+    std::memcpy(d,&preference,1);return true;
+}
+#include "../mod/src/combat_blood_game.inc"
+static void verify(){
+    auto send=[](bool cut=true){return publishCombatBlood({125,230,146},{3,4,0},cut);};
+    maintainCombatBlood();assert(!reads);
+    assert(!send()); // No writer outside the simulation thread.
+    t_tick=GetCurrentThreadId();
+    g_playFlat=true;assert(!send());g_playFlat=false;
+    g_flatRender=true;assert(!send());g_flatRender=false;
+    g_cfg.xr=0;assert(!send());g_cfg.xr=4;
+    readable=false;assert(!send());readable=true;
+    preference=0;assert(!send());preference=1;
+    assert(!publishCombatBlood({1,2,NAN},{1,0,0},true));
+    assert(!publishCombatBlood({1,2,3},{},true));
+    assert(!S->combatBloodSeq);
+    S->wipeDroplet.id=120;S->worldSpark.id=121;
+    assert(send(false)==1);
+    game_layout::updated=false;
+    assert(send()==2 && send()==3);
+    assert(S->combatBloodSeq==6);
+    world_spark_event::Event entries[GV_COMBAT_BLOOD]{};
+    assert(gvRead(&S->combatBloodSeq,[&]{memcpy(entries,S->combatBlood,sizeof entries);}));
+    for(unsigned i=0;i<GV_COMBAT_BLOOD;++i){
+        auto &e=entries[i];
+        assert(e.id==i+1 && e.epoch==7 && e.localOrigin==11);
+        assert(e.point[0]==1.25f && fabsf(e.point[2]-1.46f)<.0001f && e.units==100);
+        assert(fabsf(e.normal[0]-.6f)<.0001f && fabsf(e.normal[1]-.8f)<.0001f);
+        assert(e.power==(i?1.f:.7f));
+    }
+    assert(send()==4 && S->combatBlood[0].id==4 && S->combatBlood[1].id==2);
+    assert(S->wipeDroplet.id==120 && S->worldSpark.id==121);
+    preference=0;maintainCombatBlood();
+    for(auto &e:S->combatBlood)assert(!e.id);
+    assert(S->wipeDroplet.id==120 && S->worldSpark.id==121);
+    float blade[]{150,210,160,0,350,40},base[]{160,208,15},player[]{35,208,12};
+    assert(!publishWindupBlood(blade,base,player)); // Blood disabled.
+    preference=1;
+    assert(!publishWindupBlood(nullptr,base,player));
+    blade[3]=NAN;assert(!publishWindupBlood(blade,base,player));blade[3]=0;
+    blade[0]+=300;assert(!publishWindupBlood(blade,base,player));blade[0]-=300;
+    const auto serial=publishWindupBlood(blade,base,player);
+    assert(serial==5);
+    auto &w=S->combatBlood[1];assert(w.id==serial && w.power==.7f);
+    assert(fabsf(w.point[0]-1.46f)<.0001f && fabsf(w.point[1]-2.10f)<.0001f && w.normal[0]<0 && w.normal[1]>0);
+    preference=0;maintainCombatBlood();
+    auto e=entries[0];e.issuedMs=0xffffffffull-100u;
+    gvPublishCombatBlood(S,e);
+    assert(gvCombatBloodPending(S,e.issuedMs));
+    assert(gvCombatBloodPending(S,e.issuedMs+359));
+    assert(!gvCombatBloodPending(S,e.issuedMs+360));
+    assert(!gvCombatBloodPending(S,e.issuedMs+2024));
+    S->combatBloodSeq=0;S->wipeDroplet={};S->worldSpark={};
+    world_sparks::Burst burst{{.1f,1.2f,1.4f},{1,0,0},1,13};
+    int checks=0;
+    for(int hz:{20,30,36,45,60,72,80,90,120,144,240}){
+        for(int id=1;id<=64;++id){
+            burst.seed=id;
+            for(int k=0;k<10;++k){
+                const float age=.01f*k;
+                const auto a=combat_blood::sample(burst,0,age);
+                const float dt=1.f/hz;
+                const auto b=combat_blood::sample(burst,0,age+dt);
+                const auto c=combat_blood::sample(burst,0,age+2*dt);
+                assert(a.opacity>.5f && b.opacity>.5f && c.opacity>.5f);
+                assert(a.head[0]<b.head[0] && b.head[0]<c.head[0]);
+                assert(b.head[2]-a.head[2]>c.head[2]-b.head[2]);
+                assert(b.head[0]>b.tail[0] && b.radius>.003f);
+                ++checks;
+            }
+        }
+    }
+    printf("PASS %d combat blood motion checks plus publication, lifetime, ring, setting and writer ownership\n",checks);
+}
+}
 using namespace contact_constraints;
 struct World {Kind kind=Kind::World;bool known=true,enabled=true;};
 static bool query(void *opaque,const Sweep *s,unsigned n,Hit *out){
@@ -24,6 +116,7 @@ static Result strike(Part part,Kind kind,bool hardware=false,bool known=true){
  p.position.x=.01f;f.sample+=16000000;auto hit=state.step(f,query,&world);return hit;
 }
 int main(){
+ combat_fixture::verify();
  {
   int world, hud, fade, effect;
   int* layers[4]={&world,&hud,&fade,nullptr};

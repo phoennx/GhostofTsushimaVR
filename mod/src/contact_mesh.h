@@ -346,6 +346,32 @@ public:
         float first;
         return !tree.empty()&&intersects(tree[0].box,from,to,radius,1,first);
     }
+    // Optional read-only spatial sample for a cosmetic effect. The shared
+    // node budget bounds work even in a dense scene. No BVH state changes.
+    template<class Visitor>
+    void visitLocal(Bounds region,unsigned& budget,Visitor yield)const{
+        if(!budget || tree.empty())return;
+        unsigned stack[64]{},n=1;
+        const auto overlaps=[&](const Bounds& box){
+            for(unsigned k=0;k<3;++k)
+                if(axis(box.maximum,k)<axis(region.minimum,k) ||
+                   axis(box.minimum,k)>axis(region.maximum,k))return false;
+            return true;
+        };
+        while(n && budget){
+            const auto& node=tree[stack[--n]];--budget;
+            if(!overlaps(node.box))continue;
+            if(!node.count){
+                if(n>62)return;
+                stack[n++]=node.right;stack[n++]=node.left;continue;
+            }
+            for(unsigned i=0;i<node.count && budget;++i){
+                --budget;
+                const auto index=order[node.first+i];
+                if(overlaps(bounds(triangles[index])))yield(triangles[index],index);
+            }
+        }
+    }
     const std::vector<Triangle>& facets()const{return triangles;}
     void clear(){triangles.clear();order.clear();tree.clear();onePlane=false;}
     bool build(const Triangle *input,unsigned count){

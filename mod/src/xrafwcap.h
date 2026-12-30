@@ -152,13 +152,15 @@ static void take(const XrView v[2], DXGI_FORMAT outFmt) {
     std::vector<Im> im; for (int e = 0; e < 2; e++) for (int b = 0; b < 3; b++) if (sn[e][b].ok) { Im x{}; x.e = e; x.b = b; x.s = sn[e][b].s; x.x = sn[e][b].x; x.surface=sn[e][b].surface; x.epoch=sn[e][b].epoch; x.origin=sn[e][b].origin; x.c = tex[x.s.tex]; x.z = dtex[x.s.tex]; x.v = (mtex[x.s.tex] && S->mvFrame[x.s.tex] == x.s.frame && S->mvW[x.s.tex] && S->mvH[x.s.tex]) ? mtex[x.s.tex] : nullptr; x.vW = x.v ? S->mvW[x.s.tex] : 0; x.vH = x.v ? S->mvH[x.s.tex] : 0; im.push_back(x); }
     if (im.empty()) return fail("no complete eye image with depth");
     // the references: eye e native at frame f (T) with the other eye's image of the same frame (A) and its own older one (B, the newest older)
-    struct Rf { int e, a, b, t; int res = 1; int lay = 0; uint32_t policy = 0; CapRefX x{}; uint32_t ownership = 0; afw_surface::Pair material{}; };   /* 0.18.62 x: the held source's two records, the model's reason, the grips (the trailer) */   /* 0.18.60 lay: 0 no layer drawn, 1 drawn, 2 drawn but its record changed during the capture (torn) */ std::vector<Rf> rf;
+    struct Rf { int e, a, b, t; int res = 1; int lay = 0; uint32_t policy = 0; CapRefX x{}; uint32_t ownership = 0; afw_surface::Pair material{}; bool fixedActor=false; };   /* 0.18.62 x: the held source's two records, the model's reason, the grips (the trailer) */   /* 0.18.60 lay: 0 no layer drawn, 1 drawn, 2 drawn but its record changed during the capture (torn) */ std::vector<Rf> rf;
     for (int e = 0; e < 2; e++) { int bt = -1, ba = -1;
         for (int i = 0; i < (int)im.size(); i++) if (im[i].e == e) for (int j = 0; j < (int)im.size(); j++) if (im[j].e == 1 - e && im[j].s.frame == im[i].s.frame && (bt < 0 || (int)(im[i].s.frame - im[bt].s.frame) > 0)) { bt = i; ba = j; }
         if (bt < 0) continue; int bb = -1;
         for (int i = 0; i < (int)im.size(); i++) if (im[i].e == e && (int)(im[bt].s.frame - im[i].s.frame) > 0 && (bb < 0 || (int)(im[i].s.frame - im[bb].s.frame) > 0)) bb = i;
         rf.push_back({e, ba, bb, bt, 1, 0}); if (afw::psoR3 && afw::psoS3 && bb >= 0) rf.push_back({e, ba, bb, bt, 3, 0}); }   // 0.18.58 R3-5: the same inputs through resolve 1 AND resolve 3 (GPU against GPU, the shaders as shipped)
-    const bool okInit = afw::init(outFmt); if (okInit) afw::views(texGen, tex, dtex, texFmt, mtex);
+    const bool pqSource=eyeblit::tenBit(texFmt);
+    const bool okInit = afw::init(outFmt,pqSource);
+    if (okInit) afw::views(texGen,tex,dtex,pqSource?DXGI_FORMAT_R10G10B10A2_UNORM:texFmt,mtex);
     if (!okInit) rf.clear();
     if (!rf.empty() && (refW != texW || refH != texH || refFmt != outFmt || !refImg[0])) {
         for (auto &r : refImg) if (r) { r->Release(); r = nullptr; }
@@ -178,13 +180,17 @@ static void take(const XrView v[2], DXGI_FORMAT outFmt) {
                 o.guideJitterValid=m.x.guideJitterValid!=0;
                 o.surface=m.surface;o.epoch=m.epoch;o.localOrigin=m.origin;o.guideCutSerial=m.x.guideCutSerial;
                 memcpy(o.guideJitter,m.x.guideJitter,sizeof o.guideJitter); return o; };
-            const Shown sa = sh(im[r.a]), sb = sh(im[r.b]); int why = -1; r3m::choose(sa, sb, im[r.t].s.pose, g_afwRebaseH != 0, B.cam.pose, &why, false); r.x.reason = (u32)why;
+            const Shown sa = sh(im[r.a]), sb = sh(im[r.b]); int why = -1;
+            GvPose inA{};
+            const bool anchored=r3m::choose(sa,sb,im[r.t].s.pose,g_afwRebaseH!=0,B.cam.pose,&why,false,&inA);
+            r.x.reason = (u32)why;
             if (g_afwDepthPhase) {
                 if (sa.imgFlags & GV_SLOT_CUT_VALID) afw_source_view::phase(sa,A.rasterUV);
                 if (sb.imgFlags & GV_SLOT_CUT_VALID) afw_source_view::phase(sb,B.rasterUV);
             }
             memcpy(r.x.bUsed.q, B.cam.pose.q, 16); memcpy(r.x.bUsed.p, B.cam.pose.p, 12);
             if (g_afwGrips) r3m::grips(sa, A.cam.pose, sb, B.cam.pose, afw::grips, false);
+            afw::grips.anchored=anchored;
             r.material=afw::grips.material;
             r.x.reserved[3]=afw::grips.still?1u:0u;r.x.gripMask = afw::grips.mask; r.x.reach = B.cam.heroBit ? 1.2f : 0.3f; memcpy(r.x.gq, afw::grips.q, sizeof r.x.gq); memcpy(r.x.ga, afw::grips.a, sizeof r.x.ga); memcpy(r.x.gb, afw::grips.b, sizeof r.x.gb); }
         // 0.18.58 R3-5: the game's native hero layer rendered with A's image for this eye (as live) - the capture judges the hands as the headset shows them
@@ -205,8 +211,9 @@ static void take(const XrView v[2], DXGI_FORMAT outFmt) {
         const int resWas = g_afwResolve; g_afwResolve = r.res; r.policy = g_r3Policy.disabled;
         auto *c = beginCl(); afw::lastKey[r.e].ok = false;
         const u64 hw0 = afw::nHeroWarps, d0 = afw::r3::nDraw;   // 0.18.60 audit 2317 FIX 1: what the warp really drew, not what was found
-        refOk[i] = afw::warp(c, ring, r.e, A, B, im[r.t].s.pose, im[r.t].s.fov, refImg[ri], texW, texH, agree, (int)S->afwDebug, false, hsp) && afw::capKOk[r.e];
+        refOk[i] = afw::warp(c, ring, r.e, A, B, im[r.t].s.pose, im[r.t].s.fov, refImg[ri], texW, texH, agree, (int)S->afwDebug, false, hsp, afwResolveSignal(r.res)) && afw::capKOk[r.e];
         r.ownership=afw::capOwnership[r.e];
+        r.fixedActor=r.res==3 && afw::capFixedActor[r.e];
         submitCl(); const bool complete=afw::gpuIdle(); afw::lastKey[r.e].ok = false; g_afwResolve = resWas; memcpy(refK[i].data(), afw::capK[r.e], sizeof(float) * 88); afw::grips.mask = 0;
         if(!complete) return fail("GPU reference incomplete");
         r.lay = afw::nHeroWarps != hw0 ? 1 : 0;
@@ -250,7 +257,7 @@ static void take(const XrView v[2], DXGI_FORMAT outFmt) {
     for (auto &x : im) { CapImg c{}; c.eye = (u32)x.e; c.buf = (u32)x.b; c.tex = x.s.tex; c.frame = x.s.frame; c.fence = x.s.fence; memcpy(c.pose.q, x.s.pose.q, 16); memcpy(c.pose.p, x.s.pose.p, 12); memcpy(c.fov, x.s.fov, 16);
         c.dW = x.s.dW; c.dH = x.s.dH; c.dFrame = x.s.dFrame; c.dNear = x.s.dNear; c.flags = x.s.flags; c.ticket = x.s.ticket; c.ok = (u32)x.s.seq; c.cW = x.fc.Footprint.Width; c.cH = x.fc.Footprint.Height; c.cFmt = x.cFmt; c.zW = x.zW; c.zH = x.zH; c.zFmt = x.zFmt; if (x.v) { c.mvW = x.vW; c.mvH = x.vH; c.mvFmt = (u32)DXGI_FORMAT_R16G16_FLOAT; c.mvBpp = 4; c.mvSpan = S->mvSpan; } put(&c, sizeof c); }
     std::vector<int> idx(im.size()); for (size_t i = 0; i < im.size(); i++) idx[i] = (int)i;
-    for (size_t i = 0; i < rf.size(); i++) if (refOk[i]) { CapRef c{}; c.dstEye = rf[i].e; c.imgA = rf[i].a; c.imgB = rf[i].b; c.imgT = rf[i].t; c.W = texW; c.H = texH; c.fmt = (u32)outFmt; c.hasB = rf[i].b >= 0; memcpy(c.k, refK[i].data(), sizeof c.k); c.reserved[0] = (u32)rf[i].res; c.reserved[1] = (u32)rf[i].lay; c.reserved[3] = 0x50335231u; c.reserved[4] = rf[i].policy; c.reserved[5]=ownershipTag; c.reserved[6]=rf[i].ownership; /* P3R1: exact resolve policy used for this reference */ c.reserved[2] = (g_afwTSkipMoving && rf[i].b>=0 && (im[rf[i].b].s.flags & GV_SLOT_MOVEBIT)) ? 1u : 0u; put(&c, sizeof c); }   /* 0.18.58 reserved[0] the resolve, [1] the hero layer drawn (0.18.60: 2 = torn) */
+    for (size_t i = 0; i < rf.size(); i++) if (refOk[i]) { CapRef c{}; c.dstEye = rf[i].e; c.imgA = rf[i].a; c.imgB = rf[i].b; c.imgT = rf[i].t; c.W = texW; c.H = texH; c.fmt = (u32)outFmt; c.hasB = rf[i].b >= 0; memcpy(c.k, refK[i].data(), sizeof c.k); c.reserved[0] = (u32)rf[i].res; c.reserved[1] = (u32)rf[i].lay; c.reserved[3] = 0x50335231u; c.reserved[4] = rf[i].policy; c.reserved[5]=ownershipTag; c.reserved[6]=rf[i].ownership; if(rf[i].fixedActor)c.reserved[7]=fixedActorTag; /* P3R1: exact resolve policy used for this reference */ c.reserved[2] = (g_afwTSkipMoving && rf[i].b>=0 && (im[rf[i].b].s.flags & GV_SLOT_MOVEBIT)) ? 1u : 0u; put(&c, sizeof c); }   /* 0.18.58 reserved[0] the resolve, [1] the hero layer drawn (0.18.60: 2 = torn) */
     uint8_t *m = nullptr; D3D12_RANGE rr{0, (SIZE_T)total};
     if (FAILED(rb->Map(0, &rr, (void **)&m)) || !m) { rb->Release(); delete j; return fail("map"); }
     auto rows = [&](const D3D12_PLACED_SUBRESOURCE_FOOTPRINT &fp, u32 w, u32 hgt) { const size_t rowB = (size_t)w * bppOf((u32)fp.Footprint.Format); for (u32 y = 0; y < hgt; y++) put(m + fp.Offset + (size_t)y * fp.Footprint.RowPitch, rowB); };

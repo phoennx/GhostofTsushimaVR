@@ -38,6 +38,7 @@ SOFTWARE.
 namespace world_sparks {
 
 inline constexpr int kSparks = 16;
+inline constexpr int kMaxStreaks = 28; // room for the finer droplets around a fresh cut
 inline constexpr float kLongest = 0.26f;     // s that a spark lasts, at most
 inline constexpr float kStreak = 0.035f;    // s of its way that is drawn behind it
 inline constexpr float kSlowest = 0.7f;   // m/s at first, for the strongest burst
@@ -63,8 +64,8 @@ struct Shown {
     float strength = 0.0f;  // 0: nothing to draw
     float aspect = 1.0f;
     float flash[4] = {};             // X, Y, radius and brightness
-    float streak[kSparks][4] = {};   // its tail, and then its head
-    float look[kSparks][2] = {};     // radius and brightness; 0 is not shown
+    float streak[kMaxStreaks][4] = {};   // its tail, and then its head
+    float look[kMaxStreaks][2] = {};     // radius and brightness; 0 is not shown
 };
 
 // The same number for the same three, from 0 up to 1.
@@ -264,7 +265,7 @@ inline constexpr float kThinnest = 0.0012f;  // about a pixel, so that far ones 
 
 // The part of the image that some of the sparks light up (left, bottom, right, top), so that
 // only that has to be drawn. False if it is none of it.
-inline bool Box(const Shown& shown, int first, int count, bool flash, float out[4]) {
+inline bool Box(const Shown& shown, int first, int count, bool flash, float out[4], float reachFactor=kStreakReach) {
     out[0] = shown.aspect;
     out[1] = 1.0f;
     out[2] = -shown.aspect;
@@ -283,9 +284,9 @@ inline bool Box(const Shown& shown, int first, int count, bool flash, float out[
     if (flash && shown.flash[3] > 0.0f) {
         add(shown.flash[0], shown.flash[1], kFlashReach * shown.flash[2]);
     }
-    for (int i = first; i < first + count && i < kSparks; ++i) {
+    for (int i = first; i < first + count && i < kMaxStreaks; ++i) {
         if (shown.look[i][1] > 0.0f) {
-            const float reach = kStreakReach * std::fmax(shown.look[i][0], kThinnest);
+            const float reach = reachFactor * std::fmax(shown.look[i][0], kThinnest);
             add(shown.streak[i][0], shown.streak[i][1], reach);
             add(shown.streak[i][2], shown.streak[i][3], reach);
         }

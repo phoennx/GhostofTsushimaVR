@@ -49,5 +49,16 @@ int main() {
         }
         auto r=w.sum();check(r.longestMs==703 && r.largestGap==500,"separate missing samples from blocked movement");
     }
+    for (unsigned hz : {60u, 72u, 80u, 90u, 120u, 144u}) {   // the bow let go, the stick at rest from +100 ms
+        auto run = [&](uint32_t stopsAt, float pad, int mode, bool block) {
+            Win w; w.begin(1000, "bow let go");
+            for (unsigned k = 0; k * 1000 / hz < 3000; ++k) { const uint32_t t = k * 1000 / hz; Sample s; s.stick = t < 100 ? 0.9f : 0.0f; s.pad = t < 100 ? 0.9f : pad; s.speed = t < stopsAt ? 3.0f : 0.0f; s.mode = mode; s.block = block; w.add(1000 + t, s); }
+            return w.drift(); };
+        const Drift d = run(2000, 0, 16, false);
+        check(d.longestMs > 1200 && d.longestMs <= 1300 && d.from >= 700 && d.from < 740 && d.speed == 3.0f && d.i0 >= 0, "still walking with the stick at rest is reported");
+        check(!run(600, 0, 1, false).longestMs, "an ordinary stop is not a drift");
+        check(!run(3000, 0.7f, 1, false).longestMs, "an assisted step or room-scale walk is not a drift");
+        check(!run(3000, 0, 15, false).longestMs && !run(3000, 0, 1, true).longestMs, "a horse or a scene moves him itself");
+    }
     std::printf("move_trace_test: %d failure(s)\n", fails); return fails ? 1 : 0;
 }

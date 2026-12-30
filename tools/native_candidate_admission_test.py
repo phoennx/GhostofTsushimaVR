@@ -37,12 +37,18 @@ cpp=r'''
 #include <cstdio>
 #include <cstring>
 #include "gotvr_shared.h"
+#include "wait_trace.h"
 #include "native_pair_lease.h"
 #include "native_candidate_lease.h"
 #include "render_policy.h"
 #include "afw_history.h"
 using u32=uint32_t;using u64=uint64_t;
 static GvShared storage{},*S=&storage;static LONG texGen=1;
+static struct {u64 predictedDisplayTime=1;bool shouldRender=true;}fs;
+static wait_trace::Monitor copyMonitor;
+static constexpr u64 sampleTick=1000,frameWaitDone=1,lastHostDone=0;
+static constexpr bool useGame=true,gameFresh=true,focused=true,headOk=true;
+static constexpr int beginResult=XR_SUCCESS,waitResult=XR_SUCCESS;
 struct Fence{u64 completed=1000;u64 GetCompletedValue(){return completed;}} gpu,game;
 static Fence *ownFence=&gpu,*gameFence=&game;static int tex[GV_TEXCOUNT]={1,1,1,1,1,1};
 #include "host_image_leases.inc"
@@ -63,7 +69,7 @@ static void seed(){
 }
 static void production(int mode,int race=0){
     seed();render_bridge::active=mode!=0;render_bridge::cfg.frameGen=mode;
-    const LONG imageEpoch=7;const bool afwWant=false;struct{u64 predictedDisplayTime=1;}fs;
+    const LONG imageEpoch=7;const bool afwWant=false;
     Shown shown[2]{},pick[2]{};
 ''' + discover + r'''
     if(!race){

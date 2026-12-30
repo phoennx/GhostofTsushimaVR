@@ -1,30 +1,40 @@
 // Recognition may run before the current game tick's equipment lookup.
-static blade_blood::Intent pendingBladeClean;
+static blade_blood::Intent pendingBladeClean, pendingSleeveSlide;
+static std::atomic<bool> pendingSleeveReady{false};
+static u64 completedStrokeId=0, slideStrokeId=0; // Protected by pendingBladeCleanLock.
 static std::atomic<bool> pendingBladeCleanReady{false};
 static SRWLOCK pendingBladeCleanLock=SRWLOCK_INIT;
 static void drainCosmeticBladeGesture(){
     if(GetCurrentThreadId()!=t_tick.load())return;
     // The second-eye tick has no new authoritative equipment lookup.
     if(g_freezeNow.load() || g_zPhase.load()>0)return;
-    if(!pendingBladeCleanReady.load(std::memory_order_acquire))return;
+    if(!pendingBladeCleanReady.load(std::memory_order_acquire) &&
+       !pendingSleeveReady.load(std::memory_order_acquire))return;
     AcquireSRWLockExclusive(&pendingBladeCleanLock);
-    auto request=pendingBladeClean;
-    pendingBladeClean={};pendingBladeCleanReady.store(false,std::memory_order_release);
+    // A wipe always wins over a tactile sample, including on a retry.
+    const bool sliding=!pendingBladeCleanReady.load(std::memory_order_relaxed);
+    auto request=sliding?pendingSleeveSlide:pendingBladeClean;
+    const u64 stroke=sliding?slideStrokeId:completedStrokeId;
+    pendingSleeveReady.store(false,std::memory_order_release);
+    if(!sliding){pendingBladeClean={};pendingBladeCleanReady.store(false,std::memory_order_release);}
     ReleaseSRWLockExclusive(&pendingBladeCleanLock);
+    if(sliding && (!request.at || GetTickCount64()-request.at>45))return;
     auto retry=[&](){
+        if(sliding)return false;
         const auto now=GetTickCount64();
         if(now<request.at || now-request.at>=85)return false;
         AcquireSRWLockExclusive(&pendingBladeCleanLock);
         if(!pendingBladeCleanReady.load(std::memory_order_relaxed)){
-            pendingBladeClean=request;pendingBladeCleanReady.store(true,std::memory_order_release);
+            completedStrokeId=stroke;pendingBladeClean=request;pendingBladeCleanReady.store(true,std::memory_order_release);
         }
         ReleaseSRWLockExclusive(&pendingBladeCleanLock);
         return true;
     };
     namespace model=fp::frozen_render_pose;
     const auto hero=fp::heroPtr();
-    const char* gesture=request.elbow?"forearm wipe":"wrist flick";
+    constexpr const char* gesture="forearm wipe";
     auto declined=[&](const char* why){
+        if(sliding)return;
         logf("BLADE: sample=%llu %s declined: %s", (unsigned long long)request.sample,gesture,why);
     };
     if(!game_layout::updated || g_playFlat || g_cfg.xr!=4 || !fp::activeNow || g_flatRender.load() ||
@@ -76,6 +86,18 @@ static void drainCosmeticBladeGesture(){
        lastCompleted.actor==request.actor && lastCompleted.generation==request.generation &&
        lastCompleted.scene==request.scene && lastCompleted.drawStart==request.drawStart &&
        lastCompleted.trackingOrigin==request.trackingOrigin)return;
+    // Right controller only. Renew a short, weak pulse while the steel is
+    // sliding. A stronger combat pulse still wins in the existing mixer.
+    static u64 wetStroke=0;
+    if(sliding){
+        const bool continuing=stroke && stroke==wetStroke && lastCompleted.blade==blade &&
+            lastCompleted.actor==request.actor && lastCompleted.generation==request.generation &&
+            lastCompleted.scene==request.scene && lastCompleted.drawStart==request.drawStart &&
+            lastCompleted.trackingOrigin==request.trackingOrigin && request.at>=lastCompleted.at &&
+            request.at-lastCompleted.at<=450;
+        if(continuing || native_wipe::wet(blade))vrin::pulseHeld(1,.23f,54u);
+        return;
+    }
     const auto result=native_wipe::apply(blade,native_wipe::spawn);
     using R=native_wipe::Result;
     if(result.result==R::Unavailable && retry())return;
@@ -83,38 +105,27 @@ static void drainCosmeticBladeGesture(){
     if(result.result==R::Unavailable){declined("native appearance group unavailable");return;}
     if(result.result==R::Unconfirmed){declined("native appearance removal not confirmed");return;}
     const bool changed=result.result==R::Changed;
-    if(changed && result.enabled && !result.spray)emitWipeSpray(request.actor,blade,request.elbow);
-    vrin::pulseHeld(1,changed?.40f:.22f,changed?70:45);
+    if(changed && result.enabled && !result.spray)emitWipeSpray(request.actor,blade);
+    wetStroke=changed && result.enabled?stroke:0;
+    if(changed && result.enabled)vrin::pulseHeld(1,.27f,54u);
     logf("BLADE: sample=%llu %s native wipe group=%s visibleBefore=%d dirtyBefore=%d flagReset=%d bloodEnabled=%d attachedSpray=%d",
          (unsigned long long)request.sample,gesture,changed?"removed":"already hidden",int(result.wasVisible),
          result.flagKnown?int(result.wasDirty):-1,int(result.flagCleared),changed?int(result.enabled):-1,int(result.spray));
 }
 
 // One rollup per eight seconds of drawn-sword time, plus the final partial window.
-// A missing left-arm sample is useful evidence and never vetoes the right wrist.
 struct BladeGestureTrace {
-    enum Gate { Ready, OtherMode, OtherItem, NoTracking, NoKatana, Defense, Trigger, UnavailableBlade,
-                LeftTracking, ArmPose, NoArm, Disabled, Attack, Generation, GuardInput, CommittedImpact, Count };
+    enum Gate { Ready, OtherMode, OtherItem, NoTracking, NoKatana, Defense, UnavailableBlade,
+                LeftTracking, ArmPose, NoArm, Disabled, Count };
     static const char* name(Gate gate){
-        static constexpr const char* names[]={"ready","mode","other-item","right-tracking","katana","action","trigger",
-            "blade-geometry","left-tracking","arm-pose","arm-sample","disabled","blade-contact","owner/origin/time","guard-input","confirmed-impact"};
+        static constexpr const char* names[]={"ready","mode","other-item","right-tracking","katana","action",
+            "blade-geometry","left-tracking","arm-pose","arm-sample","disabled"};
         static_assert(sizeof(names)/sizeof(*names)==Count);
         return names[gate];
     }
-    // Keep the newest decisions, including the gesture interrupted on release.
-    // Emit this bounded history only at the existing rollup; no per-tick I/O.
-    struct Decision { u64 at;const char *reason;Gate gate;float angle,travel; };
-    Decision recent[8]{};
-    unsigned decisions=0;
-    void finish(u64 at,const char* reason,Gate gate,const clean_flick::State& flick){
-        if(!since)since=at;
-        recent[decisions++ % 8]={at,reason,gate,flick.peakAngle*57.29578f,flick.travelCm};
-        peakDeg=fmaxf(peakDeg,flick.peakAngle*57.29578f);
-        wristWhy=reason;
-    }
-    unsigned wrist[Count]{}, elbow[Count]{}, samples=0, wc=0,wr=0,ec=0,er=0;
-    const char* wristWhy="no candidate"; const char* elbowWhy="no candidate";
-    float peakDeg=0, maxRub=0, surfaceTravel=0, preTravel=0;
+    unsigned elbow[Count]{}, samples=0, ec=0,er=0;
+    const char* elbowWhy="no candidate";
+    float maxRub=0, surfaceTravel=0, preTravel=0;
     const char* surfaceWhy="none";const char* preWhy="none";
     float closestRub=1.e6f,rawNear=1.e6f,shownNear=1.e6f;
     const char *rawWhy="unavailable",*shownWhy="unavailable";
@@ -122,14 +133,13 @@ struct BladeGestureTrace {
     unsigned heldBoth=0,heldSteel=0,heldOther=0;
     u64 since=0;
     void write(){
-        if(!samples && !decisions)return;
+        if(!samples)return;
         auto top=[&](const unsigned* counts){
             int k=0;for(int i=1;i<Count;++i)if(counts[i] && (!k || counts[i]>counts[k]))k=i;
             return k?name(Gate(k)):"none";
         };
-        logf("BLADE: observations=%u wrist ready=%u candidates=%u rejected=%u peak=%.0fdeg last=%s blocked_by=%s; elbow ready=%u candidates=%u rejected=%u travel=%.1fcm last=%s blocked_by=%s",
-             samples,wrist[Ready],wc,wr,peakDeg,wristWhy,top(wrist),
-             elbow[Ready],ec,er,maxRub,elbowWhy,top(elbow));
+        logf("BLADE: observations=%u elbow ready=%u candidates=%u rejected=%u travel=%.1fcm last=%s blocked_by=%s",
+             samples,elbow[Ready],ec,er,maxRub,elbowWhy,top(elbow));
         if(heldBoth || heldSteel || heldOther || closestRub<1.e6f)
             logf("BLADE: forearm nearest eligible axis=%.1fcm (-1 unavailable), both grips=%u steel grip=%u other held=%u",
                  closestRub<1.e6f?closestRub:-1.f,heldBoth,heldSteel,heldOther);
@@ -139,27 +149,12 @@ struct BladeGestureTrace {
                  rawWhy,shownWhy);
         if (surfaceTravel>0 || preTravel>0)
             logf("BLADE: surface travel drawn=%.1fcm (%s) pre=%.1fcm (%s)",surfaceTravel,surfaceWhy,preTravel,preWhy);
-        if(decisions){
-            char line[1152]{};size_t used=0;
-            const unsigned first=decisions>8 ? decisions-8 : 0;
-            for(unsigned i=first;i<decisions;++i){
-                const auto& event=recent[i%8];
-                int n=snprintf(line+used,sizeof(line)-used,"%s+%llums %s/%s %.0fdeg %.1fcm",
-                    used?" | ":"",static_cast<unsigned long long>(event.at-since),
-                    event.reason,name(event.gate),event.angle,event.travel);
-                if(n<0 || size_t(n)>=sizeof(line)-used)break;
-                used+=size_t(n);
-            }
-            logf("BLADE: wrist decisions %u/%u since %llu: %s",decisions-first,decisions,
-                 static_cast<unsigned long long>(since),line);
-        }
         *this={};
     }
 };
 
 static void cosmeticBladeGesture(const fp::ArmPub& pose,float unitsPerCm,const float guard[3],const float tip[3],
                                  bool bladeGeometry,bool holdingBlade){
-    static clean_flick::State flick;
     // The second eye can call the controller producer again with the same
     // physical sample. It must not clear a partial gesture or queue a second one.
     if(g_freezeNow.load() || g_zPhase.load()>0)return;
@@ -167,8 +162,13 @@ static void cosmeticBladeGesture(const fp::ArmPub& pose,float unitsPerCm,const f
     static wipe::Rub rub,approach;
     static wipe::SurfaceStroke surface,preSurface;
     static bool contactUsed=false;
+    // Keep measuring the same physical pass after the wipe recognizer
+    // latches. This copy cannot trigger another wipe.
+    static wipe::SurfaceStroke sleeveTail;
+    static u64 sleeveId=0,lastBuzz=0;
+    static float buzzDistance=0;
     static u64 lastArm=0;
-    auto resetElbow=[&](){elbow={};rub={};approach={};surface={};preSurface={};lastArm=0;contactUsed=false;};
+    auto resetElbow=[&](){sleeveId=lastBuzz=0;buzzDistance=0;sleeveTail={};elbow={};rub={};approach={};surface={};preSurface={};lastArm=0;contactUsed=false;};
     static BladeGestureTrace trace;
     using Gate=BladeGestureTrace;
     static u64 epoch=0,scene=0,last=0,lastSample=0;
@@ -190,19 +190,15 @@ static void cosmeticBladeGesture(const fp::ArmPub& pose,float unitsPerCm,const f
     const bool reset=rig!=epoch || scene!=sceneSerial || previousBlade!=blade ||
                      origin!=pose.sourceRecenter || now-last>100;
     if(common!=Gate::Ready || reset){
-        if(flick.phase){
-            ++trace.wr;
-            trace.finish(now,"interrupted",common==Gate::Ready?Gate::Generation:common,flick);
-        }
-        flick.trackingLost();resetElbow();lastSample=0;
+        resetElbow();lastSample=0;
     }
     epoch=rig;scene=sceneSerial;origin=pose.sourceRecenter;last=now;previousBlade=blade;
-    fp::wipeArmThrough.store(common==Gate::Ready && (wipeOn || vrin::cleanFlickCfg.load())?now+100:0,std::memory_order_relaxed);
+    fp::wipeArmThrough.store(common==Gate::Ready && wipeOn?now+100:0,std::memory_order_relaxed);
     if(!drawn){trace.write();return;}
     if(!trace.since){
         trace.since=now;
         static bool announced=false;
-        if(!announced){logf("BLADE: monitoring drawn sword; right wrist and left elbow decisions use tracked input");announced=true;}
+        if(!announced){logf("BLADE: monitoring drawn sword for contact with the left sleeve");announced=true;}
     }
     if(common!=Gate::Ready){
         if(common==Gate::OtherItem){
@@ -210,7 +206,7 @@ static void cosmeticBladeGesture(const fp::ArmPub& pose,float unitsPerCm,const f
             else if(holdingBlade)++trace.heldSteel;
             else ++trace.heldOther;
         }
-        ++trace.samples;++trace.wrist[common];++trace.elbow[common];
+        ++trace.samples;++trace.elbow[common];
         if(now-trace.since>=8000)trace.write();
         return;
     }
@@ -220,22 +216,8 @@ static void cosmeticBladeGesture(const fp::ArmPub& pose,float unitsPerCm,const f
     if(lastSample && u64(pose.sourceTime)-lastSample>100000000u)resetElbow();
     lastSample=u64(pose.sourceTime);
     ++trace.samples;
-    const float wristMetres[3]={intentHands[1].x*.01f,intentHands[1].y*.01f,intentHands[1].z*.01f};
-    auto wristGate=Gate::Ready;
-    if(!vrin::cleanFlickCfg.load())wristGate=Gate::Disabled;
-    else if((trigger[0]>=.25f && !sys.onSheath) || trigger[1]>=.25f)wristGate=Gate::Trigger;
-    // A stick override (wind, objectives, or a synthetic gamepad action)
-    // does not own the physical wrist. Actual defense and blade contact do.
-    else if(now<vrin::guardButtonUntil.load())wristGate=Gate::GuardInput;
-    else if(g_defenseConfirmations.recentImpact(rig,now,500))wristGate=Gate::CommittedImpact;
-    else if(cbt::g_touchHandAt.load() && now-cbt::g_touchHandAt.load()<=360)wristGate=Gate::Attack;
-    ++trace.wrist[wristGate];
-    const unsigned wc=flick.candidates,wr=flick.rejects;
-    const bool wristDone=flick.step(lastSample,lastSample/1000000u,intentGripRotation,wristMetres,wristGate==Gate::Ready);
-    trace.wc+=flick.candidates-wc;trace.wr+=flick.rejects-wr;
-    if(wristDone || wr!=flick.rejects)trace.finish(now,flick.reason,wristGate,flick);
-    else if(flick.phase)trace.peakDeg=fmaxf(trace.peakDeg,flick.peakAngle*57.29578f);
-    bool elbowDone=false;
+    // Only a stroke across the sleeve can queue cleaning. Free-air rotation has no effect.
+    bool elbowDone=false,slidePulse=false;
     auto elbowGate=Gate::Ready;
     if(!wipeOn)elbowGate=Gate::Disabled;
     else if(!(unitsPerCm>0))elbowGate=Gate::UnavailableBlade;
@@ -299,6 +281,27 @@ static void cosmeticBladeGesture(const fp::ArmPub& pose,float unitsPerCm,const f
             if(surface.active || preSurface.active)elbowGate=Gate::Ready;
             if(shown>config.leaveCm)contactUsed=false;
             elbowDone=!contactUsed && (out.done || rubbed || pulled || wiped || preWiped);
+            const bool nearSleeve=shown>=0 && shown<=std::fmin(config.leaveCm,11.f);
+            if(!nearSleeve){
+                sleeveId=lastBuzz=0;buzzDistance=0;sleeveTail={};
+            }else{
+                if(!sleeveId)sleeveId=lastSample;
+                if(contactUsed && sleeveTail.active){
+                    sleeveTail.used=false;sleeveTail.step(in,config,f/unitsPerCm);
+                }
+                float travel=contactUsed?(sleeveTail.active?sleeveTail.travel:0.f):
+                    std::fmax(surface.active?surface.travel:0.f,preSurface.active?preSurface.travel:0.f);
+                if(!contactUsed){
+                    if(rub.contact)travel=std::fmax(travel,rub.travelCm);
+                    if(approach.contact)travel=std::fmax(travel,approach.travelCm);
+                    if(out.onRail)travel=std::fmax(travel,out.p);
+                }
+                if(travel<buzzDistance-.5f)buzzDistance=travel;
+                if(elbowDone || (travel>=1.25f && travel>=buzzDistance+.55f && in.t-lastBuzz>=32)){
+                    slidePulse=!elbowDone;buzzDistance=travel;lastBuzz=in.t;
+                }
+                if(elbowDone)sleeveTail=surface;
+            }
             if(elbowDone){
                 contactUsed=true;rub.used=approach.used=surface.used=preSurface.used=true;elbow.st=2;
                 trace.elbowWhy=out.done?"tip-first":rubbed?"drawn pull":pulled?"tracked pull":wiped?surface.verdict:preSurface.verdict;
@@ -309,11 +312,17 @@ static void cosmeticBladeGesture(const fp::ArmPub& pose,float unitsPerCm,const f
     }
     if(elbowGate!=Gate::Ready && elbowGate!=Gate::ArmPose)resetElbow();
     ++trace.elbow[elbowGate];
-    if(wristDone||elbowDone){
-        blade_blood::Intent request{(uintptr_t)fp::heroPtr(),blade,rig,lastSample,now,g_renderEpoch.load(),pose.sourceRecenter,elbowDone,g_drawnAt.load()};
-        logf("BLADE: sample=%llu recognized %s; queued for equipped katana",(unsigned long long)lastSample,elbowDone?"forearm wipe":"wrist flick");
+    if(elbowDone || slidePulse){
+        blade_blood::Intent request{(uintptr_t)fp::heroPtr(),blade,rig,lastSample,now,g_renderEpoch.load(),pose.sourceRecenter,g_drawnAt.load()};
+        if(elbowDone)logf("BLADE: sample=%llu recognized forearm wipe; queued for equipped katana",(unsigned long long)lastSample);
         AcquireSRWLockExclusive(&pendingBladeCleanLock);
-        pendingBladeClean=request;pendingBladeCleanReady.store(true,std::memory_order_release);
+        if(elbowDone){
+            completedStrokeId=sleeveId;pendingBladeClean=request;
+            pendingBladeCleanReady.store(true,std::memory_order_release);
+        }else{
+            slideStrokeId=sleeveId;pendingSleeveSlide=request;
+            pendingSleeveReady.store(true,std::memory_order_release);
+        }
         ReleaseSRWLockExclusive(&pendingBladeCleanLock);
     }
     if(now-trace.since>=8000)trace.write();

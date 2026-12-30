@@ -14,7 +14,8 @@ struct Sample {
 };
 struct Window {
     uint64_t images{}, tickUs{}, queueUs{}, submitUs{}, busy{}, missed{};
-    uint64_t completed{}, upperUs{}, late{}, uncertain{};
+    uint64_t completed{}, upperUs{}, late{}, uncertain{}, noRate{};
+    uint64_t keyMiss{}, clockMiss{}, full{};
 };
 struct Trace {
     Tick ticks[32]{};
@@ -51,7 +52,8 @@ struct Trace {
             if(after<sample.start)continue;
             ++current.completed;
             current.upperUs+=after-sample.start;
-            if(sample.observed>sample.start+sample.budget)++current.late;
+            if(!sample.budget)++current.noRate;
+            else if(sample.observed>sample.start+sample.budget)++current.late;
             else if(after>sample.start+sample.budget)++current.uncertain;
         }
         if(after-windowStart>=10000000 && !ready.load(std::memory_order_acquire)) {
@@ -66,10 +68,11 @@ struct Trace {
         const uint64_t key=(uint64_t(epoch)<<32)|frame;
         const bool busy=lastFence>done;
         lastFence=fence;
-        if(!key || slot.key.load()!=key){++current.missed;return;}
+        if(!key || slot.key.load()!=key){++current.missed;++current.keyMiss;return;}
         const uint64_t start=slot.start.load(),end=slot.end.load();
-        if(slot.key.load()!=key || !start || end<start || present<end || signal<present ||
-           tail-head>=8 || !milliHz) {++current.missed;return;}
+        if(slot.key.load()!=key){++current.missed;++current.keyMiss;return;}
+        if(!start || end<start || present<end || signal<present){++current.missed;++current.clockMiss;return;}
+        if(tail-head>=8){++current.missed;++current.full;return;}
         ++current.images;
         current.tickUs+=end-start;
         current.queueUs+=present-end;
@@ -77,7 +80,9 @@ struct Trace {
         current.busy+=busy;
         // Same 2P+3 ms diagnostic reference as the fork. The actual late-pick
         // budget adapts to refresh and slack, and does not read these numbers.
-        pending[tail++&7]={fence,start,present,2000000000ull/milliHz+3000};
+        // Display refresh reporting is optional. Without a reported rate,
+        // keep all timestamps and omit only the deadline comparison.
+        pending[tail++&7]={fence,start,present,milliHz ? 2000000000ull/milliHz+3000 : 0};
     }
     // Existing log worker.
     bool take(Window& snapshot) {

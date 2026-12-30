@@ -239,7 +239,7 @@ static void coverage(){
                 auto l=f.sample(t,{-3,0,0}),right=f.sample(t,{3,0,0});
                 CHECK(valid(l.t)&&valid(right.t));
                 CHECK(fabsf(l.t.x-right.t.x-6.f)<.001f&&l.t.y==right.t.y&&l.t.z==right.t.z);
-                CHECK(l.c==right.c&&l.s==right.s);
+                CHECK(!memcmp(&l.orientation,&right.orientation,sizeof(l.orientation)));
             }
         }
         frameCase(p);reset();
@@ -317,7 +317,53 @@ static void render(){
     frameCase(cloth);reset();
 }
 }
+static void verifyLaunch(){
+    using namespace part_view;
+    const auto hand=death_fx::launch(Part::LeftHand,{0,1,0},12.f);
+    const auto leg=death_fx::launch(Part::RightThigh,{0,1,0},12.f);
+    CHECK(hand.velocity.y>leg.velocity.y && leg.velocity.y>115.f);
+    CHECK(hand.spin.x<0.f && hand.velocity.z>55.f);
+    CHECK(!death_fx::launch(Part::None,{0,1,0},12.f).turn);
+    CHECK(!death_fx::launch(Part::Left,{0,NAN,0},12.f).turn);
+    CHECK(!death_fx::launch(Part::Left,{0,1,0},NAN).turn);
+    Flight f;
+    const V3 start{5,2,167},tip{20,13,101},bend{4,8,137};
+    const V3 cut{1,0,0};
+    CHECK(f.init(start,tip,bend,cut,12.f,0.f,Part::RightArm));
+    const auto takeoff=f.sample(0.f,{});
+    CHECK(len(sub(takeoff.t,start))<.0001f);
+    const auto air=f.sample(.125f,{});
+    const auto center=add(air.t,air.relative(f.center));
+    const auto expected=add(add(start,f.center),mul(death_fx::launch(Part::RightArm,cut,12).velocity,.125f));
+    CHECK(fabsf(center.x-expected.x)<.02f && fabsf(center.y-expected.y)<.02f);
+    CHECK(fabsf(center.z-expected.z+.5f*981.f*.125f*.125f)<.03f);
+    CHECK(len(sub(air.t,sub(center,f.center)))>1.f);
+    for(unsigned n=1;n<=regions;++n)for(float speed:{4.5f,12.f,25.f,55.f})
+    for(auto dir:{V3{0,0,-1},V3{1,0,0},V3{-.7f,0,.7f},V3{0,0,1},V3{.2f,.6f,-.8f}}){
+        const auto m=death_fx::launch(Part(n),dir,speed);
+        CHECK(m.velocity.z<=196.f && m.velocity.z>=-100.f);
+        CHECK(len(m.velocity)<=267.f && m.turn<=8.75f);
+        CHECK(f.init(start,tip,bend,dir,speed,0.f,Part(n)));
+        float priorClear=500;
+        for(unsigned frame=0;frame<346;++frame){
+            const auto pose=f.sample(float(frame)/193.f,{});
+            CHECK(valid(pose.t));
+            const auto edge=pose.relative(sub(tip,start));
+            CHECK(fabsf(len(edge)-len(sub(tip,start)))<.001f);
+            const float low=pose.t.z+fminf(0.f,fminf(edge.z,pose.relative(sub(bend,start)).z));
+            const float clear=low-f.floor-f.radius;
+            CHECK(clear>-.001f);
+            if(frame>300)CHECK(fabsf(priorClear-clear)<.45f);
+            priorClear=clear;
+        }
+        const auto rest=f.sample(1.75f,{}),late=f.sample(2.25f,{});
+        CHECK(len(sub(rest.t,late.t))<.001f);
+        CHECK(priorClear<.35f);
+        CHECK(len(sub(rest.t,start))<400.f);
+    }
+}
 int main(){
+    verifyLaunch();
     setup();coverage();render();
     CHECK(timing::pieces.load()>0 && timing::splits.load()<=timing::pieces.load());
     logCosts();

@@ -77,7 +77,9 @@ struct GvSurface {u32 frame,epoch,rig;int root;float tip[3];};
 namespace afw_surface{
 static void sample(GvSurface&,int,const float*,int,int,const float* = nullptr){}
 static int trunk(const int*,int,int,int){return 0;}}
-namespace afwgrip{static void placed(const GvSurface& s){if(s.rig==21 && s.epoch==7)++published;}}
+struct SwordPoseInput{};
+static uintptr_t afwHiltSurface(GvSurface&,u8*,const float*,int,const uint8_t*,const SwordPoseInput&){return 0;}
+namespace afwgrip{static void placed(const GvSurface& s,uintptr_t){if(s.rig==21 && s.epoch==7)++published;}}
 namespace wipe{struct SteelAnchor{u32 rig=21;int root=1;
 bool sample(const float*,int,float,float*,float*) const{return false;}};}
 static int wipeCalls=0;
@@ -123,6 +125,9 @@ worker_cpp=base+r'''
 using u64=unsigned long long;using HRESULT=long;constexpr HRESULT S_OK=0;
 static struct{int xr=4,census=0;}g_cfg;
 namespace ui{static std::atomic<u64>afwNullBinds{0},afwHudBusy{0},afwHudRejected{0};}
+#include "afw_latency.h"
+static bool g_afwLatencyLog=false;
+static afw_latency::Trace g_afwLatency;
 static unsigned verbose=0,timing=0,foveation=0,gpuProbe=0,arrowProbe=0,health=0,particle=0,faults=0;
 static HRESULT deviceReason=S_OK;
 static bool requestGpu=false,requestArrow=false;static int g_peCensus=0;static std::atomic<int>g_s2Lv{0};
@@ -136,8 +141,14 @@ namespace r1{static std::atomic<u64>peItems[2][2],peBodies[2];static void peDeta
 static void tick(u64 now){
 '''+worker+r'''
 }
-int main(){tick(1000);check(!verbose&&timing==2&&foveation==1&&health==1&&!gpuProbe&&!arrowProbe,"ordinary worker retains timing/foveation/health only");
- requestGpu=requestArrow=true;g_peCensus=1;tick(11000);check(!verbose&&gpuProbe==1&&arrowProbe==1&&particle==2,"explicit GPU/arrow/particle work independent of census");
+int main(){
+ g_afwLatency.ready=true;
+ tick(1000);check(g_afwLatency.ready,"disabled latency log leaves reports alone");
+ check(!verbose&&timing==2&&foveation==1&&health==1&&!gpuProbe&&!arrowProbe,"ordinary worker retains timing/foveation/health only");
+ g_afwLatencyLog=true;
+ requestGpu=requestArrow=true;g_peCensus=1;tick(11000);
+ check(!g_afwLatency.ready,"explicit AFW latency logging is independent of the census");
+ check(!verbose&&gpuProbe==1&&arrowProbe==1&&particle==2,"explicit GPU/arrow/particle work independent of census");
  g_cfg.census=1;tick(12000);check(verbose==1&&timing==6&&foveation==3&&health==3,"census restores detail without removing regular controls");
  check(!faults,"healthy device does not trigger fault capture");
  deviceReason=-1;g_cfg.census=0;tick(13000);tick(14000);check(faults==1,"device fault captured once even with scenario diagnostics disabled");

@@ -129,4 +129,35 @@ struct ModelWait {
         return reported=true;
     }
 };
+// The game reads the right stick click as Concentration only while it aims.
+// Without that aim the same click is crouch / stand. Time the aim button the
+// game was really sent: a raise, a recovery release or a gap in the pad
+// stream starts the wait again. A request is kept until its deadline and
+// pressed once, never while the aim is off.
+struct FocusTap {
+    static constexpr Time settleMs=400, waitMs=900, pressMs=80, gapMs=200;
+    Time aimFrom=0, pressFrom=0, last=0;
+    bool aiming=false, pressing=false;
+    // aimSent: the aim button in this same pad sample. ready: no selection is
+    // being repaired. until: the deadline of the request, 0 = none.
+    bool step(Time now,bool aimSent,bool ready,Time &until){
+        if(last && (now<last || now-last>gapMs))aiming=pressing=false;
+        last=now;
+        if(!aimSent)aiming=pressing=false;
+        else if(!aiming){aiming=true;aimFrom=now;}
+        if(!ready || now-pressFrom>=pressMs)pressing=false;
+        if(pressing || (until && now>=until))until=0;
+        if(until && aiming && ready && now-aimFrom>=settleMs){
+            until=0;pressing=true;pressFrom=now;
+        }
+        return pressing;
+    }
+};
+
+// A crouch click accepted before the weapon came up finishes its own press
+// before the aim begins. from: when that press starts. before: the weapon was
+// not up when the stick was clicked.
+inline bool finishClick(Time now,Time from,Time pressMs,bool before){
+    return before && from && now<=from+pressMs;
+}
 } // namespace ranged_slot

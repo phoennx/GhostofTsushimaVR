@@ -91,9 +91,24 @@ static void stallChecks(Check check) {
     WarpTiming t{};
     check("warp stamps mapped from a different epoch and clock frequency",
           !warpTiming(valid,ticks,1000000,read,t) &&
-          t.firstMs==-1. && t.lastMs==2.5 && t.gapMs==70.5 && reads==1);
+          t.firstMs==-1. && t.lastMs==2.5 && t.gapMs==70.5 && t.tailMs<0 && reads==1);
+    u64 tail=7915875;
+    check("final stamp separates headset work from remaining submission time",
+          !warpTiming(valid,ticks,1000000,read,t,&tail) && t.tailMs==.375 && t.gapMs-t.tailMs==70.125);
+    tail=ticks[afw::kTs-1]-1;
+    check("reject a stale final stamp",!warpTiming(valid,ticks,1000000,read,t,&tail) && t.tailMs<0);
+    tail=7990000;
+    check("reject final stamp after return",!warpTiming(valid,ticks,1000000,read,t,&tail) && t.tailMs<0);
+    TailProbe probe;
+    check("no sampling before an AFW stall",!probe.due(12000000));
+    probe.arm(2000000);
+    check("stall sampling observes throttle and expires",probe.remaining==120 && !probe.due(2999999) &&
+          probe.due(3000000) && probe.due(6999999) && !probe.due(7000000));
+    probe.remaining=0;probe.arm(8000000);
+    check("sampling cannot rearm after completion or exhaustion",!probe.due(9000000));
     reads=0;
-    auto refused=[&](StallWindow w){return warpTiming(w,reinterpret_cast<const u64*>(1),1000000,read,t)!=nullptr;};
+    const auto bad=reinterpret_cast<const u64*>(1);
+    auto refused=[&](StallWindow w){return warpTiming(w,bad,1000000,read,t,bad)!=nullptr;};
     auto w=valid; w.returned=w.entered+44999;
     check("ordinary submits never read timestamps or calibrate",refused(w) && !reads);
     w=valid; w.completed--;

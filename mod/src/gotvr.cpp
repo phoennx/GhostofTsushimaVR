@@ -32,6 +32,7 @@
 #include "gotvr_shared.h"
 #include "occ_rect.h"
 #include "afw_frame.h"
+#include "afw_grid.h"
 #include "afw_surface.h"
 #include "afw_pose_signal.h"
 #include "afw_grip_quiet.h"
@@ -44,10 +45,13 @@
 #include "fog_composite.h"
 #include "haze_readback.h"
 #include "light_tile_planes.h"
+#include "combat_style.h"
 #include "combat_policy.h"
 #include "combat_contact_identity.h"
+#include "failed_defense.h"
 #include "enemy_log.h"
 #include "blade_clash_policy.h"
+#include "shield_impact.h"
 #include "guard_response.h"
 #include "impact_feedback.h"
 #include "blow_times.h"   // 30 Nov 14:56 the saved attack lengths (first ask -> blow)
@@ -106,13 +110,16 @@ static float g_bowZeroM = 25.0f;   /* 29 Nov bow_zero_m (gotvr.ini, read only): 
 #include "horse_mount.h"
 #include "fade_hold.h"
 #include "ride_upright.h"
+#include "ride_body.h"
 #include "bow_full_check.h"
 #include "fast_draw.h"
 #include "bow_not_sword.h"
+#include "bow_vr_audio.h"   // the bow's own sounds follow your hands in VR
 #include "stance_switch_y.h"   // 30 Nov: R2 held, then the left Y = the game's Y (the Wind stance)
 #include "sheath_own_hip.h"    // 30 Nov: where Jin's scabbard would hang on a body square under your head
 #include "move_trace.h"
 #include "log_keep.h"   // 22 Nov: the last ten runs' logs are kept (log-history)
+#include "guard_focus.h"
 #include "flank_rule.h"   // 22 Nov: a dodge, then a blow not from the enemy's front
 #include "rein_follow.h"
 #include "traversal.h"
@@ -129,7 +136,7 @@ static float g_bowZeroM = 25.0f;   /* 29 Nov bow_zero_m (gotvr.ini, read only): 
 #include "haiku_timing.h"
 
 typedef uint64_t u64; typedef uint32_t u32; typedef uint8_t u8;
-#define GOTVR_VERSION "0.22.244-GoTVRRelease-0.4"   /* 0.22.199: the bow HUD rects restored (the automatic fit had saved a wrong arrow panel - the white box) and no longer rewritten (world_ui_bow_fit 0); combat back to 0.22.197 (0.22.198 commented out, owner 13:02); bow_grab_m 0.32; in a fight the sheathe catch x2 (angle / window) and the tip x3 (migrated once); sheathing feedback - light while the blade slides in / out, heavy when it is home; 0.22.198: owner 12:51 - invulnerable right before the strike (the last lead ms of the wind-up), through the strike and through the combo (every later blow, its recovery, 700 ms between blows); the wind-up before that open; the perfect-parried enemy never protected in the perfect parry's window; 0.22.197: owner 12:33 - enemy protection ONLY during combos (every blow after the first, and up to 700 ms between its blows), no strike / wind-up / "right before it lands" protection, the perfect-parried enemy never protected inside the perfect parry's window; 0.22.196: the owner's INI is the default - vr_level_roll default 0 again (no migration); 0.22.195: vr_level_roll default 1 (N9 route B, the daylight census clean; migrated once, vr_level_roll_v 3), afw_hero_mask default 1 (owner B: the drawn mask from session start); 0.22.194: owner C - the other eye's transparents layer (afw_other_trans) runs under afw_anchor_rebase too (resolve 3); 0.22.193: near.txt levelmargin N (N9 research, live); 0.22.192: N9 route B (owner 20:42) - vr_level_roll: the roll out of the game camera up to vr_level_roll_margin_deg (20; the rest stays in the render), the frustum widened ONCE by the margin (the same projection every frame), LEVELROLL/s; 0.22.191: audit 0321 note 6 - AFWANC/s printed from the worker's once-a-second block (was: the publish path); 0.22.190: audit 0214 FIX 7 - afw_hero_mask (default 0 until its capture pair): with native hands 0, nhero draws twin A alone and publishes the hero bit (resolve 3's drawn mask) without the layer; the fault self-test with it and the _v 3 migration's three cases; 0.22.189: audits 0120 / 0121 - AFWGRIP/s printed from the worker's once-a-second block (was: the publish path), its "without" counts only VR images; 0.22.188: OWNER'S ORDER (AFW directive 2026-11-05 20:10) - afw_native_hands default 0 (migrated once: afw_native_hands_v 3 writes 0), afw_anchor_rebase default 1 (resolve 3, now the default, needs it); 0.22.187: audit 0018 FIX 1 - Ctrl+Alt+F2 sets the wanted size only with a live change left (a refused press no longer leaves it for the game's next own recompute); DRES: a refused step ends its trials (no live size change left) instead of judging one never made; 0.22.186: R3-3 (guide 4.7) - each AFW eye image published with the controller grips its hands were posed from (shared v33, GvSlotX::grip), for resolve 3 rule 2's rigid move (host 0.18.61); AFWGRIP/s; 0.22.185: one live render-size change per session (render_size_live_max, default 1) - a second one froze the game 3 of 3 times in alternate-eye (DRES's step back up at 0.22.184 and 0.22.178, Ctrl+Alt+F2 with DRES off); DRES keeps the size in effect when none is left; 0.22.184: R3-3 last step (guide trap 21, audit 2119 FIX 3) - the drawn hero mask as DLSS's bias-current-colour mask reopened from 4621105 with audit 1921 notes 7-9 (dlss_hero_bias, default 0; 1 the guide's rule, 2 + the trail band along mvfix's vectors, 5 the all-1 control); 0.22.183: R3-2 (AFW directive 2026-11-05) - each eye image published with its raw XR pose and the world anchor it was composed on (shared v32; the host's resolve 3 motion model, afwmotion.h); 0.22.179-0.22.182 were research builds, reverted; 0.22.178: audit 0413 FIX 1 (the native-hands fault latch read again), HANDTICK/s behind near.txt handtick; N10 the stop hold (fp_body_stop_hold, fp_body_slew_dps); N9 scan v2; 0.22.177: N9 research - near.txt ptclscan (where the particle passes take the camera basis from); 0.22.176: 0.22.176: N-AFW-1 - afw_native_hands 1 by default again (migrated once, afw_native_hands_v 2); 0.22.175: 0.22.175: N2 - HANDTICK/s, the hand targets per eye tick against the head centre; 0.22.174: 0.22.174: enemies invulnerable while their melee attack strikes, in a combo and right before it lands (first wind-up open); no enemy guard while it attacks; a plain parry opens only that enemy for 2 hits / 4 s, a block opens nothing; the anti-stun-lock block follows the game's plan; no anti-stun-lock / telegraph on an enemy one blow from death; 0.22.173: 0.22.173: vr_level_roll OFF again (the shadows glitched); DRES judges by the rate the game could make (its own time per pair), not the paced one; 0.22.172: the pair cap follows the headset again by default, with the render size stepping down (and back up) to make that rate - conservatively (render_size_dynamic 1, _min, _step); xr_game_fps_cap_display 0 = the fixed 58 cap; 0.22.171: the head's roll out of the render (vr_level_roll 1: smoke / fog sprites stay upright); the pair cap back to 58 (xr_game_fps_cap_display 0); 0.22.170: Way of the Flame - every VR blow for the 7 s the blade burns (flame_vr_hits 0 = no limit); 0.22.169: Way of the Flame on VR blows - after an ignite the next 3 blows within 7 s carry the game's two fire tags (flame_vr_fire / _lit_ms / _hits); 0.22.168: the native hands off by default (afw_native_hands 0); 0.22.167: research - near.txt sfclk <hex>: the same-frame right render keeps chosen clock fields (S2 rain / leaves in one eye); 0.22.166: AFW - Jin's arms, the katana, the bow, ghost weapons and anything held drawn natively for the warped eye in the same tick (afw_native_hands 1, nhero.h): their batches drawn again with eye B's / eye A's camera into two private depths, the hero bit in the published depth, eye B's hero depth in a layer (GV_LAYER_HERO) - host 0.18.43 builds the hands from it; 0.22.165: near.txt "caphold MS" (no eye image published for MS ms: clean AFW captures) and "stick LX LY RX RY MS" - the simulator's thumbsticks held for MS ms (research: AFW captures while Jin walks / turns), applied once per change; 0.22.164: research, all off by default - S2 leaves test (debug_s2_leaves: S2LV lines - the probed renderer's objects per eye and pass, its class, the right eye's pass-44 verdict; s2_right_pass44 1 / 2: the right eye's pass 44 left out / drawn with pass 45) and the Way of the Flame flat record test (debug_flame_record: FLAMEREC lines + gotvr_flame_rec.txt - the record fields only lit blows carry); 0.22.163: AFW - the motion-vector source (W2) on by default inside AFW (afw_temporal 1); 0.22.162: S2 research - PEDIFF/10s (debug_particle_census): every pass's items by renderer type, the biggest left / right differences; 0.22.161: S2 research - PEDETAIL/10s (debug_particle_census): the renderer types in passes 43-46 per eye; 0.22.160: AER - each eye its own volumetric fog / smoke history by default (fog_per_eye_aer 1; with fog_per_eye 1 - the owner's INI): no more fog and smoke offset per eye; 0.22.159: fog_per_eye_aer - the per-eye volumetric fog history in alternate-eye pairs (smoke / fog offset per eye); FOG/10s runs by eye; 0.22.158: stereo run - A3 attempt 3 (debug_pass_gpu_timing): each pass's GPU time on its own command list and its CPU recording time between binds, per eye of its render - the shadow views' cost per eye (GPUPASS bylist). 0.22.157: stereo run - W2 afw_temporal (each eye image's motion vectors published, shared block v31). 0.22.156: stereo run - S2 stereo_frozen_clock_keep (the frozen tick keeps chosen clock fields). 0.22.155: stereo run - A3 the per-pass bind table for every view with the depth target. 0.22.154: stereo run - A2 xr_game_fps_cap_display (the pair cap follows the display rate). 0.22.153: the anti-stun-lock block falls back to the roll of before when no telegraph went out or the game refused Blocked. 0.22.152: the anti-stun-lock is the game's own block (enemy_stunlock_block 1): after 2 hits in a row the enemy is armed, your next swing sends the telegraph and the game is handed Blocked first for Jin's attack on it - it plays its block; your blade's blow is blocked. The sheath tip radius x2 in a fight (sword_combat_sheathe_tip_mult); the blade wipe tolerances 14 / 22 cm, 35 deg (wipe_enter_cm / wipe_leave_cm / wipe_cross_deg). 0.22.151: hybrid / enhanced_physical - no damage while your blocked / parried attack still meets your blade and for 300 ms after its LAST contact (was: its first); a touch on the body is a clash only with the blade on the weapon at that touch (parry_offense_clash_cm 10), not a pass near it earlier in the stroke. 0.22.150: the telegraph (the game's light attack at your swing - its own guard decision and block animation) at any health (enemy_guard_no_telegraph_hp 0) but only at an enemy whose guard tag is up (enemy_guard_tel_needs_guard 1); its own hit never reaches the game, a killing one neither. 0.22.149: hybrid / enhanced_physical - no damage to an enemy for parry_post_defence_ms (300) from the first contact of the attack you blocked / parried (any speed), and nothing dropped for having defended after it (the stumbling / defended guards and the same-stroke rule are timing-mode only); a guarded blow also plays the enemy's own block reaction learned from the game's real blocks, with the clang (enemy_guard_break_after, off by default). 0.22.148: an enemy's guard breaks when its roll away is refused or its guard meter is spent (no endless blocking); a face-turn under way finishes (up to 3 s). 0.22.147: enhanced_physical / hybrid: your blade on the blow's line defends (the weapon estimate missed spear / blue hits), the "before its wind-up" rule removed; the stumbling / defended-blow guards back in hybrid and enhanced_physical (physical alone has none). 0.22.146: parry_contact_mode enhanced_physical (swept blade-vs-weapon test, the blades must cross, held-across block at the hit frame, a parry only for a swing begun after the wind-up, the stroke that met the weapon cannot cut, impact haptics). 0.22.145: parry_contact_mode timing (the 0.22.144 rules, the default) / hybrid / physical. 0.22.144: the enemy weapon found from the enemy rig's own layout (right hand 579, elbow 571, left hand 544, weapon joint 648 - from 6 RIGDUMPs), the blade along the weapon joint's x. 0.22.143: RIGDUMP reads the character itself as its model in flat (0.22.142 found no model there). 0.22.142: Ctrl+Shift+F10 (flat or VR) logs the nearest enemy's skeleton and Jin's (RIGDUMP) and runs the weapon finder on it. 0.22.141: the enemy rig's arm-joint shift searched -12..+12 with a RIGSHIFT diagnostic (the enemy weapon was never found). 0.22.140: the telegraph's own hit never reaches the game (no second hit sound / spark / reaction after your blow); an enemy's AI is held off only while our dodge action still runs (no T-pose after it); while you swing, an attacker 15 deg+ off your view is not parried when another enemy is nearer the middle of your view. 0.22.139: a held katana survives the game's katana joint going missing for up to 1.5 s (it sheathed itself in combat); the kunai hip zone out to your right side and back, never in front of you or toward the middle; a touch made by the stroke that is meeting that enemy's attack is a deflect (no damage) unless the swing began 150 ms after the attack's first contact (perfect-parry counters unchanged). 0.22.138: Y with both hands on the katana refused again (0.22.137 undone) and the left Y kept the stance button two-handed - a refused press no longer reaches the game as its light attack with the game's arms. 0.22.137: dodges face the headset (body follow up to 30 m/s); the move direction holds while you look down; the hilt grab widens from any movement and lingers as you stop; our sidestep held 1.6 s; a real swing within 55 cm of a downed enemy's body lands (one per swing); crawlers get the finisher from a swing near them; enemy_guard_mode 1 keeps the game's real guard (no emulated one). 0.22.135: enemy_guard_mode 1 blocks only by the game's decision; a combo's next blow after your parry is protected again; message-path blows knock and sound too; the mask retake off. 0.22.134: a crawling enemy at 0 health is the blade's target and your touch asks the game for its finisher. 0.22.133: the hit sound has the enemy's own sounds of a real blow too (on the struck enemy); no face-turn to an enemy over 250 cm away; the 0.22.122 parry-stroke drop off; a standoff strike knocks both hands. 0.22.132: the hit sound is a real blow's whole set of sounds on Jin's objects (sound_hit_set) with its context, at their own timing. 0.22.131: HITREC - every sound / switch / value / state around each real blow of Jin's and each of yours, with flat hotkeys to replay the whole blow, play its sounds one at a time and keep the one that is the hit sound; hit rumble twice as strong, an enemy block four full knocks. 0.22.130: perfect-parry counters back to 0.22.116e (a swing 20 ms after counts) and the parry rules kept apart from them; a cut after a parry needs a swing 150 ms after it again; the drawn-sword standing mask lets a crouch / stand-up through; the hit sound gets the switches / values the game sets before Jin\'s real blows. 0.22.129: sound_hit_event takes up to 4 sounds (id,joint;...) - all posted for each blow of yours that lands. 0.22.128: a blow the game blocks (enemy_guard_mode 1) plays the block clang - the learned one on Jin's joint, unless the game played its own. 0.22.127: the cut sound of your blows - learned from Jin's real blows (the telegraph's light attack, stance moves, finishers) against yours, saved as sound_hit_event, posted on each blow of yours that lands. 0.22.126: a katana blow the game takes (health down) knocks both hands at once (right full, left 0.7); HITFX lines - each landed blow logs the enemy AI state, whether Jin's sounds were silenced, the hit rumble sent and every sound the game posted around it (log only). 0.22.125: the hit record back to one buffer (0.22.120's ring removed). 0.22.124: saved hit records / templates locked (cbt_rec_lock 1). 0.22.123: 0.22.122b's node-turn compensation of the drawn body off again; the game-guard telegraph off in the owner's INI. (b: the drawn body keeps facing your head while the game turns Jin to his run direction; the parry face-turn follows an enemy that stumbles to your other side) 0.22.122: hit / block rumble held through the game's own rumble; no cut on any enemy inside a block / parry stroke; a wider target for a body on the ground. 0.22.121: the game guard decision read from Jin's attack result / the telegraph's own hit (no plan hooks in VR), no telegraph at an enemy a light attack could kill, a killing telegraph hit left to the game, no held blows; a cut after a parry needs a new swing 250 ms after it; a hard rumble when an enemy blocks; the assassinate button chains the next assassination. 0.22.120: no L1 + R1 from grips held as a flat-style mapping begins (the Dance of Wrath by itself); a lost standoff presses no more strikes; a real swing is never refused as "the enemy moved into the blade"; a ring of hit-record buffers. 0.22.119: the game's own guard decision for your blows (enemy_guard_mode, off by default; guard.h): a swing toward an enemy around you that is not attacking and not just parried presses the game's light attack, its own hits are zeroed, and the outcome the game plans for Jin's attack (0xB150C0 / 0xC7E2F0) blocks, dodges or lands your blow. 0.22.118: the item wheel - Photo mode, Call horse, Play flute (Heal on a quick press, Recenter on the headset / F11); an old five-option list in gotvr.ini moved once (GoTVRHost 0.18.29 draws it in the Ghost of Tsushima style). 0.22.117: guard research (flat, debug_guard_research): GRES CONTACT / RECORD lines, Ctrl+Shift+Y drops Jin's own hit records. 0.22.116e: the held model given the drawn hand's place before the frozen right tick. 0.22.116d: a held model's previous world made its world (the frozen right tick drew it from there - a tick behind). 0.22.116c: the right eye given back the held model's place each render (throw_hand_reput); the game's aim 5 deg lower (throw_arc_game_lower_deg). 0.22.116: no crash when DLSS is switched off mid game (the released DLSS colour); the aimed ghost weapons no longer parked through the wind-up (the game threw them from 200 m under Jin); sticky / smoke bombs start at your throwing hand as it is; no swing whoosh at the unsheathe / with the hand on the sheath; a swing that rumbles always gets a whoosh unless a loud one just played; aimed ghost weapons followed in flight (GWFLY); a gadget drop logs its measured speed. 0.22.115: a held throwable gets its own rigid motion vectors (with the hand it rides), both eyes - the right eye no longer drags it behind the hand; your headset grips are the defaults. 0.22.114: held models detached from their joint while in the hand (both eyes the same); the bombs' and wind chime's grips and finger curls; the firecracker's thumb never closes; the THROW gadget parked (not hidden) through the wind-up and while only the bow is up. 0.22.113: the game thread places held models where the hand was last drawn (both eyes, jumping); grips restored; the pouch ticks; the blowgun kick as a struck spring, an uneven buzz, the left rumble from the breath start; sticky / smoke bombs at your throw speed. 0.22.112: held throwables' LOCAL place written with their world (the same in both eyes, riding the hand when jumping); the thumb shut round held throwables (not the firecracker); the blowgun shot rumble held through the game rumble; the blowgun kicks on a shot and buzzes while the breath is held; the THROW gadget hidden while only the bow is in hand; HLPROBE research. 0.22.111: a ghost weapon thrown while the game's arc shows goes onto that arc (whatever the swing). 0.22.110: the game's landing spot hidden with its arc (throw_hide_landing); near.txt sqz / xyb - the simulator's grip and X / Y (research). 0.22.109: native rendering the default again (AFW shelved); the bow / blowgun choice is your last X / Y only - the game's reading is never followed (it flipped the grip as the bow was taken and mid-draw). 0.22.108: AFW - the other eye's transparents re-rendered every tick (Plan B: passes 45 .. 56 for the warped eye in the R1 second run, afw_other_trans) and the near-pass research (afw_near_pass 2), shared block v30; all off by default; was: 0.22.107 */
+#define GOTVR_VERSION "0.22.291-GoTVRRelease-0.5"   /* 0.22.199: the bow HUD rects restored (the automatic fit had saved a wrong arrow panel - the white box) and no longer rewritten (world_ui_bow_fit 0); combat back to 0.22.197 (0.22.198 commented out, owner 13:02); bow_grab_m 0.32; in a fight the sheathe catch x2 (angle / window) and the tip x3 (migrated once); sheathing feedback - light while the blade slides in / out, heavy when it is home; 0.22.198: owner 12:51 - invulnerable right before the strike (the last lead ms of the wind-up), through the strike and through the combo (every later blow, its recovery, 700 ms between blows); the wind-up before that open; the perfect-parried enemy never protected in the perfect parry's window; 0.22.197: owner 12:33 - enemy protection ONLY during combos (every blow after the first, and up to 700 ms between its blows), no strike / wind-up / "right before it lands" protection, the perfect-parried enemy never protected inside the perfect parry's window; 0.22.196: the owner's INI is the default - vr_level_roll default 0 again (no migration); 0.22.195: vr_level_roll default 1 (N9 route B, the daylight census clean; migrated once, vr_level_roll_v 3), afw_hero_mask default 1 (owner B: the drawn mask from session start); 0.22.194: owner C - the other eye's transparents layer (afw_other_trans) runs under afw_anchor_rebase too (resolve 3); 0.22.193: near.txt levelmargin N (N9 research, live); 0.22.192: N9 route B (owner 20:42) - vr_level_roll: the roll out of the game camera up to vr_level_roll_margin_deg (20; the rest stays in the render), the frustum widened ONCE by the margin (the same projection every frame), LEVELROLL/s; 0.22.191: audit 0321 note 6 - AFWANC/s printed from the worker's once-a-second block (was: the publish path); 0.22.190: audit 0214 FIX 7 - afw_hero_mask (default 0 until its capture pair): with native hands 0, nhero draws twin A alone and publishes the hero bit (resolve 3's drawn mask) without the layer; the fault self-test with it and the _v 3 migration's three cases; 0.22.189: audits 0120 / 0121 - AFWGRIP/s printed from the worker's once-a-second block (was: the publish path), its "without" counts only VR images; 0.22.188: OWNER'S ORDER (AFW directive 2026-11-05 20:10) - afw_native_hands default 0 (migrated once: afw_native_hands_v 3 writes 0), afw_anchor_rebase default 1 (resolve 3, now the default, needs it); 0.22.187: audit 0018 FIX 1 - Ctrl+Alt+F2 sets the wanted size only with a live change left (a refused press no longer leaves it for the game's next own recompute); DRES: a refused step ends its trials (no live size change left) instead of judging one never made; 0.22.186: R3-3 (guide 4.7) - each AFW eye image published with the controller grips its hands were posed from (shared v33, GvSlotX::grip), for resolve 3 rule 2's rigid move (host 0.18.61); AFWGRIP/s; 0.22.185: one live render-size change per session (render_size_live_max, default 1) - a second one froze the game 3 of 3 times in alternate-eye (DRES's step back up at 0.22.184 and 0.22.178, Ctrl+Alt+F2 with DRES off); DRES keeps the size in effect when none is left; 0.22.184: R3-3 last step (guide trap 21, audit 2119 FIX 3) - the drawn hero mask as DLSS's bias-current-colour mask reopened from 4621105 with audit 1921 notes 7-9 (dlss_hero_bias, default 0; 1 the guide's rule, 2 + the trail band along mvfix's vectors, 5 the all-1 control); 0.22.183: R3-2 (AFW directive 2026-11-05) - each eye image published with its raw XR pose and the world anchor it was composed on (shared v32; the host's resolve 3 motion model, afwmotion.h); 0.22.179-0.22.182 were research builds, reverted; 0.22.178: audit 0413 FIX 1 (the native-hands fault latch read again), HANDTICK/s behind near.txt handtick; N10 the stop hold (fp_body_stop_hold, fp_body_slew_dps); N9 scan v2; 0.22.177: N9 research - near.txt ptclscan (where the particle passes take the camera basis from); 0.22.176: 0.22.176: N-AFW-1 - afw_native_hands 1 by default again (migrated once, afw_native_hands_v 2); 0.22.175: 0.22.175: N2 - HANDTICK/s, the hand targets per eye tick against the head centre; 0.22.174: 0.22.174: enemies invulnerable while their melee attack strikes, in a combo and right before it lands (first wind-up open); no enemy guard while it attacks; a plain parry opens only that enemy for 2 hits / 4 s, a block opens nothing; the anti-stun-lock block follows the game's plan; no anti-stun-lock / telegraph on an enemy one blow from death; 0.22.173: 0.22.173: vr_level_roll OFF again (the shadows glitched); DRES judges by the rate the game could make (its own time per pair), not the paced one; 0.22.172: the pair cap follows the headset again by default, with the render size stepping down (and back up) to make that rate - conservatively (render_size_dynamic 1, _min, _step); xr_game_fps_cap_display 0 = the fixed 58 cap; 0.22.171: the head's roll out of the render (vr_level_roll 1: smoke / fog sprites stay upright); the pair cap back to 58 (xr_game_fps_cap_display 0); 0.22.170: Way of the Flame - every VR blow for the 7 s the blade burns (flame_vr_hits 0 = no limit); 0.22.169: Way of the Flame on VR blows - after an ignite the next 3 blows within 7 s carry the game's two fire tags (flame_vr_fire / _lit_ms / _hits); 0.22.168: the native hands off by default (afw_native_hands 0); 0.22.167: research - near.txt sfclk <hex>: the same-frame right render keeps chosen clock fields (S2 rain / leaves in one eye); 0.22.166: AFW - Jin's arms, the katana, the bow, ghost weapons and anything held drawn natively for the warped eye in the same tick (afw_native_hands 1, nhero.h): their batches drawn again with eye B's / eye A's camera into two private depths, the hero bit in the published depth, eye B's hero depth in a layer (GV_LAYER_HERO) - host 0.18.43 builds the hands from it; 0.22.165: near.txt "caphold MS" (no eye image published for MS ms: clean AFW captures) and "stick LX LY RX RY MS" - the simulator's thumbsticks held for MS ms (research: AFW captures while Jin walks / turns), applied once per change; 0.22.164: research, all off by default - S2 leaves test (debug_s2_leaves: S2LV lines - the probed renderer's objects per eye and pass, its class, the right eye's pass-44 verdict; s2_right_pass44 1 / 2: the right eye's pass 44 left out / drawn with pass 45) and the Way of the Flame flat record test (debug_flame_record: FLAMEREC lines + gotvr_flame_rec.txt - the record fields only lit blows carry); 0.22.163: AFW - the motion-vector source (W2) on by default inside AFW (afw_temporal 1); 0.22.162: S2 research - PEDIFF/10s (debug_particle_census): every pass's items by renderer type, the biggest left / right differences; 0.22.161: S2 research - PEDETAIL/10s (debug_particle_census): the renderer types in passes 43-46 per eye; 0.22.160: AER - each eye its own volumetric fog / smoke history by default (fog_per_eye_aer 1; with fog_per_eye 1 - the owner's INI): no more fog and smoke offset per eye; 0.22.159: fog_per_eye_aer - the per-eye volumetric fog history in alternate-eye pairs (smoke / fog offset per eye); FOG/10s runs by eye; 0.22.158: stereo run - A3 attempt 3 (debug_pass_gpu_timing): each pass's GPU time on its own command list and its CPU recording time between binds, per eye of its render - the shadow views' cost per eye (GPUPASS bylist). 0.22.157: stereo run - W2 afw_temporal (each eye image's motion vectors published, shared block v31). 0.22.156: stereo run - S2 stereo_frozen_clock_keep (the frozen tick keeps chosen clock fields). 0.22.155: stereo run - A3 the per-pass bind table for every view with the depth target. 0.22.154: stereo run - A2 xr_game_fps_cap_display (the pair cap follows the display rate). 0.22.153: the anti-stun-lock block falls back to the roll of before when no telegraph went out or the game refused Blocked. 0.22.152: the anti-stun-lock is the game's own block (enemy_stunlock_block 1): after 2 hits in a row the enemy is armed, your next swing sends the telegraph and the game is handed Blocked first for Jin's attack on it - it plays its block; your blade's blow is blocked. The sheath tip radius x2 in a fight (sword_combat_sheathe_tip_mult); the blade wipe tolerances 14 / 22 cm, 35 deg (wipe_enter_cm / wipe_leave_cm / wipe_cross_deg). 0.22.151: hybrid / enhanced_physical - no damage while your blocked / parried attack still meets your blade and for 300 ms after its LAST contact (was: its first); a touch on the body is a clash only with the blade on the weapon at that touch (parry_offense_clash_cm 10), not a pass near it earlier in the stroke. 0.22.150: the telegraph (the game's light attack at your swing - its own guard decision and block animation) at any health (enemy_guard_no_telegraph_hp 0) but only at an enemy whose guard tag is up (enemy_guard_tel_needs_guard 1); its own hit never reaches the game, a killing one neither. 0.22.149: hybrid / enhanced_physical - no damage to an enemy for parry_post_defence_ms (300) from the first contact of the attack you blocked / parried (any speed), and nothing dropped for having defended after it (the stumbling / defended guards and the same-stroke rule are timing-mode only); a guarded blow also plays the enemy's own block reaction learned from the game's real blocks, with the clang (enemy_guard_break_after, off by default). 0.22.148: an enemy's guard breaks when its roll away is refused or its guard meter is spent (no endless blocking); a face-turn under way finishes (up to 3 s). 0.22.147: enhanced_physical / hybrid: your blade on the blow's line defends (the weapon estimate missed spear / blue hits), the "before its wind-up" rule removed; the stumbling / defended-blow guards back in hybrid and enhanced_physical (physical alone has none). 0.22.146: parry_contact_mode enhanced_physical (swept blade-vs-weapon test, the blades must cross, held-across block at the hit frame, a parry only for a swing begun after the wind-up, the stroke that met the weapon cannot cut, impact haptics). 0.22.145: parry_contact_mode timing (the 0.22.144 rules, the default) / hybrid / physical. 0.22.144: the enemy weapon found from the enemy rig's own layout (right hand 579, elbow 571, left hand 544, weapon joint 648 - from 6 RIGDUMPs), the blade along the weapon joint's x. 0.22.143: RIGDUMP reads the character itself as its model in flat (0.22.142 found no model there). 0.22.142: Ctrl+Shift+F10 (flat or VR) logs the nearest enemy's skeleton and Jin's (RIGDUMP) and runs the weapon finder on it. 0.22.141: the enemy rig's arm-joint shift searched -12..+12 with a RIGSHIFT diagnostic (the enemy weapon was never found). 0.22.140: the telegraph's own hit never reaches the game (no second hit sound / spark / reaction after your blow); an enemy's AI is held off only while our dodge action still runs (no T-pose after it); while you swing, an attacker 15 deg+ off your view is not parried when another enemy is nearer the middle of your view. 0.22.139: a held katana survives the game's katana joint going missing for up to 1.5 s (it sheathed itself in combat); the kunai hip zone out to your right side and back, never in front of you or toward the middle; a touch made by the stroke that is meeting that enemy's attack is a deflect (no damage) unless the swing began 150 ms after the attack's first contact (perfect-parry counters unchanged). 0.22.138: Y with both hands on the katana refused again (0.22.137 undone) and the left Y kept the stance button two-handed - a refused press no longer reaches the game as its light attack with the game's arms. 0.22.137: dodges face the headset (body follow up to 30 m/s); the move direction holds while you look down; the hilt grab widens from any movement and lingers as you stop; our sidestep held 1.6 s; a real swing within 55 cm of a downed enemy's body lands (one per swing); crawlers get the finisher from a swing near them; enemy_guard_mode 1 keeps the game's real guard (no emulated one). 0.22.135: enemy_guard_mode 1 blocks only by the game's decision; a combo's next blow after your parry is protected again; message-path blows knock and sound too; the mask retake off. 0.22.134: a crawling enemy at 0 health is the blade's target and your touch asks the game for its finisher. 0.22.133: the hit sound has the enemy's own sounds of a real blow too (on the struck enemy); no face-turn to an enemy over 250 cm away; the 0.22.122 parry-stroke drop off; a standoff strike knocks both hands. 0.22.132: the hit sound is a real blow's whole set of sounds on Jin's objects (sound_hit_set) with its context, at their own timing. 0.22.131: HITREC - every sound / switch / value / state around each real blow of Jin's and each of yours, with flat hotkeys to replay the whole blow, play its sounds one at a time and keep the one that is the hit sound; hit rumble twice as strong, an enemy block four full knocks. 0.22.130: perfect-parry counters back to 0.22.116e (a swing 20 ms after counts) and the parry rules kept apart from them; a cut after a parry needs a swing 150 ms after it again; the drawn-sword standing mask lets a crouch / stand-up through; the hit sound gets the switches / values the game sets before Jin\'s real blows. 0.22.129: sound_hit_event takes up to 4 sounds (id,joint;...) - all posted for each blow of yours that lands. 0.22.128: a blow the game blocks (enemy_guard_mode 1) plays the block clang - the learned one on Jin's joint, unless the game played its own. 0.22.127: the cut sound of your blows - learned from Jin's real blows (the telegraph's light attack, stance moves, finishers) against yours, saved as sound_hit_event, posted on each blow of yours that lands. 0.22.126: a katana blow the game takes (health down) knocks both hands at once (right full, left 0.7); HITFX lines - each landed blow logs the enemy AI state, whether Jin's sounds were silenced, the hit rumble sent and every sound the game posted around it (log only). 0.22.125: the hit record back to one buffer (0.22.120's ring removed). 0.22.124: saved hit records / templates locked (cbt_rec_lock 1). 0.22.123: 0.22.122b's node-turn compensation of the drawn body off again; the game-guard telegraph off in the owner's INI. (b: the drawn body keeps facing your head while the game turns Jin to his run direction; the parry face-turn follows an enemy that stumbles to your other side) 0.22.122: hit / block rumble held through the game's own rumble; no cut on any enemy inside a block / parry stroke; a wider target for a body on the ground. 0.22.121: the game guard decision read from Jin's attack result / the telegraph's own hit (no plan hooks in VR), no telegraph at an enemy a light attack could kill, a killing telegraph hit left to the game, no held blows; a cut after a parry needs a new swing 250 ms after it; a hard rumble when an enemy blocks; the assassinate button chains the next assassination. 0.22.120: no L1 + R1 from grips held as a flat-style mapping begins (the Dance of Wrath by itself); a lost standoff presses no more strikes; a real swing is never refused as "the enemy moved into the blade"; a ring of hit-record buffers. 0.22.119: the game's own guard decision for your blows (enemy_guard_mode, off by default; guard.h): a swing toward an enemy around you that is not attacking and not just parried presses the game's light attack, its own hits are zeroed, and the outcome the game plans for Jin's attack (0xB150C0 / 0xC7E2F0) blocks, dodges or lands your blow. 0.22.118: the item wheel - Photo mode, Call horse, Play flute (Heal on a quick press, Recenter on the headset / F11); an old five-option list in gotvr.ini moved once (GoTVRHost 0.18.29 draws it in the Ghost of Tsushima style). 0.22.117: guard research (flat, debug_guard_research): GRES CONTACT / RECORD lines, Ctrl+Shift+Y drops Jin's own hit records. 0.22.116e: the held model given the drawn hand's place before the frozen right tick. 0.22.116d: a held model's previous world made its world (the frozen right tick drew it from there - a tick behind). 0.22.116c: the right eye given back the held model's place each render (throw_hand_reput); the game's aim 5 deg lower (throw_arc_game_lower_deg). 0.22.116: no crash when DLSS is switched off mid game (the released DLSS colour); the aimed ghost weapons no longer parked through the wind-up (the game threw them from 200 m under Jin); sticky / smoke bombs start at your throwing hand as it is; no swing whoosh at the unsheathe / with the hand on the sheath; a swing that rumbles always gets a whoosh unless a loud one just played; aimed ghost weapons followed in flight (GWFLY); a gadget drop logs its measured speed. 0.22.115: a held throwable gets its own rigid motion vectors (with the hand it rides), both eyes - the right eye no longer drags it behind the hand; your headset grips are the defaults. 0.22.114: held models detached from their joint while in the hand (both eyes the same); the bombs' and wind chime's grips and finger curls; the firecracker's thumb never closes; the THROW gadget parked (not hidden) through the wind-up and while only the bow is up. 0.22.113: the game thread places held models where the hand was last drawn (both eyes, jumping); grips restored; the pouch ticks; the blowgun kick as a struck spring, an uneven buzz, the left rumble from the breath start; sticky / smoke bombs at your throw speed. 0.22.112: held throwables' LOCAL place written with their world (the same in both eyes, riding the hand when jumping); the thumb shut round held throwables (not the firecracker); the blowgun shot rumble held through the game rumble; the blowgun kicks on a shot and buzzes while the breath is held; the THROW gadget hidden while only the bow is in hand; HLPROBE research. 0.22.111: a ghost weapon thrown while the game's arc shows goes onto that arc (whatever the swing). 0.22.110: the game's landing spot hidden with its arc (throw_hide_landing); near.txt sqz / xyb - the simulator's grip and X / Y (research). 0.22.109: native rendering the default again (AFW shelved); the bow / blowgun choice is your last X / Y only - the game's reading is never followed (it flipped the grip as the bow was taken and mid-draw). 0.22.108: AFW - the other eye's transparents re-rendered every tick (Plan B: passes 45 .. 56 for the warped eye in the R1 second run, afw_other_trans) and the near-pass research (afw_near_pass 2), shared block v30; all off by default; was: 0.22.107 */
 
 // ---- RVAs (ADDRESS_REGISTRY.md) ----
 static constexpr u32 RV_SIZE = 0x1600, NPASS = 69;
@@ -212,6 +219,7 @@ static std::atomic<u64> g_activityAt{0};
 static std::atomic<u64> g_springCameraUse{0},g_springQuestionUse{0},g_springQuestionTime{0};
 static SRWLOCK g_activityLock=SRWLOCK_INIT;
 static scripted_activity::State g_activityState;
+static scripted_activity::ClashLead g_clashLead;
 static ladder_policy::Actions g_ladderActions; // protected by g_activityLock
 static std::atomic<u64> g_ladderUntil{0};
 static bool ladderBody(){return g_travOn && GetTickCount64()<g_ladderUntil.load();}
@@ -222,6 +230,7 @@ static bool activityBody(){
     if (GetTickCount64() < g_actTestUntil.load()) return true;
 #endif
     const int mode=g_activityMode.load();
+    if(mode==scripted_activity::None && g_clashLead.started.load(std::memory_order_relaxed) && g_clashLead.active(GetTickCount64()))return true;
     return ladderBody() || (scripted_activity::nativeBody(mode) &&
         (mode==scripted_activity::Haiku ? haiku_timing::current(GetTickCount64(),g_activityAt.load()) :
          GetTickCount64()-g_activityAt.load()<500));}
@@ -593,6 +602,7 @@ static std::atomic<u64> nT{0}, perUs{0}, perMax{0}, paceUs{0}, paceMax{0}, gameU
 static inline u64 us() { static LARGE_INTEGER f{}; if (!f.QuadPart) QueryPerformanceFrequency(&f); LARGE_INTEGER c; QueryPerformanceCounter(&c); return (u64)(c.QuadPart * 1000000 / f.QuadPart); }
 static inline void mx(std::atomic<u64> &m, u64 v) { u64 o = m.load(); while (v > o && !m.compare_exchange_weak(o, v)) {} } }
 #include "afw_latency.h"
+#include "wait_trace.h"
 static afw_latency::Trace g_afwLatency;
 static bool g_afwLatencyLog=false;
 static std::atomic<int> g_afwTickTracking{1};
@@ -601,7 +611,9 @@ static int g_afwPoseWaitMs=50;
 static int g_afwRenderCap = 0;   /* 0.22.73 afw_render_cap (docs/AFW_REVIEW_0_22_72.md 1): AFW renders a second at most, 0 = off - the simulator made to run under the display rate as the owner's PC does (xr_game_fps_cap does not act under AFW: the headset's frames pace it) */ static int g_afwPace = 1; static LONG g_afwTicket = 0; static bool g_afwStalled = false; static std::atomic<u64> g_afwPaceFree{0}, g_afwPaceWaits{0}, g_afwPaceUs{0}, g_afwPaceTimeouts{0}, g_afwPaceNoPose{0}, g_afwPaceUnpaced{0};   /* 0.22.56 afw_pace */
 static std::atomic<float> g_transAbs{0.0f};   /* 0.22.104 afw_trans_abs (trans.h) */
 namespace ob { static void loadCfg(); extern std::atomic<int> on, disabled, maskMode; }   // 0.22.108 afwob.h: afw_other_trans / afw_near_pass, read with the AFW keys
-static int g_afwTemporal = 0;   /* 0.22.157 W2 afw_temporal: publish each eye image's motion vectors for the host's temporal source / capture (default 0 until its gate) */ static volatile int g_afwFixedEye = 0;   /* 0.22.107 afw_fixed_eye (docs/AFW_VIDEOS_20261102_1318.md 3.1): under AFW the LEFT eye is rendered every tick, the host always warps the right */ static int g_afwUnion = 1;   /* 0.22.60 afw_render_union */ static int g_afwIni = 0; static std::atomic<int> g_afw{0}; static std::atomic<int> g_afwDebug{0}; static std::atomic<int> g_afwDepth{1};   /* 0.22.67 afw_depth_layer: the AFW frames' depth to the runtime */ static std::atomic<int> g_afwLateOff{0}; static std::atomic<int> g_afwTrans{1};   /* 0.22.72 afw_trans_cover (trans.h) */   /* 0.22.68 Ctrl+Alt+B: the host's late warp off (afwDebug bit 3) */ static float g_afwAgree = 0.03f;   /* 0.22.55 afw_debug (Ctrl+Alt+D cycles it), afw_agree */
+static int g_afwTemporal = 0;   /* 0.22.157 W2 afw_temporal: publish each eye image's motion vectors for the host's temporal source / capture (default 0 until its gate) */ static volatile int g_afwFixedEye = 0;   /* 0.22.107 afw_fixed_eye (docs/AFW_VIDEOS_20261102_1318.md 3.1): under AFW the LEFT eye is rendered every tick, the host always warps the right */
+static bool g_afwViewGrid=false;
+static int g_afwUnion = 1;   /* 0.22.60 afw_render_union */ static int g_afwIni = 0; static std::atomic<int> g_afw{0}; static std::atomic<int> g_afwDebug{0}; static std::atomic<int> g_afwDepth{1};   /* 0.22.67 afw_depth_layer: the AFW frames' depth to the runtime */ static std::atomic<int> g_afwLateOff{0}; static std::atomic<int> g_afwTrans{1};   /* 0.22.72 afw_trans_cover (trans.h) */   /* 0.22.68 Ctrl+Alt+B: the host's late warp off (afwDebug bit 3) */ static float g_afwAgree = 0.03f;   /* 0.22.55 afw_debug (Ctrl+Alt+D cycles it), afw_agree */
 static int g_dlssCreateKeys = 1;   /* 0.19.85 dlss_right_eye_create_keys: the right eye gets the left eye's creation keys (on - owner) */
 static int g_bowArrowLine = 0; static float bowArrLine[3] = {0, 0, 0}; static bool bowArrLineOk = false; static int bowArrLineJ = -1;   /* 0.19.92 bow_aim_arrow_line / bow_arrow_line */
 static float g_bowGripSlipCm = 8.0f;   /* 0.19.91 bow_grip_slip_cm: past this the animated hand has left the bow - your hand keeps its last grip */
@@ -619,7 +631,9 @@ static const u64 kFovSkipDefault = (1ull << 22) | (1ull << 25) | (1ull << 26) | 
 static u64 g_fovSkip = 0;   /* 0.22.31: none by default again (the morning's playable state, before 0.22.27 t6); foveated_skip_passes / near.txt "fovskip default" give t6's list */
 static u64 fovSkipParse(const wchar_t *w) { u64 m = 0; const wchar_t *q = w; while (*q) { wchar_t *e = nullptr; const long v = wcstol(q, &e, 10); if (e == q) { q++; continue; } if (v >= 0 && v < 64) m |= 1ull << v; q = e; } return m; }
 static std::atomic<int> g_jitTell{0};   /* 0.22.51 dlss_jitter_told */ static int g_soRecenter = 1; static int g_deflectFeedback = 1;   /* 22 Nov sword_deflect_feedback */
-static std::atomic<u32> g_unhitW{0}; static std::atomic<int> g_unhitId[8]; static std::atomic<u64> g_unhitStroke[8];   /* 22 Nov: contacts the game thread swallowed, for the blade test (melee.h unhit) */ static int g_hitFollowBody = 1;   /* 22 Nov sword_hit_follow_body */ static int g_blockLearnVr = 1;   /* 22 Nov enemy_block_learn_vr */ static float comboOffHealth = 2000.0f;   /* 22 Nov enemy_combo_protect_off_health */ static int g_khotunNoDefDrop = 1;   /* 22 Nov khotun_no_parry_drop */ static int g_dodgeFlank = 1, g_dodgeFlankMs = 3000; static float g_dodgeFlankDeg = 60.0f;   /* 22 Nov dodge_flank / _ms / _deg (flank_rule.h) */ static int g_rideFists = 1; static int g_stowInBars = 1; static std::atomic<int> g_stowWhy{0};   /* 0.22.257 katana_stow_in_cutscene (0.22.258: by the scene, not by its bars); why the katana is stowed: 1 load / death, 2 a cutscene */ static int g_cineFace = 1;   /* 0.22.258 cutscene_face_camera */ static int g_jitUnjit = 1;   /* 0.22.54 dlss_jitter_unjit */ static int g_peCensus = 0; extern std::atomic<int> g_frozenKeep; static std::atomic<int> g_s2Lv{0}, g_s2P44{0}; static std::atomic<u32> g_s2Vt{GV_RVA(0x120E940u)};   /* 0.22.163 S2 leaves test (docs/S2_LEAVES_TEST.md): debug_s2_leaves / s2_right_pass44 / debug_s2_vt, all off by default */ static int g_gptIni = 0; static int g_thrRes = 0;   /* 0.22.57 debug_throw_research (flat play; off by default) */   /* 0.22.54c debug_particle_census (0 = off: nothing counted, no PARTICLES/s line) */ static int g_cinePanel = 0;   /* 0.22.52 ui_cutscene_on_panel */ static int g_cineHudOnly = 1;   /* 0.22.226 ui_cutscene_full_needs_hud_bars */ static int g_eyeFlashIni = 1; static int g_eyeFlashPicIni = 1; static std::atomic<int> g_windFix{1}; static std::atomic<int> g_viewStep{1}; static std::atomic<float> g_sfEps{0.0f}; static std::atomic<u64> g_viewStepN{0}; static std::atomic<int> g_shadowOwner{0};   /* 0.22.232 stereo_sf_shadow_owner (see shadowowner) */   /* 0.22.231 stereo_sf_view_step (see the note before twait) */   /* 0.22.230 stereo_sf_wind_fix (1): the right render's wind update repeats the left render's step instead of a zero step - see namespace windfix */ static std::atomic<u64> g_psZeroMask{0}; static std::atomic<int> g_psZone{0};   /* 0.22.230 with the right render keeping the effects time step (sfclk 8): pszero <hex> = steps (bit n) that still get a zero step; pszone bit 0 = the preparation, bit 1 = the tail get a zero step */ static std::atomic<u64> g_zSkipLive{0};   /* 0.22.230 near.txt zskip <hex>: steps (bit n) the right render leaves out, live (as stereo_z0_skip) */ static std::atomic<int> g_psPrep{0};   /* 0.22.230 near.txt pprep <n>: the right render's preparation of the particle manager (0x746CD0 on 0x1434873D0) - 1 = left out (the right eye draws the particles as prepared for the left eye), 2 = run with the tick's own particle time step; 4 = the 0x65A4C0 (0x141498970) preparation left out */ static std::atomic<u64> g_psStepMask{0}; static float g_psTickDt = 0.0f;   /* 0.22.230 near.txt psstep <hex>: the right render's steps (bit n = step n) that get the tick's own particle time step c[18] */ static std::atomic<int> g_psDt{0};   /* 0.22.230 the particle time step the right render's particle constants get: 0 = zero (as before), 1 = the tick's own step, 2 = half the step in both renders */ static std::atomic<u64> g_flashArmUntil{0}, g_flashTestAt{0}; static std::atomic<u64> g_sfHoldRightUntil{0}, g_sfHeldRight{0};   /* 0.22.273 stereo_sf_cut_hold: the right eye's picture of the tick before a camera cut is not shown */ static std::atomic<u64> g_cutPicUntil{0}; static std::atomic<u32> g_cutPicF{0}; static std::atomic<int> g_cutPicWhy{0}; static std::atomic<u32> g_cutVarF{0}; static std::atomic<int> g_psVar{0}; static std::atomic<int> g_psCyc[4] = {{5}, {4}, {1}, {0}};   /* 0.22.274 research: the variants of psvar -1's four windows (near.txt pscyc) */ static std::atomic<int> g_psNoDispatch{0}; static std::atomic<u64> g_psNoDispatchN{0}, g_psSkinN{0}; static std::atomic<int> g_psSkinOn{1}, g_psSkinCnt{0}, g_psSkinMax{0}; static std::atomic<u64> g_psSkinWholeN{0}, g_psSkinTicks{0};   /* 0.22.273 stereo_sf_particles_skin (1): see pskin */   /* 0.22.273 research (near.txt psvar): what the right render does with the particle step - 0 as stereo_sf_particles_once says, 1 the whole step, 2 the step without the simulation dispatch, 3 the same without the preparation, -1 each in turn after a camera cut */   /* 0.22.273 near.txt cutpics <seconds>: both eyes' images around every camera cut are written to flash\cutNN-*.bmp (research: "the previous image stays on one of the eyes for a second") */   /* 0.22.229: pictures and light contents are only copied for 20 s after a flash (a cluster's later flashes) - nothing per render otherwise */ static float g_lbScale = 1.5f;   /* 0.22.226 cutscene_bars_scale: the game's own letterbox bars, this many times as tall (1 = the game's) */ static std::atomic<float> g_reinFwdCm{3.0f}, g_reinDownCm{3.0f};   /* 0.22.52 fp_ride_rein_fwd_cm / _down_cm */   /* 0.22.52 fp_ride_fists */ static float g_soOutCm = 25.0f;   /* 0.22.52 standoff_unsheathe_cm */ static std::atomic<u64> nSoRecenter{0};   /* 0.22.51 standoff_recenter */ static std::atomic<int> g_onSheathNow{0}; static std::atomic<u64> g_nDrawQuiet{0}, g_nRumbleOwnWhoosh{0};   /* 0.22.116 */
+static constexpr u32 unhitCapacity=128;
+static_assert(!(unhitCapacity&(unhitCapacity-1)));
+static std::atomic<u32> g_unhitW{0}; static std::atomic<int> g_unhitId[unhitCapacity]; static std::atomic<u64> g_unhitStroke[unhitCapacity];   /* 22 Nov: contacts the game thread swallowed, for the blade test (melee.h unhit) */ static int g_hitFollowBody = 1;   /* 22 Nov sword_hit_follow_body */ static int g_blockLearnVr = 1;   /* 22 Nov enemy_block_learn_vr */ static float comboOffHealth = 2000.0f;   /* 22 Nov enemy_combo_protect_off_health */ static int g_khotunNoDefDrop = 1;   /* 22 Nov khotun_no_parry_drop */ static int g_dodgeFlank = 1, g_dodgeFlankMs = 3000; static float g_dodgeFlankDeg = 60.0f;   /* 22 Nov dodge_flank / _ms / _deg (flank_rule.h) */ static int g_rideFists = 1; static int g_stowInBars = 1; static std::atomic<int> g_stowWhy{0};   /* 0.22.257 katana_stow_in_cutscene (0.22.258: by the scene, not by its bars); why the katana is stowed: 1 load / death, 2 a cutscene */ static int g_cineFace = 1;   /* 0.22.258 cutscene_face_camera */ static int g_jitUnjit = 1;   /* 0.22.54 dlss_jitter_unjit */ static int g_peCensus = 0; extern std::atomic<int> g_frozenKeep; static std::atomic<int> g_s2Lv{0}, g_s2P44{0}; static std::atomic<u32> g_s2Vt{GV_RVA(0x120E940u)};   /* 0.22.163 S2 leaves test (docs/S2_LEAVES_TEST.md): debug_s2_leaves / s2_right_pass44 / debug_s2_vt, all off by default */ static int g_gptIni = 0; static int g_thrRes = 0;   /* 0.22.57 debug_throw_research (flat play; off by default) */   /* 0.22.54c debug_particle_census (0 = off: nothing counted, no PARTICLES/s line) */ static int g_cinePanel = 0;   /* 0.22.52 ui_cutscene_on_panel */ static int g_cineHudOnly = 1;   /* 0.22.226 ui_cutscene_full_needs_hud_bars */ static int g_eyeFlashIni = 1; static int g_eyeFlashPicIni = 1; static std::atomic<int> g_windFix{1}; static std::atomic<int> g_viewStep{1}; static std::atomic<float> g_sfEps{0.0f}; static std::atomic<u64> g_viewStepN{0}; static std::atomic<int> g_shadowOwner{0};   /* 0.22.232 stereo_sf_shadow_owner (see shadowowner) */   /* 0.22.231 stereo_sf_view_step (see the note before twait) */   /* 0.22.230 stereo_sf_wind_fix (1): the right render's wind update repeats the left render's step instead of a zero step - see namespace windfix */ static std::atomic<u64> g_psZeroMask{0}; static std::atomic<int> g_psZone{0};   /* 0.22.230 with the right render keeping the effects time step (sfclk 8): pszero <hex> = steps (bit n) that still get a zero step; pszone bit 0 = the preparation, bit 1 = the tail get a zero step */ static std::atomic<u64> g_zSkipLive{0};   /* 0.22.230 near.txt zskip <hex>: steps (bit n) the right render leaves out, live (as stereo_z0_skip) */ static std::atomic<int> g_psPrep{0};   /* 0.22.230 near.txt pprep <n>: the right render's preparation of the particle manager (0x746CD0 on 0x1434873D0) - 1 = left out (the right eye draws the particles as prepared for the left eye), 2 = run with the tick's own particle time step; 4 = the 0x65A4C0 (0x141498970) preparation left out */ static std::atomic<u64> g_psStepMask{0}; static float g_psTickDt = 0.0f;   /* 0.22.230 near.txt psstep <hex>: the right render's steps (bit n = step n) that get the tick's own particle time step c[18] */ static std::atomic<int> g_psDt{0};   /* 0.22.230 the particle time step the right render's particle constants get: 0 = zero (as before), 1 = the tick's own step, 2 = half the step in both renders */ static std::atomic<u64> g_flashArmUntil{0}, g_flashTestAt{0}; static std::atomic<u64> g_sfHoldRightUntil{0}, g_sfHeldRight{0};   /* 0.22.273 stereo_sf_cut_hold: the right eye's picture of the tick before a camera cut is not shown */ static std::atomic<u64> g_cutPicUntil{0}; static std::atomic<u32> g_cutPicF{0}; static std::atomic<int> g_cutPicWhy{0}; static std::atomic<u32> g_cutVarF{0}; static std::atomic<int> g_psVar{0}; static std::atomic<int> g_psCyc[4] = {{5}, {4}, {1}, {0}};   /* 0.22.274 research: the variants of psvar -1's four windows (near.txt pscyc) */ static std::atomic<int> g_psNoDispatch{0}; static std::atomic<u64> g_psNoDispatchN{0}, g_psSkinN{0}; static std::atomic<int> g_psSkinOn{1}, g_psSkinCnt{0}, g_psSkinMax{0}; static std::atomic<u64> g_psSkinWholeN{0}, g_psSkinTicks{0};   /* 0.22.273 stereo_sf_particles_skin (1): see pskin */   /* 0.22.273 research (near.txt psvar): what the right render does with the particle step - 0 as stereo_sf_particles_once says, 1 the whole step, 2 the step without the simulation dispatch, 3 the same without the preparation, -1 each in turn after a camera cut */   /* 0.22.273 near.txt cutpics <seconds>: both eyes' images around every camera cut are written to flash\cutNN-*.bmp (research: "the previous image stays on one of the eyes for a second") */   /* 0.22.229: pictures and light contents are only copied for 20 s after a flash (a cluster's later flashes) - nothing per render otherwise */ static float g_lbScale = 1.5f;   /* 0.22.226 cutscene_bars_scale: the game's own letterbox bars, this many times as tall (1 = the game's) */ static std::atomic<float> g_reinFwdCm{3.0f}, g_reinDownCm{3.0f};   /* 0.22.52 fp_ride_rein_fwd_cm / _down_cm */   /* 0.22.52 fp_ride_fists */ static float g_soOutCm = 25.0f;   /* 0.22.52 standoff_unsheathe_cm */ static std::atomic<u64> nSoRecenter{0};   /* 0.22.51 standoff_recenter */ static std::atomic<int> g_onSheathNow{0}; static std::atomic<u64> g_nDrawQuiet{0}, g_nRumbleOwnWhoosh{0};   /* 0.22.116 */
 // 0.22.116 (owner: "there was still a sword light attack that played when I unsheathed my blade"; his log: DRAWN, then a light whoosh 359 ms later - the
 // tip-speed (onset) whoosh, which the 0.19.21 draw window never covered: it only held back the recognised swing): no onset whoosh within 600 ms of the
 // draw, nor while your left hand holds the sheath (drawing, sheathing - the log had one 15 ms before the blade went back in)
@@ -757,7 +771,7 @@ static void after(uintptr_t,const float*,uint64_t,uint32_t);
 namespace hbm { static void loadCfg(); static void log10s(); }   // 0.22.179 dlsshm.h
 namespace nh { static void tick(u8 *f); static int replay(void (*draw)(void **, u8 **), void **obj, u8 **rng); static void collect(void **obj, u8 **rng); static bool faultWindow(); static void noteFault(); static bool holdFrame(u32 f); static bool want(); static void loadCfg(); static void log10s(); }   // 0.22.166 nhero.h   // 0.22.116e frozenSet
 static bool sceneStowNeeded();
-namespace swd { static void finishBladeContact(); static void sceneBoundary(bool); static void pauseContext(); static void drainCosmeticBladeGesture(); static void rotPart(const float *R, float w, float *o); }   // 0.18.90 (below: a part of a rotation, by slerp)
+namespace swd { static bool swingStab(int); static void finishBladeContact(); static void sceneBoundary(bool); static void pauseContext(); static void drainCosmeticBladeGesture(); static void rotPart(const float *R, float w, float *o); }   // 0.18.90 (below: a part of a rotation, by slerp)
 namespace z0 { static void tick1s(); }   // 0.21.0
 namespace nd { static void fileTick(const wchar_t *dir); static void logSec(); }   // 0.22.28
 static std::atomic<u64> g_katanaTraceUntil{0};
@@ -774,7 +788,10 @@ static std::atomic<int> g_nearHandTick{0};   // 0.22.178 audit 0413 note 9c: HAN
 static std::atomic<int> g_nearUiDump{0};   // 0.22.102 research: near.txt "uidump 1" = Ctrl+Shift+U
 static std::atomic<int> g_nearHudTest{-1}; // Session-only compositor isolation; never writes settings.
 namespace aud { static u64 objOfJoint(int joint); }   // 0.22.28 (below)
-namespace ksnd { static bool queueSilentClash(u8 *enemy,u64 impact,const float *world,bool confirmedGuard=false,u64 stroke=0); static void finishSilentClash(u64 now); static void katanaSoundTest(); static u32 postRaw(u32 ev, u64 obj); static bool knownSwordSound(u32 ev); static void gameSword(bool gd); static void learnTick(); static void liveSwingTick(); static void hitDiagTick(); static void hitPlay(const float *atW, bool cleanAdult = false); static void auditionTick(); static void dropLastLight(); namespace gsnd { static bool play(const float *atW); static void keyTick(); } }   // 0.18.83 (below)
+namespace ksnd { static u32 playShieldClash(const blade_clash::GuardKey& key,const float *world,u32 &cue); }
+namespace ksnd { static void steelTick(u64 now); static void katanaSoundTest(); static u32 postRaw(u32 ev, u64 obj); static bool knownSwordSound(u32 ev); static void gameSword(bool gd); static void learnTick(); static void liveSwingTick(); static void hitDiagTick(); static void hitPlay(const float *atW, bool cleanAdult = false); static void auditionTick(); static void dropLastLight(); namespace gsnd { static bool play(const float *atW); static void keyTick(); } }   // 0.18.83 (below)
+namespace ksnd { static void bowSoundTick(); }   // bow_vr_audio (below)
+namespace wmap { static bool toWorld(const float *l, float *w); }   // a room-space point in the world (with the world UI)
 namespace shade { static void tick(bool force = false); static void restore(); static bool gameplayNow(); static std::atomic<int> mode{1}; static int ssrOff = 0; }
 namespace stipple { static void tick(bool fpOn); }
 static std::atomic<int> g_flatCut{0};           // camera cuts still to force after a flat <-> stereo switch
@@ -872,6 +889,14 @@ static void loadConfig() {
         if (f != INVALID_HANDLE_VALUE) { DWORD w; WriteFile(f, def, (DWORD)strlen(def), &w, nullptr); CloseHandle(f); }
     }
     g_cfg.xr = GetPrivateProfileIntW(L"gotvr", L"xr", 0, ini);
+    {
+        wchar_t style[32]{};
+        GetPrivateProfileStringW(L"gotvr", L"combat_style", L"realism", style, 32, ini);
+        combat_style::useClassic = combat_style::parseClassic(style);
+        combat_style::failedDefenseProtection = GetPrivateProfileIntW(L"gotvr", L"failed_defense_protection", 1, ini) != 0;
+        logf("COMBAT: failed defense protection %s",combat_style::failedDefenseProtection?"on":"off");
+        logf("COMBAT: style=%s", combat_style::classic() ? "classic (public 0.4)" : "realism (experimental)");
+    }
     g_audioHead = GetPrivateProfileIntW(L"gotvr", L"audio_head", 1, ini) ? 1 : 0;   // 0.18.25 3D audio
     {   // 0.18.24 play_mode: vr (default) or flat (no headset, the game's own camera and pad, the observer logs Jin's state and flags)
         wchar_t pm[32]; GetPrivateProfileStringW(L"gotvr", L"play_mode", L"", pm, 32, ini);
@@ -991,6 +1016,8 @@ static void loadConfig() {
     wchar_t stepAspect[32]{};
     GetPrivateProfileStringW(L"gotvr", L"render_step_aspect", L"square", stepAspect, 32, ini);
     g_stepAspect = render_size_startup::StepAspect::parse(stepAspect);
+    g_stepAspect.alignAfw = g_cfg.xr == 4 && GetPrivateProfileIntW(L"gotvr", L"vr_afw", 0, ini) != 0 &&
+        GetPrivateProfileIntW(L"gotvr", L"vr_same_frame", 1, ini) == 0;
     // 29 Nov (owner: "make a custom resolution setting, not just square but any width and height"): render_width and render_height (read only), both
     // 512 - 8192, take the place of render_size's square. The eye's projection is written whole from the headset's own view angles, so a width x height
     // image shows the same view at a different pixel density per axis - e.g. the runtime's own recommended size. The size never changes while playing
@@ -1123,7 +1150,16 @@ static void loadConfig() {
         g_afwAnchorHold=GetPrivateProfileIntW(L"gotvr",L"afw_anchor_hold",1,ini)?1:0;
         g_afwPoseWaitMs=GetPrivateProfileIntW(L"gotvr",L"afw_pose_wait_ms",50,ini);
         if(g_afwPoseWaitMs<20 || g_afwPoseWaitMs>100)g_afwPoseWaitMs=50;
-        g_afwPace = GetPrivateProfileIntW(L"gotvr", L"afw_pace", 1, ini) ? 1 : 0; g_afwUnion = GetPrivateProfileIntW(L"gotvr", L"afw_render_union", 1, ini) ? 1 : 0; }   // 0.22.56 one AFW render per headset frame (docs/AFW_PERF_AND_WOBBLE_HANDOFF.md 3.1)
+        g_afwPace = GetPrivateProfileIntW(L"gotvr", L"afw_pace", 1, ini) ? 1 : 0; g_afwUnion = GetPrivateProfileIntW(L"gotvr", L"afw_render_union", 1, ini) ? 1 : 0;
+        g_afwViewGrid = GetPrivateProfileIntW(L"gotvr", L"afw_resolve", 3, ini)==3 &&
+            GetPrivateProfileIntW(L"gotvr", L"afw_r3_match_grid", 1, ini)!=0 &&
+            GetPrivateProfileIntW(L"gotvr", L"afw_copy_own_pose", 1, ini)!=0 &&
+            GetPrivateProfileIntW(L"gotvr", L"afw_anchor_rebase", 1, ini)!=0 &&
+            GetPrivateProfileIntW(L"gotvr", L"afw_late_warp", 0, ini)==0 &&
+            GetPrivateProfileIntW(L"gotvr", L"afw_other_trans", 0, ini)==0 &&
+            GetPrivateProfileIntW(L"gotvr", L"afw_near_pass", 0, ini)==0 &&
+            GetPrivateProfileIntW(L"gotvr", L"afw_native_hands", 0, ini)==0;
+    }   // 0.22.56 one AFW render per headset frame (docs/AFW_PERF_AND_WOBBLE_HANDOFF.md 3.1)
     {   // 0.18.86 dlss_quality (vr_aa = dlss only; applied in DllMain by regov::early, written here when missing)
         wchar_t q[32]; if (!GetPrivateProfileStringW(L"gotvr", L"dlss_quality", L"", q, 32, ini)) WritePrivateProfileStringW(L"gotvr", L"dlss_quality", L"game", ini); }
     {   auto fl = [&](const wchar_t *k, float def, float lo, float hi) { wchar_t b[32], d[32]; swprintf(d, 32, L"%g", def); GetPrivateProfileStringW(L"gotvr", k, d, b, 32, ini); float v = (float)_wtof(b); return (v >= lo && v <= hi) ? v : def; };
@@ -1360,19 +1396,28 @@ namespace bmod { static u8 *ensure(u8 *hero, int kind, u64 now); static std::ato
 namespace gwr { static void tick(u64 now); }   // 0.22.81 the ghost weapons' models (research, below thrk)   // 0.22.57 the thrown kunai   // 0.22.57 throw research (flat play)
 #include "melee.h"
 #include "fragment_runtime.h"
+#include "lean_contact.h"
+#include "shield_gadget.h"
 #include "guard_brace.h"
 #include "fragment_motion.h"
 extern "C" int gotvr_fragment_call(int (*)(void *),void *);
 #include "blade_contact_pose.h"
+#include "adult_intercept.h"
+#include "guard_leg_view.h"
 #include "uiquad.h"
 #include "afwmath.h"
 #include "rigidmv.h"   // 0.22.77 controller-rigid motion vectors for the arms (docs/AFW_REVIEW_0_22_76.md 1)
 #include "vr_combat_difficulty.h"
 #include "parry.h"    // 0.18.61 block / deflect with the katana (the design doc's parry parameters)
 #include "strike_motion.h"
+#include "windup_cut.h"
+#include "defensive_raise.h"
 #include "attack.h"   // 0.18.48 swing / heavy charge / lunge / katana weight (the design doc's attack parameters)
+#include "adult_parry.h"
 #include "draw_visual.h"
+#include "blade_hitch_intent.h"
 #include "vitals.h"   // wrist health / resolve decision core (docs/WRIST_HUD.md; not wired in yet)
+#include "vr_display_v2.h"   // the optional blade, ranged and sight overlays' pure core
 #include "stance.h"   // 0.22.62 the stance specials (docs/STANCE_SPECIALS_BRIEF.md §6): hold / tap rule, the moves' ids, the arms / view policy
 #include "guard.h"   // 0.22.119 enemies guard / block / dodge your blows by the game's own decision (docs/ENEMY_GUARD_BLOCK_PLAN.md, revised)
 static std::atomic<u64> g_stnLaunchSeq{0}, g_stnLaunchId{0}, g_stnLaunchAt{0}; static std::atomic<u64> g_jinActId{0}, g_jinActAt{0}; static std::atomic<u8 *> g_jinAct{nullptr}; static std::atomic<u64> g_jinActStopAt{0};   /* when the game stopped the last launched hero action (0 = not stopped): the launch hash alone is not proof the action still runs */ static int g_guardRes = 0, g_guardDrop = 0;   /* 0.22.117 guard research (debug_guard_research / debug_guard_drop, flat): Jin's last action launch */
@@ -1413,7 +1458,7 @@ static bool nativeRollActive(u8 *hero,int mode) {
 }
 
 static void bumpRenderEpoch(bool publish=true);
-struct FramePkt { u32 epoch; bool afwRender; volatile LONG seq; u32 frame; int eye; int phase; bool valid; GvPose pose; float fov[4]; bool stereo; GvPose pose2; float fov2[4]; bool flat; u32 ticket; bool nativePair; render_tracking::Sample tracking; vrin::BowUi bowUi; vrin::GwArc uiArc; };   // Tracking is owned by the same render packet as its views.
+struct FramePkt { u32 epoch; bool afwRender; bool viewGrid; volatile LONG seq; u32 frame; int eye; int phase; bool valid; GvPose pose; float fov[4]; bool stereo; GvPose pose2; float fov2[4]; bool flat; u32 ticket; bool nativePair; render_tracking::Sample tracking; vrin::BowUi bowUi; vrin::GwArc uiArc; };   // Tracking is owned by the same render packet as its views.
 static render_tracking::Cache g_trackingCache;
 static presentation_transition::Producer g_presentationTransition; // game thread only
 static void publishPresentationTransition(bool commitEpoch=false) {
@@ -3758,10 +3803,28 @@ namespace dlss {
 static u32 evalOne(void *cmd, void *h, void *params, void *cb, int e) {
     const bool afwContext=GetCurrentThreadId()==t_tick.load() && g_cfg.xr==4 && g_afw.load() && g_cur.valid && g_cur.afwRender && !g_cur.flat;
     const bool nativeContext=!afwContext && g_cheekyNative && g_cfg.xr==4 && !g_afw.load() && !g_flatRender.load() && !g_playFlat && (e==0 || e==1);   /* 0.22.234 native stereo and alternate-eye: the mod renders both eyes itself */
+    cheeky_center::View model{};
+    if((nativeContext || afwContext) && ckOk && ck[4].ok && h && h==(e?ngxH1.load():ngxH0.load())){
+        const int index=dlss_model::ngxHintIndex(ck[4].i);
+        if(index>=0)model=cheeky_center::select(ck[4].i,ck[index].ok?int(ck[index].u):0,g_dlssPreset,
+            ngxCenterK.load(),ck[6].ok && (ck[6].i&2),dlssMajor,dlssMinor,readable);
+    }
+    // The direct NGX path uses the same exact, full-view contract as
+    // Streamline. Never infer the live crop grid from a creation limit.
+    unsigned gridInput=0;
+    if(afwContext && mvApplyOk() && render_addons::cfg.foveated &&
+       afw_crop_grid::proportion.load(std::memory_order_relaxed)>0 && !g_flatRender.load() &&
+       !g_playFlat && g_zPhase.load()<0 && g_cur.phase==e && g_camEye.load()==e &&
+       g_cur.frame==frameCtr() && g_cur.epoch==g_renderEpoch.load() && dep::scratch &&
+       dep::captureRenderFrame.load(std::memory_order_relaxed)==g_cur.frame &&
+       h && h==(e?ngxH1.load():ngxH0.load()) && ckOk && ck[2].ok && ck[3].ok &&
+       params && readable(params,sizeof(void*))) {
+        auto **vt=*(void***)params;
+        if(vt && readable(vt,13*sizeof(void*)) && vt[9] && vt[12] &&
+           mvfix::fullEvaluation(params,vt,dep::zRes.load(),dep::sw,dep::sh,false,true))gridInput=dep::sw;
+    }
     render_addons::AfwEvaluationScope afwScope(cmd,h,params,e,afwContext?g_cur.frame:0,afwContext?g_cur.epoch:0,
-        ck[2].ok?ck[2].u:0,ck[3].ok?ck[3].u:0,afwContext,nativeContext?e:-1,
-        (nativeContext || afwContext) && render_addons::cfg.foveated && render_addons::cfg.autoCenterMotion &&
-        ngxCenterK.load() && h && h==(e?ngxH1.load():ngxH0.load()));
+        ck[2].ok?ck[2].u:0,ck[3].ok?ck[3].u:0,afwContext,nativeContext?e:-1,model,gridInput);
     if (!mvWanted()) { const hbm::Tok hb = hbm::before(cmd, params, e, false); const u32 r0 = oNgxEval(cmd, h, params, cb); hbm::after(params, hb); return r0; }   // 0.22.184 R3-3 / trap 21: the hero mask as the bias-current-colour mask (dlss_hero_bias), this evaluate only
     ID3D12Resource *o = mvfix::before(cmd, params, e, mvApplyOk(), mvAerOk(), dep::scratch, dep::sw, dep::sh);   // mvfix first: the mask's trail follows the vectors DLSS is actually given (o != null: they are mvfix's own)
     const hbm::Tok hb = hbm::before(cmd, params, e, o != nullptr); const u32 r = oNgxEval(cmd, h, params, cb); hbm::after(params, hb); mvfix::after(params, o); return r; }
@@ -5111,13 +5174,43 @@ static inline bool want() { return inTick && depth == 0; }
 typedef DWORD (WINAPI *FWso)(HANDLE, DWORD); typedef DWORD (WINAPI *FWsoEx)(HANDLE, DWORD, BOOL); typedef DWORD (WINAPI *FWmo)(DWORD, const HANDLE *, BOOL, DWORD); typedef DWORD (WINAPI *FWmoEx)(DWORD, const HANDLE *, BOOL, DWORD, BOOL);
 typedef void (WINAPI *FSl)(DWORD); typedef DWORD (WINAPI *FSlEx)(DWORD, BOOL);
 static FWso oWso; static FWsoEx oWsoEx; static FWmo oWmo; static FWmoEx oWmoEx; static FSl oSl; static FSlEx oSlEx;
-#define TW_WRAP(call) if (!want()) return call; const u64 ra_ = (u64)__builtin_return_address(0); depth++; const u64 t0_ = afwt::us(); auto r_ = call; depth--; note(ra_, afwt::us() - t0_); return r_;
-static DWORD WINAPI hWso(HANDLE h, DWORD ms) { TW_WRAP(oWso(h, ms)) }
-static DWORD WINAPI hWsoEx(HANDLE h, DWORD ms, BOOL a) { TW_WRAP(oWsoEx(h, ms, a)) }
-static DWORD WINAPI hWmo(DWORD c, const HANDLE *h, BOOL all, DWORD ms) { TW_WRAP(oWmo(c, h, all, ms)) }
-static DWORD WINAPI hWmoEx(DWORD c, const HANDLE *h, BOOL all, DWORD ms, BOOL a) { TW_WRAP(oWmoEx(c, h, all, ms, a)) }
-static DWORD WINAPI hSlEx(DWORD ms, BOOL a) { TW_WRAP(oSlEx(ms, a)) }
-static void WINAPI hSl(DWORD ms) { if (!want()) return oSl(ms); const u64 ra_ = (u64)__builtin_return_address(0); depth++; const u64 t0_ = afwt::us(); oSl(ms); depth--; note(ra_, afwt::us() - t0_); }
+static wait_trace::Rows slowRecords;
+static __attribute__((noinline)) void slow(wait_trace::Call api, u64 ra, u64 elapsed, DWORD timeout, DWORD result) {
+    const DWORD saved=GetLastError();
+    wait_trace::Wait w{};
+    w.endTick=GetTickCount64();w.duration=elapsed;w.api=api;w.timeout=timeout;w.result=result;
+    if(result==WAIT_FAILED)w.error=saved;
+    w.november=game_layout::updated;
+    w.frame=*(volatile u32 *)(g_base+RVA_FRAMECTR);
+    w.submitted=lastSubmitted.load(std::memory_order_relaxed);
+    w.observed=lastObservedDone.load(std::memory_order_relaxed);
+    const u64 off=ra-(u64)g_base;
+    if(off<0x4000000ull) {
+        w.site=(u32)off;
+        void *frames[12]{};
+        const USHORT count=RtlCaptureStackBackTrace(0,12,frames,nullptr);
+        w.stack((u64)g_base,frames,count);
+    }
+    slowRecords.push(w);
+    SetLastError(saved);
+}
+static void drainWaits() {
+    wait_trace::Wait w;
+    for(unsigned i=0;i<16 && slowRecords.pop(w);i++) {
+        logf("NATIVE WAIT: returned tick %llu frame %u %s %s %.3f ms timeoutMs %u result 0x%08X error %u | EXE return chain %X %X %X %X %X | eye-copy signals submitted/last observed %llu/%llu",
+            (unsigned long long)w.endTick,w.frame,w.path(),wait_trace::name(w.api),w.duration/1000.,w.timeout,w.result,w.error,
+            w.site,w.parent[0],w.parent[1],w.parent[2],w.parent[3],(unsigned long long)w.submitted,(unsigned long long)w.observed);
+    }
+    const unsigned lost=slowRecords.dropped.exchange(0);
+    if(lost)logf("NATIVE WAIT: %u slow wait records omitted",lost);
+}
+#define TW_WRAP(kind,call) if (!want()) return call; const u64 ra_ = (u64)__builtin_return_address(0); depth++; const u64 t0_ = afwt::us(); auto r_ = call; const u64 dt_ = afwt::us() - t0_; if(dt_>=wait_trace::slowUs)slow(wait_trace::Call::kind,ra_,dt_,ms,r_); depth--; note(ra_,dt_); return r_;
+static DWORD WINAPI hWso(HANDLE h, DWORD ms) { TW_WRAP(single,oWso(h, ms)) }
+static DWORD WINAPI hWsoEx(HANDLE h, DWORD ms, BOOL a) { TW_WRAP(singleEx,oWsoEx(h, ms, a)) }
+static DWORD WINAPI hWmo(DWORD c, const HANDLE *h, BOOL all, DWORD ms) { TW_WRAP(multiple,oWmo(c, h, all, ms)) }
+static DWORD WINAPI hWmoEx(DWORD c, const HANDLE *h, BOOL all, DWORD ms, BOOL a) { TW_WRAP(multipleEx,oWmoEx(c, h, all, ms, a)) }
+static DWORD WINAPI hSlEx(DWORD ms, BOOL a) { TW_WRAP(sleepEx,oSlEx(ms, a)) }
+static void WINAPI hSl(DWORD ms) { if (!want()) return oSl(ms); const u64 ra_ = (u64)__builtin_return_address(0); depth++; const u64 t0_ = afwt::us(); oSl(ms); const u64 dt_=afwt::us()-t0_; if(dt_>=wait_trace::slowUs)slow(wait_trace::Call::sleep,ra_,dt_,ms,0); depth--; note(ra_,dt_); }
 #undef TW_WRAP
 static bool ok = false;
 static void install() {
@@ -5126,6 +5219,7 @@ static void install() {
     n += MH_CreateHookApi(L"kernelbase", "Sleep", (void *)hSl, (void **)&oSl) == MH_OK; n += MH_CreateHookApi(L"kernelbase", "SleepEx", (void *)hSlEx, (void **)&oSlEx) == MH_OK;
     ok = n == 6; logf("TICKWAIT: %d of 6 wait functions hooked (the game thread's blocked time per tick, AFWTIME/s)", n); }
 static void line(u64 ticks) {
+    drainWaits();
     if (!ok || !ticks) return; char b[600]; b[0] = 0; int o = 0; const u64 tu = totUs.exchange(0), tn = totN.exchange(0);
     struct E { u64 ra, us, n; } e[24]; int k = 0; for (auto &x : slot) { const u64 r = x.ra.load(); if (!r) continue; e[k++] = {r, x.us.exchange(0), x.n.exchange(0)}; }
     for (int i = 0; i < k; i++) for (int j = i + 1; j < k; j++) if (e[j].us > e[i].us) { E t = e[i]; e[i] = e[j]; e[j] = t; }
@@ -5434,10 +5528,17 @@ static void note(u32 f,u32 mask,const GvPose (&grips)[2],bool still,u32 quiet=0)
     G value; value.frame=f; value.ok=mask; value.still=still; value.quiet=mask==3 && !still ? afw_quiet::single(quiet):0u; memcpy(value.g,grips,sizeof value.g);
     AcquireSRWLockExclusive(&lock); ring[f&31]=value; ReleaseSRWLockExclusive(&lock);
 }
-static void placed(const GvSurface& v) {
+static void placed(const GvSurface& v,uintptr_t hilt=0) {
     AcquireSRWLockExclusive(&lock);
     G& image=ring[v.frame&31];
-    if(image.frame==v.frame && ((v.mask&afw_surface::NativePose) ? !image.ok : image.ok))image.surface=v;
+    if(image.frame==v.frame && ((v.mask&afw_surface::NativePose) ? !image.ok : image.ok)) {
+        image.surface=v;
+        // Keep the game entity local and break continuity across releases,
+        // missing observations and changes of the actual attachment.
+        static afw_surface::HiltHistory hiltHistory;
+        const auto serial=hiltHistory.observe(hilt,hilt?v.root:0,v.frame);
+        if(v.mask&afw_surface::SheathedHilt)image.surface.root=serial;
+    }
     ReleaseSRWLockExclusive(&lock);
 }
 static std::atomic<u64> nPub{0}, nNone{0};
@@ -5525,6 +5626,7 @@ static bool selfTest() { bool ok = true;
     { Anc bad; GvPose s; ok &= !rebase(p, J, bad, s); }   // no anchor: nothing
     return ok; }
 }
+#include "blade_hud_v2.h"   // the optional display overlays: settings, shared tail, drawn blade (display_tail)
 // 0.18.24 room-scale: move the tracking reference so the head offset loses the world displacement dw (game units, horizontal) - the view
 // (anchor + offset) then stays put while the anchor (Jin) moved by dw. gm = the game camera (its level forward), viewHoldDeg = the
 // VR-owned yaw; the same frame compose() maps the head offset with (dg . rows).
@@ -5572,7 +5674,7 @@ static float widenRoll(float *fov, float marginDeg) {
 static std::atomic<float> g_levelMarginPct{0.0f}; static std::atomic<float> g_headSwayCm{0.0f}; static std::atomic<float> g_headTurnDeg{0.0f}, g_headTurnHz{0.5f};   /* 0.22.274 near.txt headturn */
 // Build this frame's packet from the host's latest located views (game thread).
 static void buildPacket(u32 f, FramePkt &p) {
-    p.epoch=g_renderEpoch.load();p.afwRender=g_cfg.xr==4 && g_afw.load();
+    p.epoch=g_renderEpoch.load();p.afwRender=g_cfg.xr==4 && g_afw.load();p.viewGrid=false;
     p.tracking={};p.bowUi={};p.uiArc={};
     p.frame = f; p.valid = false; p.eye = -1; p.phase = -1; p.stereo = false; p.flat = false; p.ticket = 0; p.nativePair = false;
     if (g_cfg.xr == 4 && g_flatRender.load()) { p.flat = true; return; }   // flat context: the game renders its own flat frame (HUD-003)
@@ -5643,13 +5745,19 @@ static void buildPacket(u32 f, FramePkt &p) {
             // rendered world instead of an edge. Angles: left/down negative, right/up positive.
             const float m = g_fovMarginDeg / 57.2957795f;
             if (m > 0) for (int k = 0; k < 2; k++) { float *f = g_pairSample.f[k]; f[0] = fmaxf(f[0] - m, -1.45f); f[1] = fminf(f[1] + m, 1.45f); f[2] = fminf(f[2] + m, 1.45f); f[3] = fmaxf(f[3] - m, -1.45f); }
-            // 0.22.60 (owner, u0257 AFW: "The FOV feels weird ... weird ghosting and black outlines and edges"; simulator afw_debug view: the outer
-            // quarter of each warped eye was ALL this eye's own last image - the other eye's render never sees past its own inner edge - an image two
-            // renders old next to a new one, with a seam): in AFW each eye is rendered over the UNION of both eyes' views (left from the left eye, right
-            // from the right eye), so the warp has the other eye's newest image everywhere but behind near things. The host declares the rendered
-            // frustum (the runtime crops it); the cost: the same pixels over a wider view (~20 % fewer per degree across). afw_render_union (gotvr.ini)
-            if (g_afw.load() && g_afwUnion) { float u[4] = {fminf(g_pairSample.f[0][0], g_pairSample.f[1][0]), fmaxf(g_pairSample.f[0][1], g_pairSample.f[1][1]), fmaxf(g_pairSample.f[0][2], g_pairSample.f[1][2]), fminf(g_pairSample.f[0][3], g_pairSample.f[1][3])};
-                memcpy(g_pairSample.f[0], u, 16); memcpy(g_pairSample.f[1], u, 16); }
+            // Preserve 0.22.60's full union for fixed-eye or experimental paths,
+            // canted/asymmetric lenses and narrow guards. In the regular alternating
+            // path the previous image of this eye fills the opposite-eye periphery.
+            if (p.afwRender && g_afwUnion) {
+                p.viewGrid = g_afwViewGrid && S->afwOn && !g_afwFixedEye && !(S->afwDebug&16) && g_zPhase.load()<0 &&
+                    !g_hdSameEyes.load() && !g_levelRoll && !ob::on.load() &&
+                    afw_grid::parallel(eye[0].q,eye[1].q) &&
+                    afw_grid::pack(fov,g_pairSample.f,S->texW);
+                if(!p.viewGrid) {
+                    float u[4] = {fminf(g_pairSample.f[0][0], g_pairSample.f[1][0]), fmaxf(g_pairSample.f[0][1], g_pairSample.f[1][1]), fmaxf(g_pairSample.f[0][2], g_pairSample.f[1][2]), fminf(g_pairSample.f[0][3], g_pairSample.f[1][3])};
+                    memcpy(g_pairSample.f[0], u, 16); memcpy(g_pairSample.f[1], u, 16);
+                }
+            }
             if (g_hdSameEyes.load()) sameEyes(g_pairSample);
 #ifdef GOTVR_ISOLATED_VR_TEST
             if (g_zPhase.load() >= 0 && !g_afw.load() && GetTickCount64() < g_sameEyeControlUntil.load()) sameEyes(g_pairSample);
@@ -5703,7 +5811,7 @@ static void currentPacket() {   // game thread: (re)build when the engine's fram
     if(GetCurrentThreadId()==t_tick.load()) { g_presentationTransition.packet(g_cur.epoch);publishPresentationTransition(true); }
     else if(S)InterlockedExchange(&S->renderEpoch,(LONG)g_cur.epoch);
     FramePkt &r = g_ring[f & 31];
-    gvWriteBegin(&r.seq);r.epoch=g_cur.epoch;r.afwRender=g_cur.afwRender; r.frame = g_cur.frame; r.eye = g_cur.eye; r.phase = g_cur.phase; r.valid = g_cur.valid; r.flat = g_cur.flat; r.pose = g_cur.pose; memcpy(r.fov, g_cur.fov, 16);
+    gvWriteBegin(&r.seq);r.epoch=g_cur.epoch;r.afwRender=g_cur.afwRender;r.viewGrid=g_cur.viewGrid; r.frame = g_cur.frame; r.eye = g_cur.eye; r.phase = g_cur.phase; r.valid = g_cur.valid; r.flat = g_cur.flat; r.pose = g_cur.pose; memcpy(r.fov, g_cur.fov, 16);
     r.stereo = g_cur.stereo; r.pose2 = g_cur.pose2; memcpy(r.fov2, g_cur.fov2, 16); r.ticket = g_cur.ticket; r.nativePair = g_cur.nativePair;
     r.tracking=g_cur.tracking;r.bowUi=g_cur.bowUi;r.uiArc=g_cur.uiArc; gvWriteEnd(&r.seq);
 }
@@ -6563,13 +6671,13 @@ struct TurnRef { float turn = 0.0f, anc[3] = {0, 0, 0}, N[16] = {1, 0, 0, 0, 0, 
 struct BodyView {
     avatar_rig::Owner owner{};u64 tick=0;u32 scene=0;LONG recenter=0;
     render_tracking::BodyCenter center;
-    u64 walkingAt=0;
-    bool fromLateCamera=false;
-    bool usableOn(u64 nowTick,u64 nowMs,bool walking) const {
+    u64 relativeAt=0;
+    bool fromLateCamera=false,mounted=false;
+    bool usableOn(u64 nowTick,u64 nowMs,bool sameOwner) const {
         if(tick==nowTick)return true;
-        return walking && walkingAt && tick+1u==nowTick && nowMs>=walkingAt && nowMs-walkingAt<=100;
+        return sameOwner && relativeAt && tick+1u==nowTick && nowMs>=relativeAt && nowMs-relativeAt<=100;
     }
-    bool modelEye(const float *matrix,float units,float hold,float turn,bool holdAlternate,bool previousTick,float eye[2]) const {
+    bool modelEye(const float *matrix,float units,float hold,float turn,bool holdAlternate,bool previousTick,float eye[2],float *height=nullptr) const {
         const fing::Aff model=fing::fromPose(matrix);
         fing::Aff inverse{};
         float world[3];
@@ -6581,6 +6689,11 @@ struct BodyView {
         for(int i=0;i<2;++i) {
             eye[i]=inverse.t[i];
             for(int k=0;k<3;++k) eye[i]+=inverse.R[3*i+k]*world[k];
+        }
+        // A banked saddle's model Z contributes to both level axes.
+        if(height){
+            *height=inverse.t[2];
+            for(int k=0;k<3;++k)*height+=inverse.R[6+k]*world[k];
         }
         return true;
     }
@@ -6756,8 +6869,22 @@ static int reinPlanFor(bool riding, int swordState, int onHilt, int onSheath, in
     if (bow) return 4;
     if (onSheath || twoHand || thrL) return 0;
     return swordState == sword::S_SHEATHED && !onHilt && !thrR ? 3 : 1; }
-static int reinPlan(bool asRiding) { SwordPub sp; const int k = swordSnapshot(sp); const bool has = k >= 0;   // asRiding: 0.22.241 the reins are handled from the mount button on
-    return reinPlanFor(asRiding || ridingNow.load() != 0, has ? sp.state : sword::S_SHEATHED, has ? sp.onHilt : 0, has ? sp.onSheath : 0, has ? sp.twoHand : 0, vrin::bowHeld.load() != 0, vrin::thrHeld[0].load() != 0, vrin::thrHeld[1].load() != 0, g_rideFists, g_reinLeftOnly); }
+// Either or both VR hands hold the reins only after a successful grip. Until then,
+// from the mount button on, the hands are yours and both ends rest over the saddle. 16 = the right hand holds them: a fist and its own sockets, as 1 is for
+// the left. Without VR grip control or where the ends are not put anywhere (fp_ride_rein_horse, fp_ride_fists or fp_ride_rein_left_only 0): the plan above, untouched.
+// Stamps, not flags: a pad that is no longer read lets go too.
+static bool reinsByHand() { return vrin::reinGripOn.load(std::memory_order_relaxed) && g_reinHorse && g_rideFists && g_reinLeftOnly && !g_playFlat; }
+static int reinHeldMask(u64 now) { return ride_reins::heldMask(vrin::reinHeld.load(std::memory_order_relaxed), now); }
+static int reinPlan(bool asRiding) {
+    SwordPub sp; const bool has = swordSnapshot(sp) >= 0;
+    const bool riding = asRiding || ridingNow.load() != 0;
+    const bool bow = vrin::bowHeld.load() != 0, thrR = vrin::thrHeld[1].load() != 0;
+    const int state = has ? sp.state : sword::S_SHEATHED, hilt = has ? sp.onHilt : 0;
+    const int owner = reinPlanFor(riding, state, hilt, has ? sp.onSheath : 0, has ? sp.twoHand : 0,
+                                  bow, vrin::thrHeld[0].load() != 0, thrR, g_rideFists, g_reinLeftOnly);
+    if (!reinsByHand()) return owner;
+    const bool rightFree = riding && state == sword::S_SHEATHED && !hilt && !bow && !thrR;
+    return ride_reins::plan(owner, true, reinHeldMask(GetTickCount64()), rightFree); }
 static bool rideUnarmedNow() { SwordPub sp; const int k = swordSnapshot(sp); const int st = k >= 0 ? sp.state : sword::S_SHEATHED, oh = k >= 0 ? sp.onHilt : 0; return st == sword::S_SHEATHED && !oh && !vrin::bowHeld.load() && !vrin::thrHeld[0].load() && !vrin::thrHeld[1].load(); } static std::atomic<u64> nHoldPosed[2]{};
 // 0.22.238 the REIN census (the socket moves of 0.22.237 did not take the rein out of the right hand): 3, 10 and 20 s into a ride, and once with the
 // bow up - which of Jin's joints sit at his hands (outside the hands' own fingers), and which of the horse's joints do
@@ -7146,8 +7273,9 @@ static int partnerTip(const Rest &R, int s) { int best = -1; for (int t : R.tip)
 // MOVED the string joint to the nock, so everything skinned to it moved rigidly - the string's rest line slid back whole and stretched into a sheet. Now
 // the string joint is turned and stretched so its half of the string runs from the nock to its limb tip: rest line (mid -> tip) onto (nock -> tip),
 // scaled along the line only (the string keeps its thickness)
-static bool bendTo(const float *rest16, const float *tip, const float *nock, float *out16) {
-    const float m[3] = {rest16[12], rest16[13], rest16[14]}; float a[3] = {tip[0] - m[0], tip[1] - m[1], tip[2] - m[2]}, b[3] = {tip[0] - nock[0], tip[1] - nock[1], tip[2] - nock[2]};
+static bool bendTo(const float *rest16, const float *tip, const float *nock, float *out16, const float *restTip=nullptr) {
+    const float *ref=restTip?restTip:tip;
+    const float m[3] = {rest16[12], rest16[13], rest16[14]}; float a[3] = {ref[0] - m[0], ref[1] - m[1], ref[2] - m[2]}, b[3] = {tip[0] - nock[0], tip[1] - nock[1], tip[2] - nock[2]};
     const float la = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]), lb = sqrtf(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]); if (!(la > 1e-4f) || !(lb > 1e-4f) || !std::isfinite(lb)) return false;
     for (int r = 0; r < 3; r++) { a[r] /= la; b[r] /= lb; } const float k = lb / la; float Q[9]; bowprop::rotTo(a, b, Q);
     for (int i = 0; i < 3; i++) { const float *v = rest16 + i * 4; const float dv = v[0] * a[0] + v[1] * a[1] + v[2] * a[2]; float w[3];
@@ -7186,6 +7314,46 @@ static bool rigidWith(const float *R3, const float *R4, const float *M4, float *
     auto mul = [](const float *A, const float *B, float *C) { for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) { float v = 0; for (int k = 0; k < 4; k++) v += A[i * 4 + k] * B[k * 4 + j]; C[i * 4 + j] = v; } };
     float T[16], r3[16]; memcpy(r3, R3, 64); r3[3] = r3[7] = r3[11] = 0; r3[15] = 1; mul(r3, I, T); float m4[16]; memcpy(m4, M4, 64); m4[3] = m4[7] = m4[11] = 0; m4[15] = 1; mul(T, m4, o);
     o[3] = R3[3]; o[7] = R3[7]; o[11] = R3[11]; o[15] = R3[15]; return true; }
+// A fresh profile has no saved full pose. A release-only draw has no
+// native wind-up to learn one from. Use the two measured lengths from
+// the current bow (pivot to tip, tip to nock), separately per half so
+// the asymmetric long bow also works. Keep both tips rigid with their
+// matching string joints. Never save a procedural pose as calibration.
+static bool liveTip(const float *pivot,const float *tip,const float *mid,
+                    const float *nock,float *to,float *rotation) {
+    float axis[3],limb[3],span[3];
+    for(int k=0;k<3;++k) {
+        axis[k]=nock[k]-pivot[k];limb[k]=tip[k]-pivot[k];span[k]=mid[k]-tip[k];
+    }
+    const float a2=bowprop::dot(limb,limb), b2=bowprop::dot(span,span);
+    const float d=sqrtf(bowprop::dot(axis,axis));
+    if(!(a2>1e-6f && b2>1e-6f && d>1e-4f && std::isfinite(a2+b2+d)))return false;
+    for(float &v:axis)v/=d;
+    const float along=(a2-b2+d*d)/(2.f*d), r2=a2-along*along;
+    if(!(r2>.05f*a2))return false;
+    const float side=bowprop::dot(axis,limb);
+    float ortho[3],moved[3];
+    for(int k=0;k<3;++k)ortho[k]=limb[k]-side*axis[k];
+    if(!bowprop::unit(ortho))return false;
+    const float radial=sqrtf(r2);
+    for(int k=0;k<3;++k){
+        moved[k]=axis[k]*along+ortho[k]*radial;
+        to[k]=pivot[k]+moved[k];
+    }
+    // A transient, crossed or untracked pose cannot invert a limb.
+    if(!(bowprop::dot(moved,limb)>.65f*a2))return false;
+    if(!bowprop::unit(limb) || !bowprop::unit(moved))return false;
+    bowprop::rotTo(limb,moved,rotation);
+    return true;
+}
+static void moveLimb(const float *rest,const float *pivot,const float *rotation,float *dst) {
+    for(int col=0;col<4;++col){
+        float v[3];const int j=col*4;
+        for(int k=0;k<3;++k)v[k]=rest[j+k]-(col==3?pivot[k]:0.f);
+        for(int k=0;k<3;++k)dst[j+k]=bowprop::dot(rotation+k*3,v)+(col==3?pivot[k]:0.f);
+        dst[j+3]=rest[j+3];
+    }
+}
 // 0.22.32 (owner: "We need to save the learned draw because we cant have the weird wedge every run"): the learned poses are kept in
 // GoTVR\gotvr_bow_draw.txt (with the rest pose they were learned on - a bow whose rest pose no longer matches within 1 cm is learned again)
 static bool restMatches(const Full &F, const Rest &R, float u) { if (F.cnt != R.cnt || F.cnt < 2) return false;
@@ -7412,13 +7580,18 @@ static bool arrowSeatInFist(float *t, const float *dir, const float *G, const fl
     if (ul > 1e-6f) for (int k = 0; k < 3; k++) P[k] += up[k] / ul * upCm * u;
     for (int k = 0; k < 3; k++) t[k] = P[k]; arrowSlideBack(t, m, backCm, u); return std::isfinite(t[0]) && std::isfinite(t[1]) && std::isfinite(t[2]); }
 static bowprop::GripHold gripHold, blowHold; static u64 blowSince = 0; static std::atomic<u64> nBlowHeld{0};   /* 0.22.68 blowHold: the blowgun hand's hold kept through the game's shot / reload / ammo-switch animation */ static std::atomic<u64> nGripHeld{0};   // 0.22.34 the bow hand's hold kept from the release to the next nock (bow_hand_hold)
+// Pose-job state only. A new attachment owner cannot inherit a prior grip or an unfinished handoff.
+static bowprop::ArrowPose arrowPose;
+static avatar_rig::Owner bowPoseOwner;
+static bool heldLongBow=false;
 static bool bowApply(u8 *nd, float *pose, int cnt) {   // job thread, after the arms and the sword, before the world matrices
-    if (!vrin::bowHeld.load()) { bowFind = bowprop::Find{}; bowAway = 0; gripHold.reset(); blowHold.reset(); blowSince = 0; return false; }   /* 0.22.34 grip hold: a bow taken again starts over */
+    if (!vrin::bowHeld.load()) { bowFind = bowprop::Find{}; bowAway = 0; gripHold.reset(); blowHold.reset(); arrowPose={}; bowPoseOwner={}; blowSince = 0; return false; }   /* 0.22.34 grip hold: a bow taken again starts over */
     if (!g_animPose || g_animCnt < cnt || parState.load() <= 0) return false;
     const int lh = armsD[0].hand, rh = armsD[1].hand; if (lh < 0 || lh >= cnt || rh < 0 || rh >= cnt) return false;
     HidePub hcopy_kh{}; const int kh = hideSnapshot(hcopy_kh) ? 0 : -1; const int hd = kh >= 0 ? hcopy_kh.head : -1; if (hd < 0 || hd >= cnt) return false;
     SwordPub swordState; const int ks = swordSnapshot(swordState); const int gb = ks >= 0 ? swordState.gameBlade : -1;
     const float u = g_cfg.unitsPerM * 0.01f, modelUnitsPerCm = g_nativeUnitsPerM * 0.01f;
+    if (kBowJoint >= cnt) return false;
     const float *ap = g_animPose; const float up[3] = {0, 0, 1};
     auto P3 = [&](const float *M, int j) { return M + (size_t)j * 16 + 12; };
     int nearL[8]; const int nL = bowprop::nearAll(parents, cnt, ap, lh, hd, rh, gb, 637, 30.0f * modelUnitsPerCm, nearL, 8); bowNearPub = nL;
@@ -7437,14 +7610,16 @@ static bool bowApply(u8 *nd, float *pose, int cnt) {   // job thread, after the 
         if (L) { bowCur = kBowJoint; bowAway = 0; static int told = 0; if (told++ < 3) logf("BOW: the bow is Jin's joint %d (fixed) with its axes from gotvr.ini (bow_axes_%d): limb %.0f %.0f %.0f, shooting %.0f %.0f %.0f, grip %.1f %.1f %.1f cm; your grip turn %.0f %.0f %.0f deg",
                 kBowJoint, kBowJoint, L->x.limb[0], L->x.limb[1], L->x.limb[2], L->x.shoot[0], L->x.shoot[1], L->x.shoot[2], L->x.grip[0] / modelUnitsPerCm, L->x.grip[1] / modelUnitsPerCm, L->x.grip[2] / modelUnitsPerCm, vrin::gripRotNow(0), vrin::gripRotNow(1), vrin::gripRotNow(2)); } }
     bowCurPub = bowCur; PropL *B = bowCur >= 0 ? bowLearned(bowCur) : nullptr; if (!B) return false;
-    bool moved = false; float shoot[3], upM[3]; const float aimR[3] = {vrin::bowAim[0].load(), vrin::bowAim[1].load(), vrin::bowAim[2].load()}, upR[3] = {vrin::bowGripUp[0].load(), vrin::bowGripUp[1].load(), vrin::bowGripUp[2].load()};
-    if (!vrin::bowAimOk.load() || !modelDir(nd, aimR, shoot)) return false; if (!modelDir(nd, upR, upM)) memcpy(upM, up, 12);
-    // 0.19.78 (owner, v75: "the bow keeps changing orientation when my right hand goes to nock ... the zone for nocking is so far out to the right side. You
-    // should have to nock it backwards, not out to the side"): the bow is posed from your bow hand's controller (its -Z and +Y) and your grip turn - never
-    // from the aim line - and the line it then visibly shoots along is published in the controller's own axes (vrin::bowVisLocal): vrinput aims along it
-    // before the nock and puts the string point behind the bow hand along it. Nocked, the bow is turned about its grip onto the draw line (the arrow's line)
-    float base[3]; { const float cf[3] = {vrin::bowCtrlFwd[0].load(), vrin::bowCtrlFwd[1].load(), vrin::bowCtrlFwd[2].load()}; if (!(cf[0] * cf[0] + cf[1] * cf[1] + cf[2] * cf[2] > 0.25f) || !modelDir(nd, cf, base)) memcpy(base, shoot, 12); }
-    if (vrin::blowgunOn.load()) {   // 0.22.65 (owner: "a little weight like the bow"; BLOWGUN_BRIEF §4): the tube turns onto your hand's direction with a lag of blowgun_weight
+    const auto bowSample = vrin::readBowPose();
+    const int arrowState = bowSample.arrowState;
+    const bool blowUp = bowSample.blowgun;
+    bool moved = false;
+    float shoot[3], upM[3], base[3];
+    if (!bowSample.aim.valid || !modelDir(nd, bowSample.aim.direction, shoot)) return false;
+    if (!modelDir(nd, bowSample.gripUp, upM)) memcpy(upM, up, 12);
+    if (bowprop::dot(bowSample.ctrlFwd, bowSample.ctrlFwd) <= .25f ||
+        !modelDir(nd, bowSample.ctrlFwd, base)) memcpy(base, shoot, 12);
+    if (blowUp) {   // 0.22.65 (owner: "a little weight like the bow"; BLOWGUN_BRIEF §4): the tube turns onto your hand's direction with a lag of blowgun_weight
         // (0.04 s; the dart's line uses the same lag, so it still leaves along the tube) - its place stays at your hand
         static float wb[3] = {0, 0, 0}, wu[3] = {0, 0, 0}; static u64 wt = 0; static bool wOk = false; const u64 tn = GetTickCount64(); const float tau = vrin::blowWeight.load();
         const float dtw = wt ? fminf(0.1f, (float)(tn - wt) * 0.001f) : 0.0f; wt = tn; const float k = !wOk || tau <= 0.0f ? 1.0f : 1.0f - expf(-dtw / tau);
@@ -7453,20 +7628,37 @@ static bool bowApply(u8 *nd, float *pose, int cnt) {   // job thread, after the 
         if (lb > 0.2f && lu > 0.2f) { for (int q = 0; q < 3; q++) { base[q] = wb[q] / lb; upM[q] = wu[q] / lu; } } else { memcpy(wb, base, 12); memcpy(wu, upM, 12); } }
     // 0.22.65 the blowgun's grip turn (blow::gripTurn, BLOWGUN_BRIEF §2): the tube lies along the bow's shooting axis (R1), and it is the tube as turned - not the bow's
     // shooting axis - that the aim, the mouth test, the mouthpiece and the dart follow; the turn moves the tube in the hand (the hand itself stays yours)
-    const bool blowUp = vrin::blowgunOn.load() != 0; bowprop::A Gb; float blowTube[3] = {0, 1, 0};
+    bowprop::A Gb; float blowTube[3] = {0, 1, 0};
     // the turn's pivot: the fist's centre as the game's animation holds the blowgun (in the weapon's frame) - the tube runs through it, so a flip / roll
     // keeps the tube in the fist (simulator 0.22.65n: about the bow's learned grip point the flipped tube came out below the fist)
     float blowPivot[3] = {B->x.grip[0], B->x.grip[1], B->x.grip[2]};
     if (blowUp) { float fg[3], fd[3], fr = 0.0f; bowprop::A Bi0; if (measureFist(ap, 0, fg, fd, &fr) && bowprop::inv(bowprop::fromPose(ap + (size_t)B->j * 16), Bi0)) for (int r = 0; r < 3; r++) blowPivot[r] = Bi0.R[r * 3] * fg[0] + Bi0.R[r * 3 + 1] * fg[1] + Bi0.R[r * 3 + 2] * fg[2] + Bi0.t[r]; }
     if (blowUp) blow::gripTurn(B->x.limb, B->x.shoot, blowPivot, vrin::blowRollDeg.load(), vrin::blowFlip.load() != 0, vrin::blowAlongCm.load() * u, vrin::blowUpCm.load() * u, Gb.R, Gb.t, blowTube);
-    {   const float rx0 = vrin::gripRotNow(0), ry0 = vrin::gripRotNow(1), rz0 = vrin::gripRotNow(2) + vrin::bowTurnZDeg;   /* 0.22.104 the blowgun's own turn when it is up */ bowprop::A G0; bowprop::rotXYZ(rx0, ry0, rz0, G0.R);
-        float lv[3]; if (blowUp) bowprop::visLocalDir(B->x, blowTube, G0.R, lv); else bowprop::visLocal(B->x, G0.R, lv);   /* 0.22.26 the bow's own axis again (0.19.92's learned arrow line removed); 0.22.65 the blowgun: its tube */
-        vrin::bowVisLocal[0] = lv[0]; vrin::bowVisLocal[1] = lv[1]; vrin::bowVisLocal[2] = lv[2]; vrin::bowVisOk = 1;
-        if (!blowUp) { float ll[3]; bowprop::visLocalDir(B->x, B->x.limb, G0.R, ll); vrin::bowLimbLocal[0] = ll[0]; vrin::bowLimbLocal[1] = ll[1]; vrin::bowLimbLocal[2] = ll[2]; vrin::bowLimbOk = 1; } }   /* 0.22.234 the string's direction, for the taller nock zone */
+    const float *gripRot = bowSample.gripRot;
+    bowprop::A G0{};
+    bowprop::rotXYZ(gripRot[0], gripRot[1], gripRot[2], G0.R);
+    vrin::RangedAxes localAxes;
+    if (blowUp) bowprop::visLocalDir(B->x, blowTube, G0.R, localAxes.forward);
+    else {
+        bowprop::visLocal(B->x, G0.R, localAxes.forward);
+        bowprop::visLocalDir(B->x, B->x.limb, G0.R, localAxes.limb);
+    }
+    vrin::publishRangedAxes(blowUp, localAxes);
+    const auto currentOwner=rigOwner(nd,cnt);
+    if (!bowPoseOwner.matches(currentOwner) || heldLongBow!=bowSample.longBow || blowUp) {
+        gripHold.reset(); arrowPose={}; bowPoseOwner=currentOwner; heldLongBow=bowSample.longBow;
+    }
+    const u64 poseNow=GetTickCount64();
+    const bool recovering=!blowUp && !bowKnockNow() && bowprop::cancelRecovery(poseNow,bowSample.cancelAt);
+    const float bowHandCm=bowprop::d3(P3(ap,B->j),P3(ap,lh))/modelUnitsPerCm;
+    const bool bowAtHand=bowHandCm<30.f;
     bowprop::A T; if (bowprop::aimPose(B->x, base, upM, P3(pose, lh), T)) {
-        { const float rx = vrin::gripRotNow(0), ry = vrin::gripRotNow(1), rz = vrin::gripRotNow(2) + vrin::bowTurnZDeg;   // 0.22.104 per weapon; 0.19.71 the owner's grip turn (Ctrl+Alt+I/K J/L U/O)
-          if (fabsf(rx) + fabsf(ry) + fabsf(rz) > 0.01f) { bowprop::A G; bowprop::rotXYZ(rx, ry, rz, G.R);
-            const float *gp = B->x.grip; for (int q = 0; q < 3; q++) G.t[q] = gp[q] - (G.R[q * 3] * gp[0] + G.R[q * 3 + 1] * gp[1] + G.R[q * 3 + 2] * gp[2]); T = bowprop::mul(T, G); } }   // about its own axes, through the grip
+        // The visible rest axes and the grip turn use the same calibration.
+        if (fabsf(gripRot[0]) + fabsf(gripRot[1]) + fabsf(gripRot[2]) > .01f) {
+            const float *gp = B->x.grip;
+            for (int k = 0; k < 3; ++k) G0.t[k] = gp[k] - bowprop::dot(G0.R + 3*k, gp);
+            T = bowprop::mul(T, G0);
+        }
         bowprop::A Thand = T;   // 0.22.65 the hand rides the weapon WITHOUT the blowgun's grip turn: the turn moves the tube in your hand, not your hand
         if (blowUp) {   // 0.22.65 the hand turned round the tube so its wrist side faces the IK forearm (owner's photo: the forearm left of the tube, index over it,
             // thumb under it), then the owner's fine turn (blowgun_hand_turn_deg, Ctrl+Alt+7 / 8). The fingers keep the game's grip; the hand then goes back onto the IK wrist below
@@ -7486,24 +7678,18 @@ static bool bowApply(u8 *nd, float *pose, int cnt) {   // job thread, after the 
             const fing::Aff Nf = fing::fromPose((const float *)(nd + 0x150)); float wd[3]; for (int r = 0; r < 3; r++) wd[r] = Nf.R[r * 3] * md[0] + Nf.R[r * 3 + 1] * md[1] + Nf.R[r * 3 + 2] * md[2];
             float o0[3], o1[3]; const float *wo = (const float *)(nd + 0x150) + 12; const float wp[3] = {wo[0] + wd[0] * 100.0f, wo[1] + wd[1] * 100.0f, wo[2] + wd[2] * 100.0f};
             if (wmap::toLocal(wo, o0) && wmap::toLocal(wp, o1)) { float rd[3] = {o1[0] - o0[0], o1[1] - o0[1], o1[2] - o0[2]}; if (bowprop::unit(rd)) { for (int k = 0; k < 3; k++) vrin::blowTubeDrawn[k] = rd[k]; vrin::blowTubeDrawnOk = 1; } } }
-        // 0.19.77 (owner, v74: "I changed the bow grip, but now it wasn't rotating properly when I nock an arrow"): your grip turn also tilted the bow's
-        // shooting axis off the arrow's line; nocked, the bow is turned back about its grip so it shoots along the line again (your turn's roll kept)
-        if (vrin::bowArrowSt.load() == bow::A_NOCKED) {   /* 0.19.83 off (owner: "stop having the right hand change the bow's orientation when I nock an arrow"); 0.22.27 t6 ON again (owner, t5: "it still needs to be anchored around the backhand like it was before with some weight to it" - "when an arrow is nocked"): nocked, the bow is turned about its grip onto the weighted aim line (vrinput: from your arrow hand through your bow hand), its roll from your bow hand - Valve's Longbow pivot */
-            float sc[3]; for (int r = 0; r < 3; r++) sc[r] = T.R[r * 3] * B->x.shoot[0] + T.R[r * 3 + 1] * B->x.shoot[1] + T.R[r * 3 + 2] * B->x.shoot[2];
-            if (bowprop::unit(sc)) { const fbik::Rot Q = fbik::arc(sc, shoot); const float *gp = B->x.grip; float gw[3];
-                for (int r = 0; r < 3; r++) gw[r] = T.R[r * 3] * gp[0] + T.R[r * 3 + 1] * gp[1] + T.R[r * 3 + 2] * gp[2] + T.t[r];
-                bowprop::A N2; for (int r = 0; r < 3; r++) for (int c2 = 0; c2 < 3; c2++) N2.R[r * 3 + c2] = Q.m[r * 3] * T.R[c2] + Q.m[r * 3 + 1] * T.R[3 + c2] + Q.m[r * 3 + 2] * T.R[6 + c2];
-                for (int r = 0; r < 3; r++) { const float d0 = T.t[0] - gw[0], d1 = T.t[1] - gw[1], d2 = T.t[2] - gw[2]; N2.t[r] = gw[r] + Q.m[r * 3] * d0 + Q.m[r * 3 + 1] * d1 + Q.m[r * 3 + 2] * d2; }
-                T = N2; nBowRealigned++; } }
+        // Contact alone leaves the calibrated transform untouched. Only the
+        // weighted draw and its brief return pivot around the authored grip.
+        if (!blowUp && bowSample.pivot && bowprop::aimAtGrip(T, B->x, shoot)) nBowRealigned++;
         bowprop::A Bi; if (bowprop::inv(bowprop::fromPose(ap + (size_t)B->j * 16), Bi)) { const bowprop::A D = bowprop::mul(T, Bi), Dh = bowprop::mul(Thand, Bi);
-            // the bow, every other prop at the hand (whatever the animation holds there) and the hand with its fingers - one turn
-            // 0.22.26: 0.19.91's grip hold removed (this morning's log: "hand kept on the bow (the animation let go)" on EVERY pose - the hand was frozen at
-            // a stale grip all the time). The bow, every other prop at the hand and the hand with its fingers ride one turn, as before 0.19.91: the hand
-            // sits on the bow exactly as the game's animation holds it
-            // 0.22.34 (owner: "shooting the longbow causes the left hand ... to play this weird animation that rotates around the bow, stop that animation"):
-            // from the release to the next nock the hand keeps the hold it had on the bow while the arrow was nocked (bowprop::GripHold), not the
-            // game's release / reload animation; bow_hand_hold 0 = the animation's hold always (0.22.26-0.22.33)
-            const bool hold = gripHold.step((const void *)(uintptr_t)(vrin::bowLong.load() ? 2 : 1), B->j, cnt, vrin::bowArrowSt.load() == bow::A_NOCKED, parents, lh, ap, Bi) && g_bowHandHold && !blowUp;   /* 0.22.65 review: the bow's kept hand (from a shot to the next nock) never carries onto the blowgun, which never nocks */
+            // Never learn the native stow, including its first frames inside the 30 cm hand gate.
+            // The same arm-safe fallback still applies to a stagger, a real stow or an unverified grip.
+            const bool capture = arrowState==bow::A_NOCKED && !recovering && !blowUp && bowAtHand &&
+                bowprop::gripAtBow(Bi,P3(ap,lh),B->x.grip,modelUnitsPerCm);
+            const bool hold = !blowUp && g_bowHandHold && gripHold.step(nd,B->j,cnt,capture,parents,lh,ap,Bi);
+            if (capture && g_bowHandHold && cnt==655)
+                gripHold.bowExtras(parents,ap,Bi,lh,modelUnitsPerCm);
+            const bool bridge = recovering && hold;
             // 0.22.68 (owner: "stop its animation happening after every time I fire / switch ammo for the bowgun"): the blowgun hand's hold is taken while it is steady
             // (the blowgun up 1.2 s, no shot / ammo switch / aim restart in the last 1.5 s) and kept from such an event until it is steady again
             { const u64 tn = GetTickCount64(); if (!blowUp) blowSince = 0; else if (!blowSince) blowSince = tn; }
@@ -7520,16 +7706,27 @@ static bool bowApply(u8 *nd, float *pose, int cnt) {   // job thread, after the 
             // the animated hand. Now the hand, its fingers and the other props ride that turn only while the animation really holds the bow at the hand
             // (its joint within 30 cm, as nearAll); otherwise only the bow itself is placed - in your hand, where your controller is - and the hand stays
             // on the arm. vrinput presses the game's aim again meanwhile, so the game raises its bow as soon as it can.
-            const float bowHandCm = bowprop::d3(P3(ap, B->j), P3(ap, lh)) / modelUnitsPerCm; const bool bowAtHand = bowHandCm < 30.0f;
+
             { const u64 tnA = GetTickCount64(); if (bowAtHand) vrin::bowGameAtHandAt = tnA; else { vrin::bowGameAwayAt = tnA; vrin::bowGameAwayCm = bowHandCm; }
-              static bool wasAt = true; static u64 told = 0; static unsigned nt = 0; if (bowAtHand != wasAt && (tnA - told > 300 || bowAtHand)) { wasAt = bowAtHand; told = tnA; if (nt++ < 60) logf(bowAtHand ? "BOW: the game's animation holds the bow at Jin's left hand again (%.0f cm) - the hand rides the bow as before" : "BOW: the game's animation does NOT hold the bow at Jin's left hand (its bow joint is %.0f cm from it - stowed, a stagger, or the game's sword out): only the bow is placed in your hand, the hand stays on your arm; the game's aim is pressed again", bowHandCm); } }
+              static bool wasAt=true; static u64 told=0; static unsigned nt=0;
+              if (bowAtHand!=wasAt && (tnA-told>300 || bowAtHand)) {
+                  wasAt=bowAtHand; told=tnA;
+                  if (nt++<60) logf("BOW: native bow %s at the left wrist (%.0f cm), grip %s",
+                      bowAtHand ? "back" : "away",bowHandCm,bridge ? "kept through let-down" : bowAtHand ? "on bow" : "on arm");
+              } }
             int done = 0, held = 0; for (int s = 1; s < cnt; s++) {
                 const bool underBow = bowprop::under(parents, cnt, s, B->j);
-                bool take = bowprop::under(parents, cnt, s, lh) || underBow; for (int k = 0; k < nL && !take; k++) take = bowprop::under(parents, cnt, s, nearL[k]);
+                const bool underHand=bowprop::under(parents,cnt,s,lh);
+                if (bridge && !underBow) {
+                    bowprop::A kept;
+                    if (gripHold.use(s,T,kept)) { bowprop::toPose(kept,pose+(size_t)s*16); ++held; ++done; }
+                    continue;
+                }
+                bool take = underHand || underBow; for (int k = 0; k < nL && !take; k++) take = bowprop::under(parents, cnt, s, nearL[k]);
                 if (!take) continue;
                 if (!bowAtHand && !underBow) continue;   /* 29 Nov the hand, its fingers and the other props stay as the arm solve left them */
                 bool handJ = false; if (blowUp && bowprop::under(parents, cnt, s, lh) && !bowprop::under(parents, cnt, s, B->j)) { handJ = true; for (int k = 0; k < nL && handJ; k++) handJ = !bowprop::under(parents, cnt, s, nearL[k]); }
-                bowprop::A hA; if (useHold && GH.use(s, handJ ? Thand : T, hA)) { bowprop::toPose(hA, pose + (size_t)s * 16); held++; done++; continue; }
+                bowprop::A hA; if (useHold && underHand && GH.use(s, handJ ? Thand : T, hA)) { bowprop::toPose(hA, pose + (size_t)s * 16); held++; done++; continue; }
                 bowprop::toPose(bowprop::mul(handJ ? Dh : D, bowprop::fromPose(ap + (size_t)s * 16)), pose + (size_t)s * 16); done++; if (handJ) vrin::nBlowHandKept++; }
             // 0.22.65 (owner: "fix how the wrist is stretched/displaced from the forearm - you need to move the whole hand and blowgun to match the IK arm"):
             // the hand rides the weapon as the game's animation holds it, which put the hand joint away from the end of the IK forearm (the blowgun's hold
@@ -7546,18 +7743,23 @@ static bool bowApply(u8 *nd, float *pose, int cnt) {   // job thread, after the 
                 if(contactItems.active()) {
                     const unsigned kind=blowUp?contact_items::Blowgun:contact_items::Bow;
                     contactItems.subtree(0,kind,B->j);
-                    for(int k=0;k<nL;++k)contactItems.subtree(0,kind,nearL[k]);
+                    if (bridge) {
+                        for (int root : {644,645}) if (root<cnt && gripHold.mark[root]) contactItems.subtree(0,kind,root);
+                    } else if (bowAtHand) {
+                        for(int k=0;k<nL;++k) if (nearL[k]!=kArrow1 && nearL[k]!=kArrow2)
+                            contactItems.subtree(0,kind,nearL[k]);
+                    }
                 }
             } } }
     {   // 0.22.26 the STRING (owner: "make the bowstring work"). 0.19.83 / 0.19.91 tried to LEARN it and never found it; the simulator run showed 644 / 646 /
         // 647 sitting ON the bow's grip point (grip attachments, not the string). DRAWMOVE: once per draw, every joint whose place in the bow's frame (as
         // the GAME animates it) moved more than 4 cm between the nock and the full draw - the string is among them. kBowString < 0: nothing moved yet
-        static float nockRel[1024][3]; static bool haveNock = false; static bool logged = false; static int lastSt = -1; const int st = vrin::bowArrowSt.load();
+        static float nockRel[1024][3]; static bool haveNock = false; static bool logged = false; static int lastSt = -1; const int st = arrowState;
         bowprop::A Bi5; if (cnt <= 1024 && bowprop::inv(bowprop::fromPose(ap + (size_t)B->j * 16), Bi5)) {
             auto rel = [&](int j, float *o) { const float *q = P3(ap, j); for (int r = 0; r < 3; r++) o[r] = Bi5.R[r * 3] * q[0] + Bi5.R[r * 3 + 1] * q[1] + Bi5.R[r * 3 + 2] * q[2] + Bi5.t[r]; };
             if (st == bow::A_NOCKED && lastSt != bow::A_NOCKED) { for (int j = 1; j < cnt; j++) rel(j, nockRel[j]); haveNock = true; logged = false; }
             if (st != bow::A_NOCKED) haveNock = false;
-            if (haveNock && !logged && vrin::bowDraw.load() > 0.3f) { logged = true; static int nLog = 0; char pl[1600]; int o = snprintf(pl, sizeof pl, "BOW DRAWMOVE (draw %.0f %%): joints the game's draw moved in the bow's frame (joint(parent):cm moved, now x,y,z cm):", 100.0f * vrin::bowDraw.load()); int n = 0;
+            if (haveNock && !logged && bowSample.draw > 0.3f) { logged = true; static int nLog = 0; char pl[1600]; int o = snprintf(pl, sizeof pl, "BOW DRAWMOVE (draw %.0f %%): joints the game's draw moved in the bow's frame (joint(parent):cm moved, now x,y,z cm):", 100.0f * bowSample.draw); int n = 0;
                 for (int j = 600; j < cnt && o < 1500; j++) { float l[3]; rel(j, l); const float d = bowprop::d3(l, nockRel[j]) / u; if (d < 2.0f) continue;   /* props (600+) only - the body moves against the bow anyway */
                     if (bowprop::d3(l, B->x.grip) / u > 120.0f) continue; n++; o += snprintf(pl + o, sizeof pl - (size_t)o, " %d(%d):%.0f@%.0f,%.0f,%.0f", j, parents[j], d, l[0] / u, l[1] / u, l[2] / u); }
                 if (nLog++ < 8) logf("%s%s", pl, n ? "" : " none (outside the hands)"); } }
@@ -7567,78 +7769,133 @@ static bool bowApply(u8 *nd, float *pose, int cnt) {   // job thread, after the 
             for (int q = 1; q < cnt; q++) if (q == kBowString || bowprop::under(parents, cnt, q, kBowString)) { float *m = pose + (size_t)q * 16 + 12; m[0] += dl[0]; m[1] += dl[1]; m[2] += dl[2]; }
             nStringHeld++; moved = true;
             contactItems.subtree(0,contact_items::Bow,kBowString); } }
-    {   // 0.19.83 (owner, v77: "the arrow is not appearing in hand"; v77 KIDS: Jin's prop joints 652 -> 653 -> 654 (the game's right-hand attachment) sit ON
-        // the game's animated right hand but were drawn 28-44 cm from yours - never moved - and 651 was put 140+ cm away by the old arrow-joint rule): every
-        // root prop joint within 12 cm of the game's animated right hand (and everything under it) is carried rigidly from that hand to your drawing hand,
-        // as the bow is to your bow hand; with no arrow in your hand those props are hidden (the game nocks one by itself while it aims)
-        const int as = vrin::bowArrowSt.load(); const bool show = as == bow::A_HAND || as == bow::A_NOCKED;
-        const bowprop::A Ha = bowprop::fromPose(ap + (size_t)rh * 16), Hv = bowprop::fromPose(pose + (size_t)rh * 16); bowprop::A Hai;
-        if (bowprop::inv(Ha, Hai)) { bowprop::A D = bowprop::mul(Hv, Hai); int nProps = 0, nJ = 0; int pj[8];
-            // 0.22.26 (owner: "find the arrow ... make it shoot totally straight on"): the game's draw keeps ITS arrow on the line from its animated right
-            // hand to its animated bow's grip. That line is carried onto YOURS each frame - nocked: your drawing hand -> the bow's grip as drawn; in your hand
-            // only: along your arrow hand's pointing ray - so the arrow lies where it will fly (the shot uses the same line). Rigid hand carry if degenerate
-            {   const bowprop::A Ba = bowprop::fromPose(ap + (size_t)B->j * 16), Bv = bowprop::fromPose(pose + (size_t)B->j * 16);
-                float ra[3], rv[3], wa[3], wv[3]; for (int r = 0; r < 3; r++) { ra[r] = Ba.t[r]; rv[r] = Bv.t[r]; wa[r] = 0; wv[r] = 0;
-                    for (int c = 0; c < 3; c++) { ra[r] += Ba.R[r * 3 + c] * B->x.grip[c]; rv[r] += Bv.R[r * 3 + c] * B->x.grip[c]; wa[r] += Ba.R[r * 3 + c] * B->x.limb[c]; wv[r] += Bv.R[r * 3 + c] * B->x.limb[c]; } }
-                const float *oa = P3(ap, rh), *ov = P3(pose, rh); float fa[3], fv[3]; for (int r = 0; r < 3; r++) { fa[r] = ra[r] - oa[r]; fv[r] = rv[r] - ov[r]; }
-                bool lineOk = false;
-                if (as == bow::A_HAND) { const float ad[3] = {vrin::arrowDir[0].load(), vrin::arrowDir[1].load(), vrin::arrowDir[2].load()}; float m[3]; lineOk = modelDir(nd, ad, m); if (lineOk) memcpy(fv, m, 12); }
-                else lineOk = as == bow::A_NOCKED;
-                bowprop::A Dl; if (lineOk && bowprop::lineMap(oa, fa, wa, ov, fv, wv, Dl)) { D = Dl; nArrOnLine++; }
-                // 0.22.27 (owner, v82: aim from "where the bow is actually facing"; nocked, the arrow "needs to stay glued to the side of the bow"; in hand
-                // its "orientation and placement is all wrong"): the game's arrow is seated by its own joint 637 (nock at 637, shaft along kArrowAxis): carried
-                // by your drawing hand, then - nocked: shaft along the bow's facing through its rest, nock slid onto that line at your hand's depth; in hand:
-                // shaft along your hand's pointing ray, nock where the hand holds it. The props under the arrow follow 637 rigidly, as the game's pose has them
-                if (kArrowAttach > 0 && kArrowAttach < cnt && (as == bow::A_HAND || as == bow::A_NOCKED)) {
-                    const bowprop::A Ma = bowprop::fromPose(ap + (size_t)kArrowAttach * 16), Mh = bowprop::mul(bowprop::mul(Hv, Hai), Ma); bowprop::A Mn, Mai; bool ok = false;
-                    if (as == bow::A_HAND) { const float ad[3] = {vrin::arrowDir[0].load(), vrin::arrowDir[1].load(), vrin::arrowDir[2].load()}; float m[3]; ok = modelDir(nd, ad, m);
-                        // 0.22.27 t6 (owner, t5: "I'm still not really holding it, and the pointer finger needs to wrap around it"): the shaft passes through your
-                        // fist's centre (measured on the posed fingers, as for the katana) - the nock slid sideways onto that line, its depth kept
-                        // 0.22.31 (owner: "You didn't change the arrow holding position at all - the feather end needs to be properly behind jin's grip"; video:
-                        // the nock sat IN the fist, the feathers in front of it - 0.22.30 slid it only 6 cm from wherever the game's hand held it): the nock is
-                        // now put bow_arrow_hold_back_cm (22) BEHIND the fist's centre along the shaft, whatever the game's own hold - the fist grips the shaft
-                        // in front of the feathers
-                        bowprop::A Mf = Mh; if (ok && fistMOk[1]) { memcpy(Mf.t, fistGm[1], 12); arrowSlideBack(Mf.t, m, g_arrowHoldBackCm.load(), u); nArrowInFist++; }
-                        else if (ok) { arrowSlideBack(Mf.t, m, g_arrowHoldBackCm.load(), u);
-                            float fG[3], fD[3], fGap[3], fr = 0; if (g_arrowInFist && measureFist(pose, 1, fG, fD, &fr, fGap)) { const float t0[3] = {Mf.t[0], Mf.t[1], Mf.t[2]}; if (!arrowSeatInFist(Mf.t, m, fG, fGap, g_arrowUpCm.load(), g_arrowHoldBackCm.load(), u)) shaftThrough(Mf.t, m, fG);   // 0.22.44 moved, not turned; 0.22.47 the index / middle gap, the feathered end
-                                const float dd[3] = {Mf.t[0] - t0[0], Mf.t[1] - t0[1], Mf.t[2] - t0[2]}; arrowMovedCm = sqrtf(dd[0] * dd[0] + dd[1] * dd[1] + dd[2] * dd[2]) / u; nArrowMovedIn++; } }
-                        ok = ok && bowprop::arrowAlong(Mf, kArrowAxis, m, Mn); }
-                    else {   // the game's own seat in the bow's frame (639): shaft along the bow's x (its facing), 637's y along the limb, the line through
-                        // (y, z) = kArrowSeatCm; the nock where your hand is along that line, at least kArrowNockMinCm back
-                        float sc = 0.0f; for (int r = 0; r < 3; r++) sc += Ma.R[r * 3] * Ma.R[r * 3];   // 637's own scale kept
-                        // 0.22.31 (owner: "you need to have a maximum distance back the player can nock the arrow"): the nock never goes further back than
-                        // the string at rest (its x in the bow's frame) + the bow's draw length (bow_draw_m / bow_longbow_draw_m) - the hand, locked to
-                        // the nock, and the bent string stop there too
-                        const float backCm = nockBackLimitCm(vrin::bowLong.load() != 0);
-                        ok = bowprop::arrowOnBow(Bv, Mh.t, kArrowSeatCm, kArrowNockMinCm, modelUnitsPerCm, sqrtf(sc), Mn, backCm); if (ok && backCm > 0.0f) nockBackPub = backCm;
-                        if (ok) { bstr::publish(nd, Mn.t); contactItems.nock(Mn.t); }   // string follows the final nock, including optional hand contact
-                        // 0.22.27 t6 (owner, t5: "the hand needs to be locked to the arrow when drawing, even if the controller isn't directly over it"): your drawing
-                        // hand is carried by the same move that takes the arrow it carries (Mh) onto the bow's seat (Mn) - the arm solved again onto that hand
-                        bowprop::A Mhi; const fbik::Arm &AR = armsD[1];
-                        if (ok && g_fp.arms && AR.hand == rh && AR.frame && bowprop::inv(Mh, Mhi)) { const bowprop::A C = bowprop::mul(Mn, Mhi), Hn = bowprop::mul(C, Hv);
-                            fbik::Target Tg; memcpy(Tg.pos, Hn.t, 12); Tg.orient = true;
-                            for (int r = 0; r < 3; r++) { Tg.fing[r] = Hn.R[r * 3] * AR.fl[0] + Hn.R[r * 3 + 1] * AR.fl[1] + Hn.R[r * 3 + 2] * AR.fl[2]; Tg.thumb[r] = Hn.R[r * 3] * AR.tl[0] + Hn.R[r * 3 + 1] * AR.tl[1] + Hn.R[r * 3 + 2] * AR.tl[2]; }
-                            if (fbik::norm3(Tg.fing) && fbik::norm3(Tg.thumb)) { fbik::Params pr; pr.bodyYaw = g_armBodyA; pr.twist = g_fp.forearmTwist; pr.stretch = armStretchNow(); const float h0[3] = {P3(pose, rh)[0], P3(pose, rh)[1], P3(pose, rh)[2]}; fbik::solveArm(pose, AR, 1, Tg, 1.0f, pr); nHandOnNock++;
-                                if (kBowString > 0 && kBowString < cnt) { const float *h1 = P3(pose, rh); const float dl[3] = {h1[0] - h0[0], h1[1] - h0[1], h1[2] - h0[2]};   // the string stays in the (moved) hand
-                                    for (int q = 1; q < cnt; q++) if (q == kBowString || bowprop::under(parents, cnt, q, kBowString)) { float *m = pose + (size_t)q * 16 + 12; m[0] += dl[0]; m[1] += dl[1]; m[2] += dl[2]; } } } } }
-                    if (ok && bowprop::inv(Ma, Mai)) { D = bowprop::mul(Mn, Mai); nArrSeated++; } } }
-            // 0.22.26 the arrow is props 651 and 652 (and what hangs under them) - the simulator run: while nocked they lie along the game's bow line 16-24 cm from
-            // its animated right hand, so 0.19.83's "within 12 cm of the game's right hand" mostly found nothing (no arrow shown)
-            for (int j : {kArrow1, kArrow2}) if (j > 0 && j < cnt && parents[j] == 0 && j != B->j) pj[nProps++] = j;
-            // 0.22.26 the arrow you SEE is the game's arrow entity (class 11, the simulator run's KIDS: a child of Jin on joint 637 - the right hand's weapon
-            // attachment, free while the bow is up as the katana is sheathed); its world comes from Jin's palette at 637, so 637 itself is carried onto your
-            // arrow line with the props - the game then draws its own arrow there (0.19.80's KIDS follow wrote the entity's matrix and is off)
-            const bool arrowJ637 = kArrowAttach > 0 && kArrowAttach < cnt;   // the sword code names 637 its "game blade" joint - with the bow up the katana is sheathed
-            for (int k = 0; k < nProps; k++) for (int q = 1; q < cnt; q++) if (q == pj[k] || bowprop::under(parents, cnt, q, pj[k])) { float *m = pose + (size_t)q * 16;
-                if (show) bowprop::toPose(bowprop::mul(D, bowprop::fromPose(ap + (size_t)q * 16)), m); else { for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) m[r * 4 + c] = 0.0f; } nJ++; }
-            if (arrowJ637) {   // 0.22.34 where the GAME holds its arrow: on the bow at rest (637 within 25 cm of the game's grip) or away (its reload / its own draw past 35 cm)
-                const bowprop::A Bg = bowprop::fromPose(ap + (size_t)B->j * 16); float gg[3]; for (int r = 0; r < 3; r++) { gg[r] = Bg.t[r]; for (int c2 = 0; c2 < 3; c2++) gg[r] += Bg.R[r * 3 + c2] * B->x.grip[c2]; }
-                const float dg = bowprop::d3(P3(ap, kArrowAttach), gg) / u; const u64 tg = GetTickCount64(); if (dg < 25.0f) vrin::gameArrowRestAt = tg; else if (dg > 35.0f) vrin::gameArrowAwayAt = tg; }
-            if (arrowJ637 && show) { bowprop::toPose(bowprop::mul(D, bowprop::fromPose(ap + (size_t)kArrowAttach * 16)), pose + (size_t)kArrowAttach * 16); nArr637++; nJ++; }
-            // 0.22.27 (owner, v82: "make sure that the arrow isn't visible anywhere when not holding it"): with the bow up the game hangs its own arrow on 637
-            // as soon as it aims (the simulator's KIDS: a class-11 entity there from the moment the bow is taken) - with no arrow in YOUR hand 637 is collapsed
-            // (scale 0, so nothing on it is drawn). Only while the bow is in your hand: otherwise 637 is the katana's
-            else if (arrowJ637 && vrin::bowHeld.load()) { float *m = pose + (size_t)kArrowAttach * 16; for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) m[r * 4 + c] = 0.0f; nArr637Hid++; }
+    {
+        // 637 is the visible arrow's parent. The native arrow can be on Jin's
+        // back during a let-down. Use it for a verified grip and scale only.
+        const int as=arrowState;
+        const bool arrowJ637=kArrowAttach>0 && kArrowAttach<cnt;
+        const bool nocked=as==bow::A_NOCKED;
+        const bool requested=!blowUp && (as==bow::A_HAND || nocked);
+        const bool ready=bowAtHand && !recovering && !bowKnockNow();
+        if (!requested) arrowPose={};
+        bool show=false;
+        int nProps=0,nJ=0,pj[2]{};
+        const bowprop::A Ha=bowprop::fromPose(ap+(size_t)rh*16);
+        const bowprop::A Hv=bowprop::fromPose(pose+(size_t)rh*16);
+        const bowprop::A Ba=bowprop::fromPose(ap+(size_t)B->j*16);
+        const bowprop::A Bv=bowprop::fromPose(pose+(size_t)B->j*16);
+        const bowprop::A Ma=arrowJ637 ? bowprop::fromPose(ap+(size_t)kArrowAttach*16) : bowprop::A{};
+        bowprop::A Mn{},Hn=Hv,Hvi;
+        if (requested && arrowJ637 && bowprop::inv(Hv,Hvi) && bowprop::SeatEase::usable(Hvi)) {
+            const fbik::Arm& AR=armsD[1];
+            auto& grip=arrowPose.grip;
+            if (nocked) grip.latch(Ha,Ma,Ba,modelUnitsPerCm,ready);
+            else grip={};
+            float shaft[3]; bowprop::col(Ma,0,shaft);
+            const float nativeScale=sqrtf(bowprop::dot(shaft,shaft));
+            // Stowing can collapse the authored attachment. Its temporary
+            // scale must not shrink the visible shaft or stretch the hand.
+            if (!arrowPose.scale) arrowPose.scale=ready && nativeScale>.5f && nativeScale<2.f ? nativeScale : 1.f;
+            const float sc=arrowPose.scale;
+            bool haveCarry=grip.native;
+            bowprop::A carried{};
+            if (grip.native) carried=bowprop::mul(Hv,grip.rel);
+            else {
+                // Use the current finger gap. A nearly straight finger produces
+                // an unbounded circumcentre, especially on the pickup frame.
+                float dir[3],finger[3];
+                for (int k=0;k<3;++k) finger[k]=bowprop::dot(Hv.R+3*k,AR.fl);
+                if (!modelDir(nd,bowSample.arrowDir,dir)) {
+                    if (arrowPose.haveFingers) bowprop::col(bowprop::mul(Hv,arrowPose.inFingers),0,dir);
+                    else for (int k=0;k<3;++k) dir[k]=bowprop::dot(Hv.R+3*k,AR.tl);
+                    if (!bowprop::unit(dir)) memcpy(dir,shoot,sizeof dir);
+                }
+                if (bowprop::carryFrame(Hv,AR.fl,AR.tl,dir,sc,arrowPose.haveFingers ? &arrowPose.inFingers : nullptr,carried)) {
+                    const float back=g_arrowHoldBackCm.load();
+                    float centre[3],axis[3],gap[3],radius=0;
+                    if (g_arrowInFist && measureFist(pose,1,centre,axis,&radius,gap) && radius<8.f*modelUnitsPerCm &&
+                        bowprop::nearFist(centre,Hv,modelUnitsPerCm) && bowprop::nearFist(gap,Hv,modelUnitsPerCm) &&
+                        arrowSeatInFist(carried.t,dir,centre,gap,g_arrowUpCm.load(),back,u)) {
+                        ++nArrowInFist; ++nArrowMovedIn;
+                        arrowMovedCm=bowprop::d3(carried.t,Hv.t)/u;
+                    } else if (!arrowPose.haveFingers) {
+                        // No reliable finger measurement yet. Stay at this wrist,
+                        // never at the game's stowed attachment.
+                        bowprop::A hai;
+                        if (!g_arrowInFist && ready && bowprop::nearFist(Ma.t,Ha,modelUnitsPerCm) && bowprop::inv(Ha,hai)) {
+                            const auto old=bowprop::mul(bowprop::mul(Hv,hai),Ma);
+                            memcpy(carried.t,old.t,12);
+                        } else if (bowprop::unit(finger)) {
+                            for (int k=0;k<3;++k) carried.t[k]=Hv.t[k]+8.f*modelUnitsPerCm*finger[k];
+                        }
+                        arrowSlideBack(carried.t,dir,back,u);
+                    }
+                    arrowPose.inFingers=bowprop::mul(Hvi,carried);
+                    haveCarry=arrowPose.haveFingers=bowprop::SeatEase::usable(arrowPose.inFingers);
+                }
+            }
+            if (nocked) {
+                const float backCm=nockBackLimitCm(bowSample.longBow);
+                show=haveCarry &&
+                    bowprop::arrowOnBow(Bv,carried.t,kArrowSeatCm,kArrowNockMinCm,modelUnitsPerCm,sc,Mn,backCm);
+                if (show) {
+                    if (backCm>0.f) nockBackPub=backCm;
+                    show=bowprop::handOnNock(Hv,carried,Mn,grip.native,carried.t,Hn);
+                }
+            } else { Mn=carried; show=haveCarry; }
+            show=show && bowprop::SeatEase::usable(Mn) && bowprop::SeatEase::usable(Hn);
+            if (show) {
+                arrowPose.transition.apply(nd,nocked,vrin::bowCfg.vrHandling,poseNow,bowSample.nockedAt,Hv,Mn,Hn);
+                if (nocked) { bstr::publish(nd,Mn.t); contactItems.nock(Mn.t); }
+                // Solve the arm during both directions of the handoff. Leave a
+                // freely carried wrist entirely to its normal controller solve.
+                if ((nocked || arrowPose.transition.returning(poseNow)) && g_fp.arms && AR.hand==rh && AR.frame) {
+                    fbik::Target target{}; memcpy(target.pos,Hn.t,12); target.orient=true;
+                    for (int k=0;k<3;++k) {
+                        target.fing[k]=bowprop::dot(Hn.R+3*k,AR.fl);
+                        target.thumb[k]=bowprop::dot(Hn.R+3*k,AR.tl);
+                    }
+                    if (fbik::norm3(target.fing) && fbik::norm3(target.thumb)) {
+                        fbik::Params params; params.bodyYaw=g_armBodyA;
+                        params.twist=g_fp.forearmTwist; params.stretch=armStretchNow();
+                        fbik::solveArm(pose,AR,1,target,1.f,params); ++nHandOnNock;
+                    }
+                }
+                ++nArrSeated; ++nArrOnLine;
+            }
+        }
+        {
+            auto hideJoint=[&](int j) {
+                float* m=pose+(size_t)j*16;
+                for (int r=0;r<3;++r) for (int c=0;c<3;++c) m[4*r+c]=0.f;
+            };
+            // Both independent roots and the children of 652 follow 637.
+            // Never copy a detached native helper into either VR hand.
+            bool partVisible[2]{};
+            for (int j : {kArrow1,kArrow2}) if (j>0 && j<cnt && parents[j]==0 && j!=B->j) {
+                const int k=nProps++; pj[k]=j;
+                for (int q=j;q<cnt;++q) if (bowprop::under(parents,cnt,q,j)) {
+                    const int index=q-kArrow1;
+                    bowprop::A placed{};
+                    const bool visible=show && (q==j || partVisible[k]) && index>=0 && index<4 &&
+                        arrowPose.part[index].place(Ma,bowprop::fromPose(ap+(size_t)q*16),Mn,modelUnitsPerCm,ready,placed);
+                    if (q==j) partVisible[k]=visible;
+                    if (visible) bowprop::toPose(placed,pose+(size_t)q*16);
+                    else hideJoint(q);
+                    ++nJ;
+                }
+            }
+            if (arrowJ637) {
+                // Native reload timing observes the untouched animated pose.
+                float gg[3];
+                for (int r=0;r<3;++r) gg[r]=Ba.t[r]+bowprop::dot(Ba.R+3*r,B->x.grip);
+                const float dg=bowprop::d3(Ma.t,gg)/u;
+                if (dg<25.f) vrin::gameArrowRestAt=poseNow;
+                else if (dg>35.f) vrin::gameArrowAwayAt=poseNow;
+                if (show) { bowprop::toPose(Mn,pose+(size_t)kArrowAttach*16); ++nArr637; }
+                else { hideJoint(kArrowAttach); ++nArr637Hid; }
+                ++nJ;
+            }
             // 0.22.27 BOWTRACE (diagnostic): 4x a second while an arrow is in your hand - where the arrow's joint 637 is drawn against YOUR line (hand -> the
             // bow's grip): along it / off it (cm), which of its axes lies on the line (+1 = along, toward the bow), and in the GAME's pose the direction from 637
             // to the game's grip in 637's own axes (constant while the game holds its arrow on the bow = the arrow's axis)
@@ -7659,10 +7916,10 @@ static bool bowApply(u8 *nd, float *pose, int cnt) {   // job thread, after the 
                             static int nB = 0; if (nB++ < 400) logf("BOWSEAT: game draw %s | 637 in the bow's frame %.1f %.1f %.1f cm, x %+.3f %+.3f %+.3f, y %+.3f %+.3f %+.3f | the arrow passes the grip at %.1f %.1f %.1f cm (%.1f cm from it), nock %.1f cm behind",
                                 dl / u > 40.0f ? "HELD" : "not held", Mb.t[0] / u, Mb.t[1] / u, Mb.t[2] / u, xa[0], xa[1], xa[2], ya[0], ya[1], ya[2], cp[0] / u, cp[1] / u, cp[2] / u, bowprop::d3(cp, B->x.grip) / u, tg / u); } } }
                     static int nT = 0; if (nT++ < 400) logf("BOWTRACE: state %d draw %.2f | 637 drawn %.1f cm along your line, %.1f cm off it (line %.0f cm) | its axes on the line x %+.2f y %+.2f z %+.2f | game pose: 637 -> grip %.0f cm, in 637's axes %+.2f %+.2f %+.2f",
-                        as, vrin::bowDraw.load(), al / u, sqrtf(of[0] * of[0] + of[1] * of[1] + of[2] * of[2]) / u, ll / u, ax[0], ax[1], ax[2], dl / u, loc[0], loc[1], loc[2]); } } }
+                        as, bowSample.draw, al / u, sqrtf(of[0] * of[0] + of[1] * of[1] + of[2] * of[2]) / u, ll / u, ax[0], ax[1], ax[2], dl / u, loc[0], loc[1], loc[2]); } } }
             {   // 0.19.92 BOW PROPS (owner: "the arrow floats near the bow"): which prop joint is what - at each arrow state, and once drawn, every prop
                 // joint at either hand (and under them): its place in the bow's frame as the game animates it, how far it is drawn from your hands, its scale
-                static int lastAs = -9; static bool drawnLogged = false; const bool drawnNow = as == bow::A_NOCKED && vrin::bowDraw.load() > 0.6f; if (as != bow::A_NOCKED) drawnLogged = false;
+                static int lastAs = -9; static bool drawnLogged = false; const bool drawnNow = as == bow::A_NOCKED && bowSample.draw > 0.6f; if (as != bow::A_NOCKED) drawnLogged = false;
                 { static int blowLast = -1; static u64 blowAt = 0; const int bn = vrin::blowgunOn.load(); const u64 tn = GetTickCount64(); if (bn != blowLast) { blowLast = bn; blowAt = tn; } else if (blowAt && tn - blowAt > 1500) { blowAt = 0; lastAs = -9; } }   // 0.22.65 R1: the props again 1.5 s after a bow / blowgun switch
                 bowprop::A Bi4; if ((as != lastAs || (drawnNow && !drawnLogged)) && bowprop::inv(bowprop::fromPose(ap + (size_t)B->j * 16), Bi4)) { if (drawnNow) drawnLogged = true; lastAs = as; static int nPl = 0;
                     if (nPl++ < 40) { char pl[1500]; int o = snprintf(pl, sizeof pl, "BOW PROPS (arrow state %d%s, bow joint %d%s):", as, drawnNow ? ", drawn" : "", B->j, vrin::blowgunOn.load() ? ", the BLOWGUN" : "");
@@ -7671,10 +7928,15 @@ static bool bowApply(u8 *nd, float *pose, int cnt) {   // job thread, after the 
                             const float *m = pose + (size_t)j * 16; const float sc = sqrtf(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
                             o += snprintf(pl + o, sizeof pl - (size_t)o, " %d(p%d):%.0f,%.0f,%.0f R%.0f L%.0f s%.2f", j, parents[j], l[0], l[1], l[2], bowprop::d3(P3(pose, j), P3(pose, rh)) / u, bowprop::d3(P3(pose, j), P3(pose, lh)) / u, sc); }
                         logf("%s", pl); } } }
-            arrNPub = nProps; if (nProps) { arrHandCmPub = bowprop::d3(P3(pose, pj[0]), P3(pose, rh)) / u; arrAnimCmPub = bowprop::d3(P3(ap, pj[0]), P3(ap, rh)) / u; arrHeadCmPub = bowprop::d3(P3(pose, pj[0]), P3(pose, hd)) / u; }
+            // The first helper can be parked even with the real arrow in hand.
+            arrNPub=int(partVisible[0])+int(partVisible[1]);
+            arrScalePub=show ? arrowPose.scale : 0.f;
+            arrHandCmPub=show ? bowprop::d3(Mn.t,P3(pose,rh))/u : -1.f;
+            arrAnimCmPub=show ? bowprop::d3(Ma.t,Ha.t)/u : -1.f;
+            arrHeadCmPub=show ? bowprop::d3(Mn.t,P3(pose,hd))/u : -1.f;
             if (nJ) { moved = true; if (show) {
                 nArrShown++;
-                for(int k=0;k<nProps;++k)contactItems.subtree(1,contact_items::Arrow,pj[k]);
+                for(int k=0;k<nProps;++k) if (partVisible[k]) contactItems.subtree(1,contact_items::Arrow,pj[k]);
                 if(arrowJ637){const uint16_t movedJoint=uint16_t(kArrowAttach);contactItems.record(1,contact_items::Arrow,&movedJoint,1);}
             } }
             static int lastN = -1; if (nProps != lastN) { lastN = nProps; char b2[96]; int o = 0; for (int k = 0; k < nProps && o < 80; k++) o += snprintf(b2 + o, sizeof b2 - (size_t)o, " %d", pj[k]); logf("BOW: right-hand props (the arrow) at the game's right hand:%s - carried to your drawing hand (hidden with no arrow in it)", o ? b2 : " none"); } } }
@@ -8679,7 +8941,7 @@ static bool solveArms(u8 *nd, float *pose, int cnt, float bodyA, u32 poseFrame=~
             // 0.22.52 (owner: "try and have the horse reigns more in the hands (the reigns need to be a bit forward and down, they are sort of inside the
             // bottom of the palm as is)"): riding with fists (no katana, no bow), the hand's own non-finger joints - the sockets a held thing hangs on -
             // move fp_ride_rein_fwd_cm along the hand's level forward and fp_ride_rein_down_cm down (Ctrl+Alt+Z / X forward / back, N / M down / up)
-            if (const int rp = reinPlan(); (rp & 8) || ((rp & 1) && side == 0)) { const float dw[3] = {0.0f, 0.0f, -1.0f}; float dm[3]; wD(dw, dm);   /* 0.22.237 the left hand's */ reinOffset(T.fing, dm, g_reinFwdCm.load(), g_reinDownCm.load(), g_cfg.unitsPerM * 0.01f, tn.sockOff); nReinPosed++; }
+            if (const int rp = reinPlan(); (rp & 8) || (rp & (side ? ride_reins::RightHolds : 1))) { const float dw[3] = {0.0f, 0.0f, -1.0f}; float dm[3]; wD(dw, dm);   /* 0.22.237 the left hand's; ride_grip_reins the hands that hold them */ reinOffset(T.fing, dm, g_reinFwdCm.load(), g_reinDownCm.load(), g_cfg.unitsPerM * 0.01f, tn.sockOff); nReinPosed++; }
             // The native training grip and its native finger shape form one
             // authored fit. Applying the adult cylinder curl to that grip drove
             // the smaller hand's fingers through the hilt.
@@ -8872,7 +9134,55 @@ static void observeWipeArm(u8 *nd,const float *world,int count,u32 frame,u32 epo
         (!partner && sample.handTime>wipeArm.handTime))))wipeArm=sample;
     ReleaseSRWLockExclusive(&wipeArmLock);
 }
-static void worldFromPose(u8 *nd, const float *pose, int cnt, const HidePub &hp, u32 poseFrame, u32 poseEpoch, int64_t handTime,const wipe::SteelAnchor *wipeSteel=nullptr) {
+// A sheathed blade has no wipe stroke. Observe only the visible grip of
+// the adult katana, using the same mesh endpoints as contact_items::adultGrip.
+// The game tick already identified the gadget. Never walk children here.
+static uintptr_t afwHiltSurface(GvSurface& v,u8* nd,const float* W,int cnt,
+                                const uint8_t* hidden,const SwordPoseInput& job) {
+    constexpr int hip=katana_gadget::hipJoint;
+    const auto& sp=job.value;
+    if(cnt!=655 || (v.mask&7u)!=7u || job.index<0 || sp.state!=sword::S_SHEATHED ||
+       sp.looseBlade || sp.carrySheath || sp.blade!=hip || sp.joint!=591 ||
+       !sp.owner.matches(rigOwner(nd,cnt)) || nd!=node || nd!=heroPtr() ||
+       parState.load()<=0 || parents[hip]!=591 || parents[591]!=5 || hidden[hip] ||
+       g_cineCur.load() || g_gameCamView.load() || g_katanaOnHip.load()==0)return 0;
+    const auto observation=katanaShared.seenTick.load();
+    if(!katanaShared.fresh(g_simTicks.load()) || katanaShared.armed.load() ||
+       katanaShared.forced.load())return 0;
+    const auto entity=katanaShared.entity.load();
+    const int mount=katanaShared.joint.load();
+    if(!entity || katanaShared.seenTick.load()!=observation)return 0;
+    if(mount==hip) {
+        if(gameDrawn.load())return 0;
+    } else {
+        // The game's hand socket can still carry the model after the VR
+        // blade goes home. Only accept swordApply's final parked transform.
+        constexpr int hand=katana_gadget::handJoint;
+        if(mount!=hand || sp.gameBlade!=hand || !homeOk.load() || hidden[hand] ||
+           hidden[sp.joint])return 0;
+        const auto seat=fing::mul(fing::fromPose(W+(sp.joint+1)*16),homeX);
+        const auto actual=fing::fromPose(W+(hand+1)*16);
+        for(int i=0;i<9;++i)if(!(fabsf(actual.R[i]-seat.R[i])<.001f))return 0;
+        for(int i=0;i<3;++i)if(!(fabsf(actual.t[i]-seat.t[i])<.2f))return 0;
+    }
+    const float* m=W+(hip+1)*16;
+    using namespace contact_constraints;
+    const V x{m[0],m[1],m[2]},y{m[4],m[5],m[6]},z{m[8],m[9],m[10]};
+    const float rx=length(x),ry=length(y),rz=length(z);
+    if(!(rx>.001f && ry>.001f && rz>.001f &&
+         fabsf(dot(contact_geometry::cross(x,y),z))>.1f*rx*ry*rz))return 0;
+    const V a=contact_scene::worldPoint(contact_items::adultGripStart,m,{},1.f);
+    const V b=contact_scene::worldPoint(contact_items::adultGripEnd,m,{},1.f);
+    if(!finite(a) || !finite(b))return 0;
+    const float start[3]={a.x,a.y,a.z};
+    afw_surface::sample(v,3,W,cnt,hip,start);
+    if(!(v.mask&8u))return 0;
+    v.mask=(v.mask&~8u)|afw_surface::SheathedHilt;
+    v.root=unsigned(mount);
+    v.tip[0]=b.x;v.tip[1]=b.y;v.tip[2]=b.z;
+    return entity;
+}
+static void worldFromPose(u8 *nd, const float *pose, int cnt, const HidePub &hp, u32 poseFrame, u32 poseEpoch, int64_t handTime,const wipe::SteelAnchor *wipeSteel=nullptr,const SwordPoseInput* sheath=nullptr) {
     float *W = *(float **)(nd + 0x278); if (!W) return; const float *N = (const float *)(nd + 0x150);
     static uint8_t inHead[JOINT_CAP]; memset(inHead, 0, (size_t)(cnt < JOINT_CAP ? cnt : JOINT_CAP)); for (int i = 0; i < hp.n; i++) if (hp.idx[i] < JOINT_CAP && hp.idx[i] != hp.target) inHead[hp.idx[i]] = 1;
     for (int j = 0; j < cnt && j < JOINT_CAP; j++) { if (inHead[j]) continue; const float *M = pose + (size_t)j * 16; float *o = W + (size_t)(j + 1) * 16;
@@ -8892,11 +9202,12 @@ static void worldFromPose(u8 *nd, const float *pose, int cnt, const HidePub &hp,
         if(parState.load()>0)afw_surface::sample(v,2,W,cnt,
             afw_surface::trunk(parents,cnt,trunkStart[0],trunkStart[1]));
         float guard[3];
+        uintptr_t hilt=0;
         if(wipeSteel && wipeSteel->rig==v.rig && wipeSteel->sample(W,cnt,g_nativeUnitsPerM,guard,v.tip)) {
             v.root=wipeSteel->root;
             afw_surface::sample(v,3,W,cnt,wipeSteel->root,guard);
-        }
-        if(v.rig==rigEpoch.load())afwgrip::placed(v);
+        } else if(sheath)hilt=afwHiltSurface(v,nd,W,cnt,inHead,*sheath);
+        if(v.rig==rigEpoch.load())afwgrip::placed(v,hilt);
     }
     // World matrices above are gameplay; the remaining body sample is diagnostic.
     if (!bodyTraceWanted(GetTickCount64())) return;
@@ -9241,8 +9552,13 @@ static std::atomic<u64> nSoCenter{0}, nShoulderFwd{0}, nLatCenter{0}; static std
 // joint (fp_eye_left_cm + the head-cluster centring - 6 cm to its right in that stance), which is what 0.19.83 had already found for the held standoff
 // pose. eyeLat (world units, + = left of the head joint, along the drawn heading) is where the eyes are; the shoulders go under THEM.
 static std::atomic<float> eyeLatUnits{0.0f};
+static bool mountedEyeOwner(){
+    return rigKind.load()==655 && ridingNow.load() && g_jinMode.load()==15 && !activityBody() &&
+        !g_playFlat && !vrin::manualThird() && g_rideUpright && g_rideNeckSpine && g_rideViewLock;
+}
 static bool currentBodyEye(const void *node,const avatar_rig::Owner &owner,u32 scene,
-                           float hold,float turn,float eye[2],LONG *trackingOrigin=nullptr,float *modelYaw=nullptr) {
+                           float hold,float turn,float eye[2],LONG *trackingOrigin=nullptr,float *modelYaw=nullptr,
+                           float *mountedHeight=nullptr) {
     if (!node || !S) return false;
     BodyView view{};
     AcquireSRWLockShared(&apubLock);
@@ -9251,9 +9567,11 @@ static bool currentBodyEye(const void *node,const avatar_rig::Owner &owner,u32 s
     ReleaseSRWLockShared(&apubLock);
     const u64 nowTick=g_simTicks.load();
     if(slot<0 || !view.owner.matches(owner) || view.scene!=scene || view.recenter!=S->theaterRecenter)return false;
-    if(view.tick!=nowTick && !view.usableOn(nowTick,GetTickCount64(),walkingEyeOwner()))return false;
+    if(view.mounted!=(mountedHeight!=nullptr))return false;
+    if(view.tick!=nowTick && !view.usableOn(nowTick,GetTickCount64(),
+       view.mounted ? (view.fromLateCamera && mountedEyeOwner()) : walkingEyeOwner()))return false;
     float model[16];memcpy(model,(const u8*)node+0x150,sizeof model);
-    if(!view.modelEye(model,g_cfg.unitsPerM,hold,turn,g_afwAnchorHold.load(),view.tick!=nowTick,eye))return false;
+    if(!view.modelEye(model,g_cfg.unitsPerM,hold,turn,g_afwAnchorHold.load(),view.tick!=nowTick,eye,mountedHeight))return false;
     if(modelYaw)*modelYaw=atan2f(model[1],model[0]);
     if(trackingOrigin) *trackingOrigin=view.recenter;
     return true;
@@ -9372,6 +9690,7 @@ static bool publishWipeDroplets(const float *world,const float *direction){
     gvPublishWipeDroplets(S,event);
     return true;
 }
+#include "combat_blood_game.inc"
 #include "defense_recoil_game.inc"
 // The game thread chooses the shot before the hero job. The render job
 // and either eye can then ask only about this simulation and this rig.
@@ -10013,6 +10332,44 @@ static void hideInPose(u8 *nd, float *pose) {
                     { static u64 rpAt = 0; const u64 rpn = GetTickCount64(); if (rpn - rpAt >= 1000 && s > 0.0f) { rpAt = rpn; const int hj = fp::headIdx; const float *hd = hj >= 0 && hj < cnt ? pose + (size_t)hj * 16 + 12 : nullptr;   // 0.22.265 the rider's pose in Jin's frame, once a second (after the upright turn / seat move)
                         { const float *nr = nd ? (const float *)(nd + 0x150) : nullptr; if (nr) { const float ul = sqrtf(nr[8] * nr[8] + nr[9] * nr[9] + nr[10] * nr[10]); if (ul > 1e-6f) logf("   RIDE NODE/s: Jin's own up axis is %.0f deg from the world's up (world up in his frame: %.2f forward, %.2f left, %.2f up) | hips -> neck %.0f / %.0f / %.0f cm (%.0f long)", acosf(fmaxf(-1.0f, fminf(1.0f, nr[10] / ul))) * 57.2957795f, nr[2] / ul, nr[6] / ul, nr[10] / ul, dn[0] / s, dn[1] / s, dn[2] / s, sqrtf(dn[0] * dn[0] + dn[1] * dn[1] + dn[2] * dn[2]) / s); } }
                         logf("   RIDE POSE/s: hips %.0f / %.0f / %.0f cm forward / left / up, neck %.0f / %.0f / %.0f, head joint %.0f / %.0f / %.0f | lean %.0f deg, the view moved %.0f / %.0f / %.0f | seat %s (%.0f / %.0f / %.0f), sitting now %d, knee %.0f | Jin's mode %d | torso turned %.0f deg to your headset (wanted %.0f; %llu poses turned, about the line your view is on) | the view is locked over the neck at %.0f / %.0f cm forward / left of Jin's root (ride_view_lock %d, within %.2f s; %llu poses)", hL[0] * 0.5f / s + hR[0] * 0.5f / s, hL[1] * 0.5f / s + hR[1] * 0.5f / s, hL[2] * 0.5f / s + hR[2] * 0.5f / s, nk[0] / s, nk[1] / s, nk[2] / s, hd ? hd[0] / s : 0.0f, hd ? hd[1] / s : 0.0f, hd ? hd[2] / s : 0.0f, ru.lastDeg, fx[0] / s, fx[1] / s, fx[2] / s, ru.pvLearned ? "known" : "NOT known", ru.refPv[0] / s, ru.refPv[1] / s, ru.refPv[2] / s, ru.sitting ? 1 : 0, knee, g_jinMode.load(), (double)rideTwistNowDeg.load(), (double)(rideTwist.load() * ru.w * 57.2957795f), (unsigned long long)nRideTwist.load(), vlock.ok ? vlock.p[0] / s : 0.0f, vlock.ok ? vlock.p[1] / s : 0.0f, g_rideViewLock, (double)g_rideViewLockS, (unsigned long long)nRideViewLock.exchange(0)); } }
+                    // The lock above owns the uncorrected neck. Register only the visible torso to the
+                    // composed centre eye, after the seat and twist but before IK. Never feed this pose
+                    // back into the view lock, standing height, tracking, or the native head sample.
+                    if (ru.w>0.f && cnt==655 && rideNeck!=p.target && mountedEyeOwner() &&
+                        g_fp.shouldersUnderEyes && torsoUnderEnabled() && !scripted && !exitHave) {
+                        float eye[3];
+                        if(currentBodyEye(nd,spineNow,poseEpoch,jobViewTurn.hold,jobViewTurn.turn,eye,nullptr,nullptr,eye+2)){
+                            const float *nr=(const float*)(nd+0x150);
+                            const float up[3]={nr[2],nr[6],nr[10]};
+                            const float cm=g_nativeUnitsPerM*.01f;
+                            const float rear=(bodyEyeReference.valid?bodyEyeReference.behind:14.f*cm)+g_fp.eyeFwdCm*s;
+                            ride_body::Fit fit;
+                            if(ride_body::align(pose,parents,cnt,chain.joint[0],armsD[0].sh,armsD[1].sh,c0,c1,
+                                                eye,up,cm,rear,ru.w,spScratch,fit))spineMoved=true;
+                            static u64 lastFit=0;
+                            const u64 tn=GetTickCount64();
+                            if(fit.valid && tn-lastFit>=1000){
+                                lastFit=tn;
+                                logf("   RIDE BODY/s: shoulders from composed eye before arm IK, forward / left %.1f / %.1f -> %.1f / %.1f cm, target %.1f behind, weight %.2f",
+                                     fit.forward/cm,fit.left/cm,fit.drawForward/cm,fit.drawLeft/cm,rear/cm,ru.w);
+                            }
+                        }
+                    }
+                    // The horse owns the root. Use the rider's final shoulder line for the
+                    // elbow poles, including any later weapon/rein solve on this pose.
+                    // fbik::solveArm rotates in model XY. Never add the root yaw twice or
+                    // integrate headset deltas across a turn, a copied pose or a dismount.
+                    if (!copied && ru.w>0.f && cnt==655 && rideNeck!=p.target && g_rideTorsoTurn &&
+                        !scripted && !exitHave && !g_playFlat && !vrin::manualThird() &&
+                        c0>=0 && c1>=0 && c0<cnt && c1<cnt && c0!=c1) {
+                        const float *left=pose+16*c0+12, *right=pose+16*c1+12;
+                        const float dx=left[0]-right[0], dy=left[1]-right[1], span2=dx*dx+dy*dy;
+                        const float cm=g_nativeUnitsPerM*.01f, modelUp[3]={0.f,0.f,1.f};
+                        float facing=0.f;
+                        if(cm>0.f && span2>cm*cm && span2<65.f*65.f*cm*cm &&
+                           ride_upright::shoulderYaw(left,right,modelUp,&facing))
+                            armFacingOffset=facing-jobApplied;
+                    }
                     rideLeanDeg = ru.lastDeg;
                     { static u64 told = 0; static bool learned = false; const u64 tn = GetTickCount64(); if (ru.refLearned && !learned) { learned = true; told = tn; logf("RIDE UPRIGHT: seated - upright is the line hips -> neck now (%.0f deg from straight up)", acosf(fminf(1.0f, ru.ref[2])) * 57.2957795f); }
                       const float shiftCm = sqrtf(ru.lastShift[0] * ru.lastShift[0] + ru.lastShift[1] * ru.lastShift[1] + ru.lastShift[2] * ru.lastShift[2]) / s;
@@ -10043,10 +10400,14 @@ static void hideInPose(u8 *nd, float *pose) {
         auto *wipeSample=cnt==655 && (readWipe || (jobSword.index>=0 && jobSword.value.state==sword::S_DRAWN)) ? &wipeSteel : nullptr;
         u64 tweenCarry=0;
         moved |= swordApply(nd,pose,cnt,jobSword,wipeSample,exitHave?&tweenCarry:nullptr);
-        moved |= bowApply(nd, pose, cnt);   // 0.19.62 / 0.19.63 the bow / arrow in your hands
+        const bool bowPlaced=bowApply(nd,pose,cnt);
+        moved |= bowPlaced;
         moved |= propJointApply(pose, cnt);   // 0.22.86 THROWABLES_MODELS_NEXT2 lead B: Jin's prop joint 639 onto the hand holding a throwable (near.txt j639)
         {   // 0.18.96 sword_no_game_draw: the game's own drawn sword (637 and below) shrunk to nothing - our katana is the sheathed model's blade
-            const int hg = hideGameBladeJ.load(); if (hideGameBlade.load() && hg >= 0 && hg < cnt) { static uint16_t hs[64]; const int n = fbik::subtree(parents, cnt, hg, hs, 64);
+            // 637 belongs to the arrow while the bow owns this pose.
+            const int hg = hideGameBladeJ.load();
+            if (hideGameBlade.load() && hg >= 0 && hg < cnt && !(bowPlaced && hg==kArrowAttach)) {
+                static uint16_t hs[64]; const int n = fbik::subtree(parents, cnt, hg, hs, 64);
                 for (int i = 0; i < n; i++) { float *m = pose + (size_t)hs[i] * 16; for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) m[r * 4 + c] = 0.0f; } if (n > 0) moved = true; } }
         moved |= idleMoved.load() != 0;   // 0.18.13: the held idle pose (carried items follow it)
         moved |= rollMoved.load() != 0;
@@ -10082,7 +10443,9 @@ static void hideInPose(u8 *nd, float *pose) {
             handTime=0;wipeSample=nullptr;
         }
         if(haveBlade && handTime)bladePose.publish(jobSword.value.contactStamp,fittedBlade,g_nativeUnitsPerM);
-        if (moved) { worldFromPose(nd, pose, cnt, p, poseFrame, poseEpoch, handTime,wipeSample); g_rgWorldTick = g_simTicks.load(); }   // 0.22.77 rigidmv: which tick the arms' world matrices are from
+        if (moved) { worldFromPose(nd, pose, cnt, p, poseFrame, poseEpoch, handTime,wipeSample,
+                                   exitHave || replayRepair ? nullptr : &jobSword);
+            g_rgWorldTick = g_simTicks.load(); }   // 0.22.77 rigidmv: which tick the arms' world matrices are from
         if(g_afw.load(std::memory_order_relaxed) && now<travUntil.load() && !exitHave && !replayRepair){
             const int traversalKind=travKind.load();
             if(traversalKind==traversal::Climb || traversalKind==traversal::Ladder)
@@ -10107,6 +10470,9 @@ static void hideInPose(u8 *nd, float *pose) {
                             float a2 = atan2f(v[1], v[0]) * 57.2957795f - vrin::headYawNow.load(); while (a2 > 180.0f) a2 -= 360.0f; while (a2 < -180.0f) a2 += 360.0f; ha[sd] = a2; } }
                     nThis++; logf("SNAPTRACE: +%llu ms frame %u | the drawn hips face %.1f deg, your view %.1f (hips - view %+.1f) | hands from the head - view: left %+.1f right %+.1f | turn: now %.1f, this job %.1f, the body step saw %.1f, pending %.1f | node %.1f, body yaw %.1f deg%s",
                         (unsigned long long)(tn - at), frameCtr(), hy, vrin::headYawNow.load(), e, ha[0], ha[1], vrin::viewTurn.read().turn, jobTurnNow, bodyTurnAt.load(), pendingTurn(jobTurnNow) * 57.2957795f, nodeYawDeg.load(), bodyYawCur * 57.2957795f, moved ? "" : " (pose not moved)"); } } }
+        // The optional blade overlay: the drawn steel of this frame, from the final joint matrices.
+        if(moved && handTime && wipeSample && jobSword.index>=0 && jobSword.value.state==sword::S_DRAWN && wipeSample->rig==rigEpoch.load())
+            display_tail::blade(nd,cnt,poseFrame,poseEpoch,*wipeSample);
     } else {
         const bool carryCopy=cnt==655 && scabbardWasCarried.load(std::memory_order_relaxed);
         SwordPub copySword{};
@@ -10530,37 +10896,53 @@ static void worldOne(u8 *nd, const float *pose, int j) {   // 0.19.2 one joint's
 // the job's previous-pose buffer (job+0xD8: the motion vectors; the sun-shadow mask's temporal pass reprojects with them) holds what the mod wrote last
 // update - unless the game's own job rewrites it. Snapshotted before the job and compared after it (near.txt "prevdiag 1")
 static std::atomic<int> g_prevDiag{0}; static std::atomic<u64> pvJobs{0}, pvChanged{0}, pvNoBuf{0}; static std::atomic<int> pvMaxJ{-1}, pvBig{0}; static std::atomic<float> pvMaxCm{0};
-// 0.22.239 the reins (rein_follow.h; owner: "fix the reins" - the left hand holds them, never the right; none in a hand with the bow up). The rein ends are
-// joints of the HORSE's pose that the game brings to Jin's hands. Every other model's pose job beside the rider is looked at: a joint that comes along with
-// one of Jin's hands is a rein end; after the game's job it is put onto the left hand (the right hand's end) or over the saddle (both: the bow up, or the
-// left hand busy with the sheath / a two-handed grip / something to throw), in the render pose and the world matrix. fp_ride_rein_horse 0 = off.
+// The horse's reins have their own skeleton. After the native job place both
+// ends over the saddle, both in one fist, or one in each. Keep each wrist,
+// palm frame and saddle target from the same completed rider pose.
 namespace rein {
-static int &on = g_reinHorse; static std::atomic<float> handM[2][3], hipM[3]; static std::atomic<u64> pubAt{0};
+struct RiderPose { float wrist[2][3], rest[3]; rein_follow::Frame frame[2]; };
+static RiderPose rider{};   // under lk
+static int &on = g_reinHorse; static std::atomic<u64> pubAt{0};
 static SRWLOCK lk = SRWLOCK_INIT; static rein_follow::Track trk[4];
-static std::atomic<u64> nJobs{0}, nToLeft{0}, nToRest{0}; static std::atomic<int> nowL{0}, nowR{0}, told{0}; static std::atomic<u32> everOk{0}, everCrowded{0};
+static std::atomic<u64> nJobs{0}, nToLeft{0}, nToRight{0}, nToRest{0}; static std::atomic<int> nowL{0}, nowR{0}, told{0}; static std::atomic<u32> everOk{0}, everCrowded{0};
 // 0.22.241: the hands' own frames (under lk), when Jin was last riding, the rein ends known by the model's joint count (the 0.22.239 session: a model of
 // 13 joints, ends 3 and 9), and how many ends were placed through the left hand's frame / believed at once / were on a model too big to be a rein
 enum { ReinMaxJoints = 40 };
-static rein_follow::Frame handF[2]; static std::atomic<u64> rideAt{0}, known[ReinMaxJoints + 1]; static std::atomic<bool> knownInit{false};
-static std::atomic<u64> nFramed{0}, nAtOnce{0}, nBigModel{0}, nBowLeft{0};
+static std::atomic<u64> rideAt{0}, known[ReinMaxJoints + 1];
+static rein_follow::Sides sides[ReinMaxJoints + 1];   // under lk: which end is the left hand's and which the right's, by the model's joint count
+static std::atomic<u64> nFramed{0}, nAtOnce{0}, nBigModel{0}, nBowLeft{0}, nSplit{0}, nRecovered{0};
 static void publish(const float *pose, int cnt) {   // Jin's own job, at its end: his hands and hip centre as drawn, his model space
     const int hl = armsD[0].hand, hr = armsD[1].hand; if (!pose || hl < 0 || hr < 0 || hl >= cnt || hr >= cnt) return; const float u = g_cfg.unitsPerM * 0.01f;
-    for (int k = 0; k < 3; k++) { handM[0][k] = pose[(size_t)hl * 16 + 12 + k]; handM[1][k] = pose[(size_t)hr * 16 + 12 + k]; }
+    RiderPose draw{}; auto &hipM = draw.rest;
+    for (int k = 0; k < 3; k++) { draw.wrist[0][k] = pose[(size_t)hl * 16 + 12 + k]; draw.wrist[1][k] = pose[(size_t)hr * 16 + 12 + k]; }
     const int a = legsD[0].hip, c = legsD[1].hip, sl = armsD[0].sh, sr = armsD[1].sh;
     if (legsReady.load() && a >= 0 && c >= 0 && a < cnt && c < cnt) for (int k = 0; k < 3; k++) hipM[k] = 0.5f * (pose[(size_t)a * 16 + 12 + k] + pose[(size_t)c * 16 + 12 + k]);
     else if (sl >= 0 && sr >= 0 && sl < cnt && sr < cnt) for (int k = 0; k < 3; k++) hipM[k] = 0.5f * (pose[(size_t)sl * 16 + 12 + k] + pose[(size_t)sr * 16 + 12 + k]) - (k == 2 ? 45.0f * u : 0.0f);
     else return;
     {   // 0.22.241 each hand's own frame: out of the palm and across it from the bind fingers (fingers.h, the hand's own axes), along the fingers from where
         // the finger joints are now
-        rein_follow::Frame F[2];
+        auto &F = draw.frame;
         for (int h = 0; h < 2; h++) { const fing::Hand &H = fingD[h]; const int hj = h ? hr : hl; const float *M = pose + (size_t)hj * 16; if (!H.ok || fingState.load() != 1) continue;
             float r[3][3]; bool rowsOk = true; for (int a = 0; a < 3; a++) { for (int k = 0; k < 3; k++) r[a][k] = M[a * 4 + k]; rowsOk = rowsOk && rein_follow::unit3(r[a]); } if (!rowsOk) continue;
             float n[3], sd[3], c[3] = {0, 0, 0}; int nc = 0; for (int k = 0; k < 3; k++) { n[k] = H.palmL[0] * r[0][k] + H.palmL[1] * r[1][k] + H.palmL[2] * r[2][k]; sd[k] = H.sideL[0] * r[0][k] + H.sideL[1] * r[1][k] + H.sideL[2] * r[2][k]; }
             for (int q = 1; q < H.nq; q++) { const int j = H.q[q]; if (!H.isF[q] || j < 0 || j >= cnt) continue; for (int k = 0; k < 3; k++) c[k] += pose[(size_t)j * 16 + 12 + k]; nc++; }
             if (nc < 3) continue; const float f[3] = {c[0] / nc - M[12], c[1] / nc - M[13], c[2] / nc - M[14]}; rein_follow::makeFrame(M + 12, n, sd, f, F[h]); }
-        AcquireSRWLockExclusive(&lk); handF[0] = F[0]; handF[1] = F[1]; ReleaseSRWLockExclusive(&lk); }
-    const u64 nowP = GetTickCount64(); if (horseModeNow()) rideAt = nowP;   /* 0.22.257 mode 11 too */   // from the mount button on (mode 1 -> 15), seated or not yet
-    pubAt = nowP; }
+    }
+    draw.rest[0] += g_reinRestFwd * u; draw.rest[2] += g_reinRestUp * u;
+    AcquireSRWLockExclusive(&lk); rider = draw; ReleaseSRWLockExclusive(&lk);
+    const u64 nowP = GetTickCount64(); if (horseModeNow()) rideAt = nowP;   // mode 11 too, from the mount button on
+    pubAt = nowP;
+    if (reinsByHand()) {
+        const bool pair = (vrin::reinGripOn.load(std::memory_order_relaxed) & ride_reins::PairTracked) != 0;
+        float cm[2]; ride_reins::pickupCm(draw.wrist, draw.rest, reinHeldMask(nowP), u, pair, cm);
+        vrin::rightWrist.store(ride_reins::wristSample(nowP,cm[1]),std::memory_order_relaxed);
+        vrin::reinSeenAt.store(nowP, std::memory_order_relaxed);
+        for (int h = 0; h < 2; h++) {
+            vrin::reinCm[h].store(cm[h], std::memory_order_relaxed);
+            if (cm[h] <= ride_reins::ReachCm) vrin::reinReachAt[h].store(nowP, std::memory_order_relaxed);
+        }
+    }
+}
 static inline void vecToWorld(const float *N, const float *v, float *o) { for (int c = 0; c < 3; c++) o[c] = v[0] * N[c] + v[1] * N[4 + c] + v[2] * N[8 + c]; }
 static inline bool vecToModel(const float *N, const float *w, float *o) { for (int r = 0; r < 3; r++) { const float *a = N + 4 * r; const float l2 = a[0] * a[0] + a[1] * a[1] + a[2] * a[2]; if (!(l2 > 1e-8f) || !std::isfinite(l2)) return false; o[r] = (w[0] * a[0] + w[1] * a[1] + w[2] * a[2]) / l2; } return true; }
 static inline void toWorld(const float *N, const float *v, float *o) { for (int c = 0; c < 3; c++) o[c] = v[0] * N[c] + v[1] * N[4 + c] + v[2] * N[8 + c] + N[12 + c]; }
@@ -10568,7 +10950,7 @@ static inline bool toModel(const float *N, const float *w, float *o) { const flo
     for (int r = 0; r < 3; r++) { const float *a = N + 4 * r; const float l2 = a[0] * a[0] + a[1] * a[1] + a[2] * a[2]; if (!(l2 > 1e-8f) || !std::isfinite(l2)) return false; o[r] = (d[0] * a[0] + d[1] * a[1] + d[2] * a[2]) / l2; } return true; }
 static void other(u8 *nd, u8 *job) {   // any character's pose job, after the game's own
     if (!on || g_playFlat || !g_rideFists || !g_reinLeftOnly) return;
-    u8 *jn = node; if (!jn || nd == jn) return; const u64 now = GetTickCount64(); if (now - pubAt.load() > 500) return;
+    u8 *jn = node; if (!jn || nd == jn) return; const u64 now = GetTickCount64(); if (!ride_reins::fresh(pubAt.load(), now, 501)) return;
     // 29 Nov night (owner: "the bow warps when holding it on horse - I think some of the bow model's bones are snapping to the reigns (the middle of the
     // bow)"). His log: "REIN: model 000005721e6a3200 beside Jin (9 joints) - joints that come along with your hands, the rein ends: 0(left, 12 cm from the
     // wrist) 1(left, 7 cm) 4(right, 16 cm) 8(right, 16 cm) | now: both put over the saddle" - and "BOWNODE: the bow's own skeleton 000005721e6a3200 (9
@@ -10577,47 +10959,68 @@ static void other(u8 *nd, u8 *job) {   // any character's pose job, after the ga
     if (nd == bstr::node.load()) { nBowLeft++; return; }
     // 0.22.241 from the mount button until 2.5 s after Jin has left the horse (owner: "when I first get on a horse and get off, the reins are in the right
     // hand until they switch"): the game puts the rein in his hand while he climbs on and keeps it there while he gets down
-    { const u64 ra = rideAt.load(); if (!ra || now - ra > 2500) return; }
-    if (!knownInit.exchange(true)) known[13] = (1ull << 3) | (1ull << 9);
+    if (!ride_reins::fresh(rideAt.load(), now, 2501)) return;
     const float *Nh = (const float *)(nd + 0x150), *Nj = (const float *)(jn + 0x150); const float u = g_cfg.unitsPerM * 0.01f; if (!(u > 0.0f)) return;
     { const float dx = Nh[12] - Nj[12], dy = Nh[13] - Nj[13], dz = Nh[14] - Nj[14], r = 400.0f * u; if (!(dx * dx + dy * dy + dz * dz <= r * r)) return; }   // within 4 m of Jin (and not NaN)
     float *pz = *(float **)(job + 0xA8); int cnt = 0; if (pz) for (int q = 0; q < 2; q++) if (*(float **)(nd + 0x508 + q * 0x18) == pz) cnt = *(int *)(nd + 0x510 + q * 0x18);
     if (!pz || cnt < 2 || cnt > JOINT_CAP) return;
     nJobs++;
     if (cnt > ReinMaxJoints) { nBigModel++; return; }   // 0.22.241 the rein is a small model of its own; the horse's neck joints bob along with a hand and were believed
-    float hm[2][3], rest[3]; for (int k = 0; k < 3; k++) { hm[0][k] = handM[0][k].load(); hm[1][k] = handM[1][k].load(); rest[k] = hipM[k].load(); } rest[0] += g_reinRestFwd * u; rest[2] += g_reinRestUp * u;   // forward is the model's x, up its z
+    RiderPose draw{}; const auto &hm = draw.wrist; const auto &rest = draw.rest;
     if (cnt > 1024) return; float *pj = (float *)__builtin_alloca((size_t)cnt * 3 * sizeof(float));   // at most 12 KB of the job thread's stack
     for (int j = 0; j < cnt; j++) { float w[3]; toWorld(Nh, pz + (size_t)j * 16 + 12, w); if (!toModel(Nj, w, pj + (size_t)j * 3)) return; }
-    uint16_t oj[rein_follow::MaxEnt]; uint8_t os[rein_follow::MaxEnt], place[rein_follow::MaxEnt]; float placeP[rein_follow::MaxEnt][3], placeR[rein_follow::MaxEnt][9]; int newly = 0, n = 0, cl = 0, cr = 0;
-    {   AcquireSRWLockExclusive(&lk); rein_follow::Track *t = nullptr; for (auto &x : trk) if (x.node == nd) { t = &x; break; }
+    using rein_follow::NativePair;
+    const bool measured = cnt == NativePair::Count;
+    const int plan = reinPlan(true); if (plan == 8) return;
+    const bool inL = (plan & 1) != 0, inR = (plan & ride_reins::RightHolds) != 0, toRest = !inL && !inR;
+    rein_follow::Sides mine{}; uint16_t oj[rein_follow::MaxEnt]; uint8_t os[rein_follow::MaxEnt];
+    rein_follow::Hold holds[rein_follow::MaxEnt]; int newly = 0, n = 0, cl = 0, cr = 0, recovered = -1;
+    {   AcquireSRWLockExclusive(&lk); draw = rider; rein_follow::Track *t = nullptr; for (auto &x : trk) if (x.node == nd) { t = &x; break; }
         if (!t) { t = &trk[0]; for (auto &x : trk) if (x.used < t->used) t = &x; *t = rein_follow::Track(); t->node = nd; }
-        const u32 c0 = t->crowded, k0 = t->knownHits; n = t->see(pj, cnt, hm, now, u, oj, os, rein_follow::MaxEnt, &newly, 13.0f, 20.0f, 15.0f, 10.0f, known[cnt].load()); if (t->crowded != c0) everCrowded++;
+        const u32 c0 = t->crowded, k0 = t->knownHits; n = t->see(pj, cnt, hm, now, u, oj, os, rein_follow::MaxEnt, &newly, 13.0f, 20.0f, 15.0f, 10.0f, measured ? NativePair::Mask : known[cnt].load()); if (t->crowded != c0) everCrowded++;
         nAtOnce += t->knownHits - k0;
-        // 0.22.241 the right hand's ends: how the game holds each in the right hand's own frame, and the same hold in the left hand's
-        rein_follow::Frame FR = handF[1], FL = handF[0];
-        for (int i = 0; i < n; i++) { place[i] = 0; const int j = oj[i]; if (j < 64) known[cnt] |= 1ull << j; if (!os[i] || !FR.ok || !FL.ok) continue; rein_follow::Ent *en = t->find(j); if (!en) continue;
-            const float *M = pz + (size_t)j * 16; float jr[9]; bool rowsOk = true; for (int r = 0; r < 3 && rowsOk; r++) { float w[3]; vecToWorld(Nh, M + r * 4, w); rowsOk = vecToModel(Nj, w, jr + r * 3); }
-            if (!rowsOk) continue; en->hold.learn(FR, pj + (size_t)j * 3, jr); if (en->hold.place(FL, placeP[i], placeR[i])) place[i] = 1; }
+        // Learn only native readings, before moving either end.
+        for (int i = 0; i < n; i++) {
+            const int j = oj[i]; if (!measured && j < 64) known[cnt] |= 1ull << j;
+            rein_follow::Ent *en = t->find(j); if (!en) continue;
+            const auto &own = draw.frame[os[i]];
+            const float *M = pz + (size_t)j * 16; float jr[9]; bool rowsOk = own.ok; for (int r = 0; r < 3 && rowsOk; r++) { float w[3]; vecToWorld(Nh, M + r * 4, w); rowsOk = vecToModel(Nj, w, jr + r * 3); }
+            if (rowsOk) en->hold.learn(own, pj + (size_t)j * 3, jr);
+            holds[i] = en->hold;
+        }
+        if (measured) {
+            t->pair.observe(oj, os, holds, n, rein_follow::Track::dist(hm[0], hm[1]) / u, now);
+            mine.left = 1ull << t->pair.left; mine.right = NativePair::Mask & ~mine.left;
+            if (inL && inR && n == 1 && t->pair.recover(now, oj[0], oj[1], os[1], holds[1]))
+                recovered = n++;
+        } else { sides[cnt].learn(oj, os, n); mine = sides[cnt]; }
         ReleaseSRWLockExclusive(&lk); }
-    for (int i = 0; i < n; i++) { if (os[i]) cr++; else cl++; } if (n || newly) { nowL = cl; nowR = cr; } everOk += (u32)newly;
+    for (int i = 0; i < n; i++) if (i != recovered) { if (os[i]) cr++; else cl++; }
+    if (n || newly) { nowL = cl; nowR = cr; } everOk += (u32)newly;
     if (!n) return;
-    const int plan = reinPlan(true); const bool toRest = !(plan == 1 || plan == 3); int moved = 0;
-    for (int i = 0; i < n; i++) { const int j = oj[i]; float tg[3], w[3], m[3]; float *M = pz + (size_t)j * 16;
-        if (!toRest && os[i] && place[i]) {   // into the left hand as the game holds it in the right: place and axes
-            float mr[9]; bool good = true; toWorld(Nj, placeP[i], w); good = toModel(Nh, w, m) && std::isfinite(m[0] + m[1] + m[2]);
-            for (int r = 0; r < 3 && good; r++) { float wv[3]; vecToWorld(Nj, placeR[i] + r * 3, wv); good = vecToModel(Nh, wv, mr + r * 3) && std::isfinite(mr[r * 3] + mr[r * 3 + 1] + mr[r * 3 + 2]); }
-            if (!good) continue; for (int r = 0; r < 3; r++) for (int k = 0; k < 3; k++) M[r * 4 + k] = mr[r * 3 + k]; M[12] = m[0]; M[13] = m[1]; M[14] = m[2]; worldOne(nd, pz, j); moved++; nFramed++; continue; }
-        if (!rein_follow::target(os[i], toRest, pj + (size_t)j * 3, hm, rest, tg)) continue;
-        toWorld(Nj, tg, w); if (!toModel(Nh, w, m) || !std::isfinite(m[0] + m[1] + m[2])) continue; M[12] = m[0]; M[13] = m[1]; M[14] = m[2]; worldOne(nd, pz, j); moved++; }
-    if (moved) { if (toRest) nToRest += (u64)moved; else nToLeft += (u64)moved; }
+    int moved[3] = {0, 0, 0}, native[2] = {0, 0};
+    const auto &leftNow = draw.frame[0], &rightNow = draw.frame[1];
+    for (int i = 0; i < n; i++) { const int j = oj[i], dest = rein_follow::destination(i, oj, os, n, inL, inR, mine); float tg[3], w[3], m[3]; float *M = pz + (size_t)j * 16;
+        if (i != recovered && dest == os[i]) { ++native[dest]; continue; }
+        float atP[3], atR[9];
+        if (rein_follow::placeAt(holds[i], os[i], dest, leftNow, rightNow, rest, atP, atR, i == recovered)) {
+            float mr[9]; bool good = true; toWorld(Nj, atP, w); good = toModel(Nh, w, m) && std::isfinite(m[0] + m[1] + m[2]);
+            for (int r = 0; r < 3 && good; r++) { float wv[3]; vecToWorld(Nj, atR + r * 3, wv); good = vecToModel(Nh, wv, mr + r * 3) && std::isfinite(mr[r * 3] + mr[r * 3 + 1] + mr[r * 3 + 2]); }
+            if (!good) continue; for (int r = 0; r < 3; r++) for (int k = 0; k < 3; k++) M[r * 4 + k] = mr[r * 3 + k]; M[12] = m[0]; M[13] = m[1]; M[14] = m[2]; worldOne(nd, pz, j); moved[dest + 1]++; if (!toRest) nFramed++; if (i == recovered) nRecovered++; continue; }
+        if (i == recovered || !rein_follow::targetAt(os[i], dest, pj + (size_t)j * 3, hm, rest, tg)) continue;
+        toWorld(Nj, tg, w); if (!toModel(Nh, w, m) || !std::isfinite(m[0] + m[1] + m[2])) continue; M[12] = m[0]; M[13] = m[1]; M[14] = m[2]; worldOne(nd, pz, j); moved[dest + 1]++; }
+    if (measured && inL && inR && native[0] + moved[1] == 1 && native[1] + moved[2] == 1) nSplit++;
+    if (moved[0]) nToRest += (u64)moved[0]; if (moved[1]) nToLeft += (u64)moved[1]; if (moved[2]) nToRight += (u64)moved[2];
     if (newly && told.fetch_add(1) < 16) { char ln[400]; int o = 0; ln[0] = 0; for (int i = 0; i < n && o < 360; i++) { const float *p = pj + (size_t)oj[i] * 3; const float *h = hm[os[i]]; o += snprintf(ln + o, sizeof ln - (size_t)o, " %d(%s, %.0f cm from the wrist)", oj[i], os[i] ? "right" : "left", sqrtf((p[0] - h[0]) * (p[0] - h[0]) + (p[1] - h[1]) * (p[1] - h[1]) + (p[2] - h[2]) * (p[2] - h[2])) / u); }
-        logf("REIN: model %p beside Jin (%d joints) - joints that come along with your hands, the rein ends:%s | now: %s (plan %d)", (void *)nd, cnt, ln, toRest ? "both put over the saddle" : "the right hand's put onto the left hand", plan); }
+        logf("REIN: model %p beside Jin (%d joints) - joints that come along with your hands, the rein ends:%s | now: %s (plan %d)", (void *)nd, cnt, ln, toRest ? "both put over the saddle" : inL && inR ? "one in each hand" : inR ? "the left hand's put onto the right hand" : "the right hand's put onto the left hand", plan); }
 }
-static void stats(u64 now, int jm) { static u64 last = 0, j0 = 0, l0 = 0, r0 = 0; if (jm != 15 || !on) { last = now; return; } if (now - last < 10000) return; last = now;
-    const u64 j = nJobs, l = nToLeft, r = nToRest;
+static void stats(u64 now, int jm) { static u64 last = 0, j0 = 0, l0 = 0, h0 = 0, r0 = 0; if (jm != 15 || !on) { last = now; return; } if (now - last < 10000) return; last = now;
+    const u64 j = nJobs, l = nToLeft, h = nToRight, r = nToRest;
     static u64 f0 = 0, a0 = 0, b0 = 0; const u64 f = nFramed, a = nAtOnce, b = nBigModel;
-    logf("   REIN/10s: pose jobs of other models within 4 m of Jin %llu (of models too big to be a rein, left alone: %llu) | rein ends followed now: left hand %d, right hand %d (believed by coming along %u, known ends believed at once %llu; a whole body at a hand, left alone: %u) | put onto the left hand %llu (through the left hand's own frame %llu), over the saddle %llu (fp_ride_rein_horse %d)",
-         (unsigned long long)(j - j0), (unsigned long long)(b - b0), nowL.load(), nowR.load(), everOk.load(), (unsigned long long)(a - a0), everCrowded.load(), (unsigned long long)(l - l0), (unsigned long long)(f - f0), (unsigned long long)(r - r0), on); j0 = j; l0 = l; r0 = r; f0 = f; a0 = a; b0 = b; }
+    static u64 split0 = 0, recovered0 = 0; const u64 split = nSplit, recovered = nRecovered;
+    logf("   REIN/10s: pose jobs of other models within 4 m of Jin %llu (of models too big to be a rein, left alone: %llu) | rein ends followed now: left hand %d, right hand %d (believed by coming along %u, known ends believed at once %llu; a whole body at a hand, left alone: %u) | put onto the left hand %llu / the right hand %llu (through that hand's own frame %llu), over the saddle %llu (fp_ride_rein_horse %d) | one end per hand %llu jobs, recovered ends %llu",
+         (unsigned long long)(j - j0), (unsigned long long)(b - b0), nowL.load(), nowR.load(), everOk.load(), (unsigned long long)(a - a0), everCrowded.load(), (unsigned long long)(l - l0), (unsigned long long)(h - h0), (unsigned long long)(f - f0), (unsigned long long)(r - r0), on, (unsigned long long)(split - split0), (unsigned long long)(recovered - recovered0));
+    j0 = j; l0 = l; h0 = h; r0 = r; f0 = f; a0 = a; b0 = b; split0 = split; recovered0 = recovered; }
 }
 #include "tutorial_frozen_pose_game.inc"
 static void hAnimJob(u8 *job) {
@@ -10751,13 +11154,15 @@ static void hAnimJob(u8 *job) {
                             for (int r = 0; r < 3; r++) { const float *v = m + r * 4; const float l = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); o += snprintf(db + o, sizeof db - (size_t)o, " %c%.2f(%+.2f,%+.2f,%+.2f)", 'x' + r, l, l > 0 ? v[0] / l : 0, l > 0 ? v[1] / l : 0, l > 0 ? v[2] / l : 0); } }
                         logf("BSTRDUMP: mode %d draw %.2f, before the mod's string write%s", g_bstrMode.load(), vrin::bowDraw.load(), db); } }
                     bstr::fullsLoad(u);
-                    // 0.22.32 no learned full draw for this bow yet: while nocked, the game's own bow animation plays (no freeze, no string write) - it is the
-                    // draw being learned, and the old stand-in (tips at rest, the string stretched to the nock) made the wedge
+                    // Saved calibration remains authoritative. Use a measured limb solve for
+                    // an uncalibrated physical string. Legacy input may still learn native poses.
                     const bstr::Full *Fh = bstr::rest.node == nd && bstr::rest.cnt == cnt ? bstr::fullFor(bstr::tipLenOf(bstr::rest), false) : nullptr;
-                    const bool gameOwn = st == bow::A_NOCKED && g_bstrMode.load() == 0 && !(Fh && Fh->cnt == cnt && bstr::restMatches(*Fh, bstr::rest, u > 0 ? u : 1.0f));
+                    const bool physicalString=vrin::bowCfg.vrHandling && vrin::releaseSolveReady.load() &&
+                        bstr::rest.node==nd && bstr::rest.cnt==cnt && bstr::rest.mask;
+                    const bool gameOwn = !physicalString && st == bow::A_NOCKED && g_bstrMode.load() == 0 && !(Fh && Fh->cnt == cnt && bstr::restMatches(*Fh, bstr::rest, u > 0 ? u : 1.0f));
                     {   // 0.22.32 learn the bow's fully drawn pose from the game's own draw (before the freeze puts the rest pose back): the string joint far back and still
                         static float lastBack = 0; const int sj0 = bstr::joint.load(); const float uu = u > 0 ? u : 1.0f;
-                        if (st == bow::A_NOCKED && sj0 > 0 && sj0 < cnt && bstr::rest.node == nd && bstr::rest.cnt == cnt) { const float *a = bstr::rest.m[sj0] + 12, *b = pz + (size_t)sj0 * 16 + 12;
+                        if (!physicalString && st == bow::A_NOCKED && sj0 > 0 && sj0 < cnt && bstr::rest.node == nd && bstr::rest.cnt == cnt) { const float *a = bstr::rest.m[sj0] + 12, *b = pz + (size_t)sj0 * 16 + 12;
                             const float back = sqrtf((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2])) / uu; const float tl = bstr::tipLenOf(bstr::rest);
                             if (back > 30.0f && back < 120.0f && fabsf(back - lastBack) < 0.2f && tl > 0) { bstr::Full *F = bstr::fullFor(tl, false); if (!F || !bstr::restMatches(*F, bstr::rest, uu) || back > F->back + 0.5f) { int bj = -1; float bcm = 0.0f; const int bad = bow_full_check::why(bstr::rest.m, (const float (*)[16])pz, cnt, back, uu, &bj, &bcm);   /* 30 Nov: only a pose that can be a drawn bow is learned */
                                     if (bad) { static int told = 0; if (told++ < 40) logf("BOWNODE: this pose is NOT learned as the bow's full draw - %s (rule %d: joint %d, %.1f cm; the string %.1f cm back)", bow_full_check::text(bad), bad, bj, bcm, back); } else {
@@ -10782,8 +11187,17 @@ static void hAnimJob(u8 *job) {
                             bstr::nFullUsed++; }
                         for (int q = 1; q < cnt; q++) if (js & (1ull << q)) { float *m = pz + (size_t)q * 16; const int tp = bendOk ? bstr::partnerTip(bstr::rest, q) : -1;
                             const float *base = F ? mix[q] : bstr::rest.m[q]; const float *tipAt = F && tp > 0 && tp < cnt ? mix[tp] + 12 : pz + (size_t)(tp > 0 ? tp : 0) * 16 + 12;
-                            if (tp > 0 && tp < cnt && bstr::bendTo(base, tipAt, l, m)) { bstr::nBent++;
-                                if (F && bstr::rigidWith(bstr::rest.m[tp], bstr::rest.m[q], m, pz + (size_t)tp * 16)) worldOne(nd, pz, tp); }   // the tip goes with its string half
+                            float tip[3],turn[9];
+                            const bool fallback=!F && physicalString && bendOk && cnt==9 &&
+                                ((tp==3 && q==4) || (tp==7 && q==8)) && bstr::rest.mask==0x110 &&
+                                bstr::liveTip(bstr::rest.m[tp-2]+12,tipAt,base+12,l,tip,turn);
+                            if (tp > 0 && tp < cnt && bstr::bendTo(base, fallback?tip:tipAt, l, m,tipAt)) {
+                                bstr::nBent++;
+                                if(fallback) {
+                                    bstr::moveLimb(bstr::rest.m[tp-1],bstr::rest.m[tp-2]+12,turn,pz+(size_t)(tp-1)*16);
+                                    worldOne(nd,pz,tp-1);
+                                }
+                                if ((F || physicalString) && bstr::rigidWith(bstr::rest.m[tp], bstr::rest.m[q], m, pz + (size_t)tp * 16)) worldOne(nd, pz, tp); }   // the tip goes with its string half
                             else { m[12] = l[0]; m[13] = l[1]; m[14] = l[2]; }
                             worldOne(nd, pz, q); }
                         bstr::nSet++; } } } } }
@@ -11678,6 +12092,7 @@ static void setTag(int t) { const int cur = tag.load(); const u64 now = GetTickC
 // Skyrim VR: a short tick for contact, a longer confirm): a block is one dull knock in the sword hand, a parry a rising double knock in both
 // hands, Jin being hit four short buzzes. fx_hit_rumble (0.7) scales the hit pattern (0 = off). Polled from the game tick (~20 ms steps).
 #include "contact_native.h"
+#include "fragment_support.h"
 #if defined(GOTVR_ISOLATED_VR_TEST) || defined(GOTVR_SCRIPTED_OBSERVER)
 #include "native_contact_probe.h"
 #include "headwear_probe.h"
@@ -11731,6 +12146,7 @@ static void hSetHealth(u8 *ch, float hp) {
 }
 namespace rscan { static void event(const char *what); }
 static int resScan = 0;   // 0.18.54: the resolve finder found it (hero+0x43A4 / max hero+0x4644 + 3) - off unless cbt_resolve_scan=1 (its snapshots cost time)   // 0.18.49 below
+static void noteIncomingDamage(u8* actor,u64 tick);
 static void noteHit(u8 *ch, u8 *d);   // 0.18.47 hit templates + the enemy registry (below)
 static bool candOn = false, candSeen = false; static u32 candFl = 0; static float candDmg = 0;
 namespace frec { static void onMsg(u8 *ch, u8 *d, bool ofBlow, bool fromJin); }   // 0.22.163 FLAME R3 flat record test (below)
@@ -12122,9 +12538,13 @@ namespace gdw { static bool nativeGuardWillPlay(u8 *enemy); static bool dropWant
 #ifdef GOTVR_SCRIPTED_OBSERVER
 #include "native_charge_probe.inc"
 #endif
+#include "windup_reaction_game.inc"
+static const Sig windupResponseSig{"NPC light-hit response",GV_RVA(0xB59020),
+            "48 89 5C 24 10 57 48 81 EC 30 01 00 00 48 8B F9 48 8B DA 48 8B CA E8 ?? 12 D0 FF 83 F8 07 0F 87 3D 01 00 00"};
 namespace fragments { static void nativeDeath(u8*,u8*,u32,u32,bool,u64); }
 static u64 hHandleHit(u8 *ch, u8 *d) {
     if(vrin::manualThird())return oHandleHit(ch,d);
+    const windup_response::Message reactionMessage(ch,injecting?d:nullptr);
     // 0.22.118 GUARD RESEARCH R3 (flat, debug_guard_research): Jin's blows reach the enemy here (0.22.117 looked at HitSubmit, which Jin's never pass);
     // each is logged with Jin's last action and the outcome the contact took (Jin's attack result, hero +0x9C8 -> +0x570 -> +0x678 -> +0x28); with the
     // drop on (Ctrl+Shift+Y) its damage is zeroed before the game handles it - the reaction is still the game's
@@ -12195,7 +12615,11 @@ static u64 hHandleHit(u8 *ch, u8 *d) {
         vrin::pulseHeld(1, 1.0f, 280u); vrin::pulseHeld(0, 1.0f, 240u); static int nl = 0; if (nl++ < 20) logf("MYTHIC STANDOFF: your strike hit %p (%.1f -> %.1f) - a full knock in both hands", (void *)ch, before, after); }
     const bool hero = ch == fp::heroPtr(); if (hero) nHitsHero++;
     { const u32 fk = d && readable(d + 0x90, 4) ? *(const u32 *)(d + 0x90) : 0u; const bool fight = (fk & 0x60000000u) == 0 && (fk & 0x41u) != 0;   // 0.18.46: not the spawn messages (0x6000000x set max health) - a real hit
-      u8 *en = hero ? (d && readable(d + 0x48, 8) ? *(u8 **)(d + 0x48) : nullptr) : ch; if (fight && en && en != fp::heroPtr() && !((u64)en & 7)) obs::enemyPtr = en; }   // 0.18.45 the enemy to watch
+      u8 *en = hero ? (d && readable(d + 0x48, 8) ? *(u8 **)(d + 0x48) : nullptr) : ch; if (fight && en && en != fp::heroPtr() && !((u64)en & 7)) {
+          obs::enemyPtr = en;
+          if(hero && after<before && !injecting && !parryReplay && !g_playFlat &&
+             GetCurrentThreadId()==t_tick.load())noteIncomingDamage(en,GetTickCount64());
+      } }   // 0.18.45 the enemy to watch
     if (d && readable(d, 0xB0) && allow()) {
         const u32 fl = *(const u32 *)(d + 0x90);
         logf("COMBAT hit on %s %p (class %d): id %u flags 0x%08x | +94 %.2f +98 %.2f +9C %.2f +A0 %.2f +A4 %.2f | health %.1f -> %.1f | returned %llu%s%s %s", hero ? "JIN" : "other", (void *)ch, fp::classId(ch),
@@ -12262,12 +12686,18 @@ static int parryStrokeMs = 700;   /* 0.22.122 parry_stroke_ms */
 static inline bool defStrokeDrop(u64 now, u64 lastDef, u64 lastSwing, int strokeMs, int newMs);
 static inline bool newSwingAfter(u64 lastSwing, u64 defAtMs, int minMs) { return defAtMs && lastSwing > defAtMs + (u64)(minMs > 20 ? minMs : 20); }
 static inline bool defStrokeDrop(u64 now, u64 lastDef, u64 lastSwing, int strokeMs, int newMs) { return lastDef && now >= lastDef && now - lastDef < (u64)strokeMs && !newSwingAfter(lastSwing, lastDef, newMs); }
+static bool perfectGuardAllowed(u8 *en,u64 now);
 static bool ppCutOk(u8 *en) {
     const u64 tn=GetTickCount64(),pf=ppFirst.load(),ls=g_lastSwingAt.load();
     // The detector uses a different epoch. Adult contacts and ppFirst use Windows ticks.
     const u64 began=fp::rigKind.load()==655 ? g_lastSwingBeganTick.load() : g_lastSwingBeganAt.load();
-    return en && en==ppAtt.load() && pf && tn-pf<(u64)ppOpenMs && tn-pf>=(u64)ppInvulnMs &&
-        began>pf && ls>pf+20 && tn-ls<500;
+    // The public build used the game's parry candidate as its counter clock.
+    if(combat_style::classic())
+        return en && en==ppAtt.load() && pf && tn-pf<(u64)ppOpenMs && tn-pf>=(u64)ppInvulnMs &&
+            began>pf && ls>pf+20 && tn-ls<500;
+    return en && en==ppAtt.load() &&
+        combat_contact::perfectCounterTiming(tn,pf,began,ls,(u64)ppOpenMs,(u64)ppInvulnMs) &&
+        perfectGuardAllowed(en,tn);
 }   /* 0.22.130 back to 0.22.116e (owner: "ALWAYS KEEP PERFECT PARRY RULES SEPERATE FROM PARRY RULES"): 0.22.121 had put the parry's 250 ms new-swing rule on the perfect-parry counter */   /* 0.19.38: +120 -> +20 ms (v56: riposte swings 32 ms after the perfect contact - with their RIPOSTE step - had their cut dropped) */
 static std::atomic<u8 *> raAtt{nullptr}, ppCtrOn{nullptr}; static std::atomic<u64> raFrom{0}, raDue{0}, ppCtrAt{0}; static u64 nRipAssist = 0, nRipAssistFar = 0; static int ripMinMs = 250; static float ripMaxDistCm = 300.0f; static float ripAssistCm = 0.0f;   /* 0.19.52 off: (owner, v61) 7 of the 12 hits that did damage were this strike without the blade - the "accidental strikes" */   /* 0.19.48 the riposte's hit */
 static std::atomic<u8 *> ripAtt{nullptr}; static std::atomic<u64> ripAt{0}, swingLastSL{0}; static int ripOn = 1, ripWindowMs = 1500; static float ripStrikeCm = 80.0f, ripMaxCm = 220.0f, ripDeg = 45.0f; static u64 nRipostes = 0;
@@ -12317,6 +12747,7 @@ static bool parryOpen(const u8 *en, const u8 *pa, u64 pAt, u64 t, int openMs) { 
 static bool parryTurns(const u8 *att, u64 t, const u8 *pp, u64 ppT) { return att && !(att == pp && ppT && t - ppT < 1500); }
 static float lungeRiseCm = 18.0f; static int lungeWindupOn = 1; static float lungeWindupRiseCm = 9.0f, lungeWindupTowardCm = -5.0f; static std::atomic<u64> nLungeWindup{0};   /* 0.22.234 sword_lunge_windup / _rise_cm / _toward_cm */ static float swingLungeCm = 25.0f, swingLungeDeg = 45.0f, swingLungeRangeCm = 250.0f; static u64 swingStepAt = 0;   // 0.18.72 one step per swing: the blow's own lunge is skipped within 500 ms of a swing step   // 0.18.72 the swing's step toward the enemy you face
 static atk::Cfg acfg; static float swingRumble = 0.35f, swingRumbleHeavy = 0.7f, lungeSpeed = 4.5f; static int lungeOn = 1, heavySwingMs = 220;
+static strike_motion::ContactSamples contactSamples;
 static u32 secSwings = 0, secTurnSwings = 0, secHeavy = 0, secLunges = 0, secCharges = 0; static atk::Intent intent; static atk::Weight weightLag; static u64 nWeightResets = 0;
 // the enemy registry (game thread only)
 static const int NR = 256;   /* 0.22.263 was 48 (owner, the prologue's beach battle, 16 Nov: "so many of my hits randomly seemed ignored", no lunge, no hit sounds / rumble; his log: 190 characters spawned in that session, 52 of them inside one 30 s - a character the registry has no slot for does not exist for the blade, the lunge, the flash or the parry line, and the one not seen for longest was thrown out for every newcomer of a hit between two others anywhere on the beach) */ static std::atomic<u64> nRegEvictLive{0}; static u8 *reg[NR] = {}; static u64 regSeen[NR] = {}; static u8 regHostile[NR] = {}; static u32 regGen[NR] = {};
@@ -12346,6 +12777,21 @@ static void stepToward(int i, float yawDeg, float cm, float endCm, u32 ms = 0) {
     if (ms) stepStartMs(yawDeg, cm, ms); else stepStart(yawDeg, cm); if (!stepUntil || i < 0 || i >= NR || !reg[i]) return;
     stepTgt = reg[i]; stepTgtGen = regGen[i]; stepTgtI = i; stepEndCm = fmaxf(30.0f, endCm); }
 static int regIdx(const u8 *e) { if (!e) return -1; for (int i = 0; i < NR; i++) if (reg[i] == e) return i; return -1; }
+// Both supported executables choose arrow waves by AI role, independent
+// of the attack in progress. The member loop reads actor+0x3e84 and
+// requires bit 6 of that role's flags. All 82 rows agree across the two
+// builds (chooser +0xae93f0 / +0xae98e0). No reads through native tables.
+// Unknown or missing role leaves existing defensive behavior untouched.
+static bool archerRole(const u8 *en) {
+    if(combat_style::classic())return false;
+    int role=-1;
+    if(!en || !safeCopy(&role,en+0x3e84,sizeof role))return false;
+    switch(role){
+    case 3: case 32: case 34: case 39: case 43: case 50: case 63: case 72: case 81:
+        return true;
+    default: return false;
+    }
+}
 static enemy_log::Entry enemyLog[NR];
 static const char *enemyLabel(const u8 *en) {
     static thread_local char text[168];
@@ -12372,6 +12818,20 @@ static int clsOf(u8 *c) { return c && !((u64)c & 7) && readable(c, 8) ? fp::clas
 // 0.22.96 (review 0.22.95, Tier 2): one check of the character's span (its vtable word to its health at +0x1974) instead of three; its class from the
 // vtable (in the game's image: no check needed after Tier 1)
 static bool alive(u8 *c) { if (!c || ((u64)c & 7) || !readable(c, 0x1978)) return false; const int k = fp::classId(c); return (k == 14 || k == 16) && *(const float *)(c + 0x1974) > 0.0f; }
+static guard_focus::Read readGuardFocus(u8 *enemy,guard_focus::Purpose purpose) {
+    if(g_playFlat || !enemy || fp::rigKind.load()!=655 || vrin::manualThird())return guard_focus::Read::Unknown;
+    return guard_focus::query((uintptr_t)enemy,(uintptr_t)fp::heroPtr(),g_cfg.unitsPerM,
+        safeCopy,[](uintptr_t actor){return clsOf((u8*)actor);},purpose);
+}
+static guard_focus::Read guardFocus(u8 *enemy,bool liftOnly=false) {
+    if(!liftOnly && combat_style::classic())return guard_focus::Read::Unknown;
+    return readGuardFocus(enemy,guard_focus::Purpose::Incoming);
+}
+static guard_focus::Read outgoingGuardFocus(u8 *enemy) {
+    return readGuardFocus(enemy,guard_focus::Purpose::EnemyGuard);
+}
+
+static void forgetForcedGuard(u8 *actor);
 static void regNote(u8 *c, bool hostile, u64 now) {
     if (!pSetH || !c || c == fp::heroPtr()) return; const int k = clsOf(c); if (k != 14 && k != 16) return;
     int fr = -1, old = -1; for (int i = 0; i < NR; i++) { if (reg[i] == c) { regSeen[i] = now; if (hostile && !regHostile[i]) { regHostile[i] = 1; logf("STRIKE: enemy %p (class %d) now known hostile (in a hit with Jin)", (void *)c, k); } return; }
@@ -12387,6 +12847,9 @@ static void regNote(u8 *c, bool hostile, u64 now) {
     }
     const int i = fr >= 0 ? fr : dead >= 0 ? dead : old; if (i < 0) return;
     if (fr < 0 && dead < 0) { const u64 n = ++nRegEvictLive; if (n <= 5 || n % 100 == 0) logf("STRIKE: more living characters than the mod keeps (%d) - the one not seen for longest is forgotten (%llu so far)", NR, (unsigned long long)n); }
+    // Existing actors returned above. A fresh registration may reuse the
+    // address of a destroyed actor whose telegraph was still armed.
+    if(!combat_style::classic())forgetForcedGuard(c);
     pSetH(&reg[i], c); regSeen[i] = now; regHostile[i] = hostile ? 1 : 0; regGen[i]++; regBornAt[i]=now;   // the game's own weak handle: it nulls reg[i] when c goes
     const u8* df=readable(c+0x28,8)?*(u8**)(c+0x28):nullptr;
     const u64 definition=df && !((uintptr_t)df&7) && readable(df+0x18,8)?*(const u64*)(df+0x18):0;
@@ -12458,12 +12921,34 @@ static void callers(const char *what) {   // WRIST_HUD.md W0: who sent it - the 
     for (int i = 0; i < n && o < 380; i++) { const u8 *a = (const u8 *)fr[i]; if (a >= g_base && a < g_base + 0x4000000) o += snprintf(b + o, sizeof b - (size_t)o, " 0x%llx", (unsigned long long)(a - g_base)); else o += snprintf(b + o, sizeof b - (size_t)o, " -"); }
     logf("VITALS: %s - called from (game rva, innermost first):%s", what, b); }
 // (injecting: declared above hHandleHit, 0.22.121)
+static thread_local combat_contact::SignalGuard *activeSignal=nullptr;
 static void noteHit(u8 *ch, u8 *d) {   // inside HandleHit, before the game handles it
     if (injecting) return;
 #ifdef GOTVR_SCRIPTED_OBSERVER
     native_strike_capture::message(ch,d);
 #endif
-    if (parryReplay && d && ch == fp::heroPtr() && readable(d + 0x90, 8)) { parrySeen = true; parryFl = *(const u32 *)(d + 0x90); parryDmg = rdF(d + 0x94); }
+    if (parryReplay && d && ch == fp::heroPtr() && readable(d + 0x90, 8)) { parrySeen = true; parryFl = *(const u32 *)(d + 0x90); parryDmg = rdF(d + 0x94);
+        // The final-HP duel callback can convert even a zeroed guard into
+        // its kill sentinel. Normalize ONLY the exact message from this
+        // accepted Realism block, before game damage, reactions and death.
+        // No HP write, parry award, revival or subsequent immunity.
+        if(activeSignal && activeSignal->composed==d && !g_playFlat && !combat_style::classic() &&
+           fp::rigKind.load()==655 && !g_flatRender.load() && !g_mythStandoff.load() &&
+           !activityBody() && !vrin::manualThird() && readable(d+0x30,0x20) &&
+           *(u8**)(d+0x30)==ch && readable(ch+0x1974,4) &&
+           activeSignal->lethalGuard(d,ch,*(u8**)(d+0x48),fp::rigEpoch.load(),parryFl,parryDmg,rdF(ch+0x1974))){
+            auto *rec=(const u8*)activeSignal->record;
+            if(readable(rec,0x88) && *(u8* const*)(rec+0x48)==ch && *(u8* const*)(rec+0x58)==activeSignal->actor &&
+               *(const u64*)(rec+0x80)==activeSignal->damageKey){
+                *(u32*)(d+0x90)=parryFl=0x03800000u;
+                *(float*)(d+0x94)=parryDmg=0.f;
+                activeSignal->corrected=true;
+                logf("GUARD: stopped lethal callback on same verified final-HP block, enemy %p",activeSignal->actor);
+            }
+        }
+        if(activeSignal && readable(d+0x48,8))
+            activeSignal->observe(*(u8 **)(d+0x48),parryFl,parryDmg);
+    }
     if (d && ch == fp::heroPtr() && readable(d + 0x90, 8) && *(const u32 *)(d + 0x90) == 0x1u && rdF(d + 0x94) > 0.0f) g_gameParryAt = GetTickCount64();   // 0.18.70 the game's parry reward (+12.5): a GAME parry
     if (g_playFlat && d && ch == fp::heroPtr() && readable(d + 0x90, 8) && (*(const u32 *)(d + 0x90) & 0x40000000u) && !(*(const u32 *)(d + 0x90) & 0x20000000u)) {
         static u64 last = 0; const u64 now = GetTickCount64(); if (now - last > 300) { last = now; char w[96]; snprintf(w, sizeof w, "a resolve heal on Jin (flags 0x%08x, %+.1f)", *(const u32 *)(d + 0x90), rdF(d + 0x94)); callers(w); } }
@@ -12898,7 +13383,7 @@ static u8 *staggerAt = nullptr; static u64 staggerDue = 0;
 static int gaOn = 0; static u64 gaSince = 0, gaLastFresh = 0, nGaHold = 0, nGaFresh = 0, nGaGameGuard = 0, nGaGameParry = 0; static float gaReachCm = 75.0f, gaEnemyCm = 400.0f;
 static int nearest(float maxCm);
 static void guardAssistStep(const float *gw, const float *tw);
-namespace gtr { static int kindOf(u8 *own, u64 *atkOut); static u64 attackOccurrence(u8 *own); static void comboEndByParry(u8 *own); static void blowLanded(u8 *own, u64 t);   /* 29 Nov 22:40 */ }   // 0.18.80 (below); 0.22.226
+namespace gtr { static int kindOf(u8 *own, u64 *atkOut); static u64 attackOccurrence(u8 *own); static void comboEndByParry(u8 *own,u64 occurrence=0); static void blowLanded(u8 *own, u64 t);   /* 29 Nov 22:40 */ }   // 0.18.80 (below); 0.22.226
 // 0.18.71 (owner, session 25: "I could basically hold my sword straight up and move it a small amount to trigger a parry"; log: tip "speeds" of
 // 9-35 m/s - the world blade minus Jin's position, which only moves on simulated ticks, so walking itself read as fast blade motion): the
 // parry motion and the guard's stillness come from your RIGHT CONTROLLER in the room (the blade's tip 85 cm along it, tracking space) -
@@ -12963,22 +13448,40 @@ static bool xtMotion(u64 now, float winMs, float &netCm, float &pathCm, float &a
 // its hit frame blocks (the Skyrim VR weapon-collision mod's loose hit-frame test), a swing INTO the weapon parries only when it began after the enemy's
 // wind-up began (no pre-emptive waggling), the stroke that met the weapon is stopped by it (no cut in the same stroke), haptics by impact
 static float clashAng = 90.0f, pcEnhCrossDeg = 25.0f, pcEnhHoldCm = 20.0f; static u64 clashSwing = 0; static std::atomic<u64> nEnhGlance{0}, nEnhEarly{0}, nEnhHold{0}, nEnhLine{0};
+// One trajectory identity shared by incoming defense and outgoing contacts.
+static std::atomic<u64> physicalStroke{0}, defenseSampleStroke{0}, physicalSampleAt{0};
+// Physical pass and motion onset can differ when the detector revises
+// an onset. A swing accepted before damage is not a failed-guard recoil.
+static std::atomic<u64> lastRecognizedPhysical{0};
 static int pcMode = 0, pcHybridCm = 45, pcPhysMs = 400;
 static float defenseCrossDeg = 25.0f;
 static training_defense::Intercept trainingIntercept{};
 static SRWLOCK trainingInterceptLock=SRWLOCK_INIT;
 static int guardPoseGraceMs = 120;
+static adult_parry::Motion readAdultParryMotion();
 // 0.22.152 (owner: "rather than having the enemy dodge, could you have them block after 2 blocks? Like could you force the guard tag and then send the attack animation so
 // they play the games block"): enemy_stunlock_block 1 - after 2 of your hits in a row on an enemy, it is armed to BLOCK: your next swing at it sends the telegraph (the
 // game's light attack) whatever its guard tag, the game is handed "Blocked" (9) first for Jin's attack on it (as the mod does for enemy attacks on Jin), and plays its own
 // block; your blade's blow on it is blocked (no damage). Instead of the anti-stun-lock roll
 static std::atomic<u8 *> fbEn{nullptr}, fbInjEn{nullptr}; static std::atomic<u64> fbInjAt{0};   /* 0.22.264 the game's own forced block really went in (hOutc) */ static std::atomic<u64> fbUntil{0}, nFbArm{0}, nFbInj{0}, nFbGame{0}; static int g_stunBlock = 1; static thread_local bool t_fb = false;
+static void forgetForcedGuard(u8 *actor) {
+    if(actor==fbEn.load())fbEn.compare_exchange_strong(actor,nullptr);
+}
 // 0.22.174 the owner's plan (2026-11-04 21:35-21:41):
 //  - the opening after a PLAIN parry: only that enemy, until you hit it enemy_open_after_parry_hits (2) times or enemy_open_after_parry_ms (4000) passed; a block opens nothing
 //  - no anti-stun-lock and no telegraph on an enemy your next blow would kill (the biggest plain katana blow seen on it, else on any enemy, else enemy_dying_hp_fallback)
 //  - the anti-stun-lock's block follows the game's plan for the telegraph (Blocked = blocked, a hit / stagger = your blow lands with that one reaction), waiting up
 //    to enemy_stunlock_plan_wait_ms (200) for it
-static gdg::ParOpen g_parOpen; static gdg::ParOpen g_parOpenOld;   /* 0.22.264 (owner, 16 Nov: "if I parry one enemy, then another after, I should be able to damage the first one while the second one has parry-invulnerability"): the opening after a plain parry was ONE record - parrying a second enemy threw the first one's away. Two now: the enemy parried last and the one before it, each with its own two hits / 4 s */ static gdg::ParOpen &parOf(const void *en) { return (g_parOpen.en != en && g_parOpenOld.en == en) ? g_parOpenOld : g_parOpen; } static int g_parOpenMs = 4000, g_parOpenHits = 2, g_stunWaitMs = 200; static std::atomic<u64> nParOpenLands{0}, nAtkNoGuard{0}, nDieSkip{0}, nFbPlanBlock{0}, nFbPlanHit{0}, nFbNoPlan{0};
+static gdg::ParOpen g_parOpen; static gdg::ParOpen g_parOpenOld;   /* 0.22.264 (owner, 16 Nov: "if I parry one enemy, then another after, I should be able to damage the first one while the second one has parry-invulnerability"): the opening after a plain parry was ONE record - parrying a second enemy threw the first one's away. Two now: the enemy parried last and the one before it, each with its own two hits / 4 s */
+static gdg::ParOpen &parOf(const void *en) {
+    auto &o=(g_parOpen.en!=en && g_parOpenOld.en==en) ? g_parOpenOld : g_parOpen;
+    if(o.en==en && o.query && !combat_style::classic()){
+        const int i=regIdx((const u8*)en);
+        if(o.scene!=fp::rigEpoch.load() || i<0 || o.generation!=regGen[i] || o.query<regBornAt[i])o={};
+    }
+    return o;
+}
+static int g_parOpenMs = 4000, g_parOpenHits = 2, g_stunWaitMs = 200; static std::atomic<u64> nParOpenLands{0}, nAtkNoGuard{0}, nDieSkip{0}, nFbPlanBlock{0}, nFbPlanHit{0}, nFbNoPlan{0};
 static int g_atkInvuln = 1; static std::atomic<u64> nInvuln[4];   /* 0.22.174 enemy_attack_invulnerable: no damage during its strike / combo / right before it lands */
 static float g_dmgEn[NR] = {}; static u32 g_dmgGen[NR] = {}; static float g_dmgAny = 0.0f, g_dmgFallback = 90.0f; static std::atomic<float> g_gameLightDmg{0.0f};   /* 23 Nov what the GAME's own light attack does (the telegraph's hit records; guard.h telNoFinisher) */
 static void dmgNote(int i, float d) { if (i < 0 || i >= NR || !(d > 0.0f) || d > 5000.0f) return; if (g_dmgGen[i] != regGen[i]) { g_dmgGen[i] = regGen[i]; g_dmgEn[i] = 0.0f; } if (d > g_dmgEn[i]) g_dmgEn[i] = d; g_dmgAny = d; }
@@ -13065,15 +13568,37 @@ static void retryTick(u64 now) {   // game thread, after the game's tick
 } }
 struct DefStream { u8 *att = nullptr; u64 queryFirst=0, atk = 0, first = 0, last = 0, hapAt = 0, resolvedAt = 0; int got0 = 0, got = 0, n = 0; float cm0 = -1.0f; bool played = true, told = true, restamped = false; int ph0 = -9, phR = -9, k0 = -9, kR = -9; u64 st0 = 0, stR = 0, sk0 = 0, skR = 0; float cmR = -1.0f, cmMin = 1e9f; };   /* 0.22.273 ph / k / st / sk / cmR: the enemy's attack state, kind and distance when the game first asked and when it reacted (CT DEFENCE) */
 static combat_contact::AttackBook observedAttacks;
+// Audio only. Both combat styles produce actual native result callbacks,
+// while Classic deliberately skips the Realism gameplay receipt history.
+static combat_contact::DefenseHistory steelResults;
+static std::atomic<unsigned> steelHead{0};
 static SRWLOCK attackBookLock=SRWLOCK_INIT;
 struct AttackBookGuard {
     AttackBookGuard() { AcquireSRWLockExclusive(&attackBookLock); }
     ~AttackBookGuard() { ReleaseSRWLockExclusive(&attackBookLock); }
 };
-static void queryAttack(u8 *actor,u64 key,u64 now) {
+// An enemy address may be reused after despawning or loading. Match the
+// scene and registry incarnation, without treating a VR recenter as a new actor.
+// The caller already holds attackBookLock. Never call out to game code here.
+static bool defenseOwnerCurrent(const combat_contact::EnemyAttack &a) {
+    if(!a.owner.component)return true;
+    if(a.owner.scene!=fp::rigEpoch.load())return false;
+    const int i=regIdx((const u8*)a.actor);
+    if(i<0)return !a.owner.generation;
+    return (!a.owner.generation || (a.owner.generation==regGen[i] && a.first>=regBornAt[i]));
+}
+static void queryAttack(u8 *actor,u64 key,u64 now,combat_contact::AttackOwner source={}) {
     if(!actor || !key) return;
     AttackBookGuard lock;
-    observedAttacks.forActor(actor).query(key,now);
+    // Release 0.4 keyed a defense by actor, authored move and wind-up.
+    // Keep the extra component and occurrence identity out of that clock.
+    auto& row=observedAttacks.forActor(actor);
+    if(combat_style::classic()) {
+        row.query(key,now);
+        if(!row.liftOwner.accepts(source) || row.liftOwner.occurrence!=source.occurrence)
+            row.liftOfferPass=0;
+        row.liftOwner=source;
+    }else row.query(key,now,source);
 }
 static void readCommittedDefense(u8 *att,u64 now);
 static void startAttackWindup(u8 *actor,u64 now) {
@@ -13081,24 +13606,40 @@ static void startAttackWindup(u8 *actor,u64 now) {
     AttackBookGuard lock;
     observedAttacks.forActor(actor).startWindup(now);
 }
-static void acceptedAttack(u8 *actor,u64 key,int code,u64 now) {
+static void acceptedAttack(u8 *actor,u64 key,int code,u64 now,u64 defendingPass=0) {
     AttackBookGuard lock;
     auto &r=observedAttacks.forActor(actor);
-    if(r.attack==key) r.offer(code,now);
+    if(r.attack==key) {
+        r.offer(code,now,combat_style::classic()?0:defendingPass);
+        const auto &o=combat_style::classic()?r.liftOwner:r.owner;
+        if(r.lastDefense==now && o.occurrence){
+            const u64 moving=defenseSampleStroke.load();
+            r.liftOfferPass=moving==physicalStroke.load() && (!defendingPass || defendingPass==moving) ? moving : 0;
+        }
+    }
 }
 static u64 firstAttackQuery(u8 *actor,u64 key,u64 now) {
     AttackBookGuard lock;
     for(const auto &r:observedAttacks.rows) if(r.actor==actor && r.attack==key && r.activeAt(now)) return r.first;
     return 0;
 }
+// This is the attack the enemy is making now and the game took no block or
+// parry of ours for it.
+static bool undefendedAttack(u8 *actor,u64 key,u64 now) {
+    AttackBookGuard lock;
+    for(const auto &r:observedAttacks.rows) if(r.actor==actor && r.activeAt(now)) return r.attack==key && !r.lastDefense;
+    return false;
+}
 struct NativeTurn {
     u8 *actor=nullptr,*component=nullptr;
     u32 instance=0; u64 first=0,at=0;
     int outcome=0; bool pending=false;
-    u64 scene=0,attack=0;
+    u64 scene=0,attack=0,occurrence=0;
+    u32 generation=0;
 };
 static NativeTurn nativeTurns[32]; static unsigned nextNativeTurn=0;
 static std::atomic<bool> nativeTurnPending{false};
+static void noteGuardHistory(u8 *actor,u64 key,u64 first,u64 at,int committed);
 static void nativeDefenseEvidence(u8 *actor,int taken,u64 now,const char *source=nullptr) {
     if(vrin::manualThird() || !actor || taken<9 || taken>11)return;
     u8 *ai=readable(actor+0x9c8,8) ? *(u8 **)(actor+0x9c8) : nullptr;
@@ -13108,45 +13649,101 @@ static void nativeDefenseEvidence(u8 *actor,int taken,u64 now,const char *source
     // Neither the candidate list nor recoil alone proves a native result.
     struct Receipt {
         u8 *actor; const char *source; u64 at; int outcome; u32 instance;
-        u64 attack=0,first=0;
+        u64 attack=0,first=0,occurrence=0;
+        bool endCombo=false;
+        u64 stroke=0,move=0;
+        u32 gen=0;
         ~Receipt() {
+            // Destructor follows AttackBookGuard. Never take a phase lock
+            // from inside the attack book, or end a newer combo blow.
+            if(endCombo)gtr::comboEndByParry(actor,occurrence);
             if (!source || !first) return;
-            logf("DEFENSE RECEIPT: enemy %p attack %016llx instance %u first query %llu committed %llu outcome %d via %s | %s",
+            noteGuardHistory(actor,attack,first,at,outcome);
+            logf("DEFENSE RECEIPT: enemy %p attack %016llx instance %u first query %llu committed %llu outcome %d via %s | %s | occurrence %llu generation %u pass %llu",
                  (void*)actor,(unsigned long long)attack,instance,(unsigned long long)first,
-                 (unsigned long long)at,outcome,source,enemyLabel(actor));
+                 (unsigned long long)at,outcome,source,enemyLabel(actor),
+                 (unsigned long long)move,gen,(unsigned long long)stroke);
         }
     } receipt{actor,source,now,taken,instance};
     AttackBookGuard lock;
-    u64 first=0,attack=0;
+    u64 first=0,attack=0,occurrence=0;
+    u32 generation=0;
+    bool wrongOwner=false;
     for(auto &r:observedAttacks.rows) if(r.actor==actor && r.activeAt(now)) {
+        // An AI component and even the authored attack ID can be reused by
+        // consecutive blows. Never let the next result settle the prior query.
+        if(r.owner.component && (!defenseOwnerCurrent(r) ||
+           (comp && (comp!=r.owner.component || (r.owner.instance && instance && instance!=r.owner.instance))))) {
+            wrongOwner=true;
+            break;
+        }
         first=r.first;attack=r.attack;
+        generation=r.owner.generation;occurrence=r.owner.occurrence;
         if (!(taken==9?r.nativeBlock:taken==10?r.nativeParry:r.nativePerfect)) {
+            if(source && first && attack && !g_playFlat && fp::rigKind.load()==655){
+                const int index=regIdx(actor);
+                if(index>=0 && first>=regBornAt[index]){
+                    steelResults.record({actor,comp,fp::rigEpoch.load(),attack,first,now,
+                        occurrence,regGen[index],instance,taken});
+                    steelHead=steelResults.head;
+                }
+            }
             receipt.first=first;receipt.attack=r.attack;
+            receipt.occurrence=r.owner.occurrence;
+            const auto &o=combat_style::classic()?r.liftOwner:r.owner;
+            receipt.stroke=observedAttacks.contact.resultStroke(r,o,physicalStroke.load(),now);
+            receipt.move=o.occurrence;receipt.gen=o.generation;
+            // Do not substitute a newer controller stroke or an unowned
+            // reaction for the motion whose outgoing touch is pending.
+            if(!g_playFlat && fp::rigKind.load()==655 && comp && o.component==comp &&
+               instance && o.instance==instance && o.scene==fp::rigEpoch.load() && o.world==g_renderEpoch.load())
+                observedAttacks.liftResults.note({actor,o.scene,o.occurrence,receipt.stroke,now,0,
+                    o.world,o.generation,false,attack,first,comp,instance});
+            receipt.endCombo=taken>=10 && !r.nativeParry && !r.nativePerfect &&
+                r.owner.component && r.owner.scene==fp::rigEpoch.load() && !g_playFlat &&
+                fp::rigKind.load()==655;
         }
         if(taken==9) { if(!r.nativeBlock)r.nativeBlock=now; }
         else if(taken==11 && !r.nativePerfect)r.nativePerfect=now;
         else if(taken==10 && !r.nativeParry)r.nativeParry=now;
         break;
     }
+    // Queries expire after 150 ms. A real game result can arrive later.
+    // Keep the receipt without reviving those queries or an old pose.
+    if(!combat_style::classic() && !g_playFlat && fp::rigKind.load()==655) {
+        const int i=regIdx(actor);
+        if(i>=0 && now>=regBornAt[i] && !wrongOwner) {
+            // A query can predate the owner's optional component data.
+            // Scope the matching native turn to the same live slot too.
+            if(!generation && first && first>=regBornAt[i])generation=regGen[i];
+            observedAttacks.committed.record({actor,comp,fp::rigEpoch.load(),attack,first,now,
+                occurrence,regGen[i],instance,taken});
+        }
+    }
     if(!g_playFlat)g_defenseConfirmations.record((uintptr_t)actor,(uintptr_t)comp,instance,
         fp::rigEpoch.load(),first,now,taken);
     if(taken==9)return;
     for(auto &entry:nativeTurns) {
-        if(entry.actor!=actor || entry.scene!=fp::rigEpoch.load())continue;
+        if(entry.actor!=actor || entry.scene!=fp::rigEpoch.load() ||
+           (generation && entry.generation && generation!=entry.generation))continue;
         const bool same=comp && entry.component==comp && instance==entry.instance &&
             ((!first || !entry.first || first==entry.first) && now>=entry.at && now-entry.at<4000);
         if(!same && !(first && first==entry.first))continue;
         if(taken==11 && entry.outcome!=11) { entry.outcome=11; entry.pending=true; nativeTurnPending=true; }
         return;
     }
-    nativeTurns[nextNativeTurn++%32]={actor,comp,instance,first,now,taken,true,fp::rigEpoch.load(),attack};
+    nativeTurns[nextNativeTurn++%32]={actor,comp,instance,first,now,taken,true,fp::rigEpoch.load(),attack,occurrence,generation};
     nativeTurnPending=true;
 }
 static u64 lastNativeParry(u8 *actor,u64 now,u64 maximumAge) {
     AttackBookGuard lock;
     u64 latest=0;
+    const bool classic=combat_style::classic();
+    const int i=classic?-1:regIdx(actor);
     for (const auto &entry:nativeTurns)
         if (entry.actor==actor && entry.outcome==10 && entry.at<=now &&
+            (classic || (entry.scene==fp::rigEpoch.load() &&
+             (i<0 || ((!entry.generation || entry.generation==regGen[i]) && entry.at>=regBornAt[i])))) &&
             now-entry.at<=maximumAge && entry.at>latest) latest=entry.at;
     return latest;
 }
@@ -13161,6 +13758,7 @@ static u64 ordinaryWindowAt(int slot,u64 touched,u64 now,u64 duration) {
     const NativeTurn *last=nullptr;
     for (const auto &entry:nativeTurns) {
         if (entry.actor!=reg[slot] || entry.scene!=scene || !entry.at ||
+            (entry.generation && entry.generation!=regGen[slot]) ||
             entry.at<regBornAt[slot] || entry.at>touched || touched-entry.at>=duration) continue;
         if (!last || entry.at>last->at || (entry.at==last->at && entry.outcome==11)) last=&entry;
     }
@@ -13171,6 +13769,7 @@ static AttackProof attackProof(u8 *actor,u64 attack,u64 first,u64 edge,bool take
     AttackBookGuard lock;
     AttackProof p;
     for(auto &r:observedAttacks.rows) if(r.actor==actor && r.attack==attack && r.first==first && !r.nextWindup) {
+        if(!defenseOwnerCurrent(r))break;
         const bool ownEdge=edge && r.activeAt(edge) && observedAttacks.unique(edge)==&r;
         p.perfect=r.nativePerfect!=0;
         p.impact=r.nativePerfect ? r.nativePerfect : r.nativeParry ? r.nativeParry : r.nativeBlock ? r.nativeBlock : ownEdge ? edge : 0;
@@ -13206,22 +13805,25 @@ static void defStreamTouch(u8 *att, u64 atk, u64 t, int got) { DefStream &d = g_
 // took damage right after a parry"): a parried attack's contacts go on through its sweep, so "last defended" kept moving and a real follow-up swing 360 ms
 // after the parry was dropped as a deflect; and the parrying stroke went on into a SECOND enemy beside the parried one. Each record keeps the FIRST contact of
 // the defended attack and whether it was parried; anyFirst is the first contact of the latest defended attack of any enemy
+static thread_local combat_contact::DeferredTouch releasedTouch;
 struct CtRec { u8 *att; u64 at, first, atk; bool parried; int outcome = 9; u64 occurrence = 0; training_defense::Clock physical{}; bool physicalClock=false; u64 queryBegan=0; }; static CtRec ctTab[8];   /* queryBegan: the game's first ask about this attack (the start of its wind-up) */
 static void ctNote(u8 *att, u64 t, u64 atk = 0, int got = 9, u64 occurrence = 0, bool physicalClock=false, u64 physicalAt=0) { if (!att) return; int k = -1, old = 0; for (int i = 0; i < 8; i++) { if (ctTab[i].att == att) { k = i; break; } if (ctTab[i].at < ctTab[old].at) old = i; }
-    const bool same = k >= 0 && ctTab[k].atk == atk && t >= ctTab[k].at && (t - ctTab[k].at < 600 || (physicalClock && ctTab[k].physicalClock && occurrence && occurrence == ctTab[k].occurrence)) && (!occurrence || !ctTab[k].occurrence || occurrence == ctTab[k].occurrence); if (k < 0) k = old;
+    const u64 query=firstAttackQuery(att,atk,t);
+    const bool same = k >= 0 && ctTab[k].atk == atk && t >= ctTab[k].at &&
+        (physicalClock || !query || combat_style::classic() || query==ctTab[k].queryBegan) && (t - ctTab[k].at < 600 || (physicalClock && ctTab[k].physicalClock && occurrence && occurrence == ctTab[k].occurrence)) && (!occurrence || !ctTab[k].occurrence || occurrence == ctTab[k].occurrence); if (k < 0) k = old;
     const bool newPerfect=same && got==11 && ctTab[k].outcome!=11;
     auto physical=ctTab[k].physical;
     if(physicalClock)physical.note(t,same&&ctTab[k].physicalClock,newPerfect,physicalAt);
     if (same) { ctTab[k].at = t; if ((got == 11 && ctTab[k].outcome != 11) || (!physicalClock && got == 10 && ctTab[k].outcome == 9)) ctTab[k].first = t; if (got > ctTab[k].outcome) ctTab[k].outcome = got; if (occurrence) ctTab[k].occurrence = occurrence; if (got == 10 || got == 11) ctTab[k].parried = true; }
     else { ctTab[k] = {att, t, t, atk, got == 10 || got == 11, got, occurrence}; ctTab[k].queryBegan = t; }
-    { const u64 first=firstAttackQuery(att,atk,t); if(first)ctTab[k].queryBegan=first; }
+    if(query)ctTab[k].queryBegan=query;
     ctTab[k].physicalClock=physicalClock;ctTab[k].physical=physicalClock?physical:training_defense::Clock{}; }
 static u64 ctFor(u8 *att) { if (!att) return 0; for (int i = 0; i < 8; i++) if (ctTab[i].att == att) return ctTab[i].at; return 0; }
 static const CtRec *ctRec(u8 *att) { if (!att) return nullptr; for (int i = 0; i < 8; i++) if (ctTab[i].att == att) return &ctTab[i]; return nullptr; }
 // Dec 7: a query predicted perfect 141 ms before the game took it. A
 // continuation hit at impact+47 ms was rewarded as a counter while the step
 // correctly treated it as follow-through. Test the actual touch, not delivery.
-static bool perfectFollowThrough(u8 *en,u64 touched) {
+static bool perfectFollowThrough(u8 *en,u64 touched,u64 stroke=0) {
     if (!en || en!=ppAtt.load() || fp::rigKind.load()!=655 || g_playFlat ||
         vrin::manualThird() || g_ghOn.load() || g_mythStandoff.load() || g_mythNoHits.load()) return false;
     const CtRec *d=ctRec(en);
@@ -13230,9 +13832,13 @@ static bool perfectFollowThrough(u8 *en,u64 touched) {
     AttackBookGuard lock;
     for (const auto &a:observedAttacks.rows) if (a.actor==en) {
         const u64 edge=g_mode16At.load();
+        if(!defenseOwnerCurrent(a))return false;
         const bool owned=edge && edge<=touched && observedAttacks.unique(edge)==&a;
+        const int slot=stroke && !combat_style::classic()?regIdx(en):-1;
+        const bool saved=slot>=0 && releasedTouch.motionAt(en,stroke,touched,fp::rigEpoch.load(),regGen[slot]);
         return combat_contact::perfectFollowThrough(a,en,d->atk,d->queryBegan,touched,
-            g_lastSwingBeganTick.load(),g_lastSwingAt.load(),(u64)ppInvulnMs,
+            saved?releasedTouch.began:g_lastSwingBeganTick.load(),
+            saved?releasedTouch.recognized:g_lastSwingAt.load(),(u64)ppInvulnMs,
             (u64)ripMinMs,combat_policy::perfectStrokeFreeMs,d->first,d->at,owned?edge:0);
     }
     return false;
@@ -13258,8 +13864,51 @@ static bool deferredPlain(const CtRec *r) {
     return r && !r->physicalClock && g_parryImpact && !g_playFlat &&
            fp::rigKind.load()==655 && !vrin::manualThird();
 }
+// Resolve the actor's last proposal against the exact native result.
+// A real guard reaction can arrive without any mod-supplied candidate.
+// Keep a copy local to this decision. Never fabricate an offer or latch.
+static const CtRec *resolvedDefense(u8 *en,u64 now,CtRec &resolved) {
+    const CtRec *d=ctRec(en);
+    if(combat_style::classic() || !en || fp::rigKind.load()!=655 || !g_parryImpact || g_playFlat ||
+       vrin::manualThird() || pcMode!=3 || (d && d->physicalClock))return d;
+    AttackBookGuard lock;
+    for(const auto &a:observedAttacks.rows) if(a.actor==en) {
+        if(!a.first || !a.attack || a.nextWindup || a.first>now ||
+           !defenseOwnerCurrent(a))return nullptr;
+        const bool same=d && d->atk==a.attack && d->queryBegan==a.first;
+        const u64 t=a.nativePerfect?a.nativePerfect:a.nativeParry?a.nativeParry:a.nativeBlock;
+        if(!t || t<a.first || t>now)return same ? d : nullptr;
+        resolved=same?*d:CtRec{en,t,t,a.attack,false,9,a.owner.occurrence};
+        resolved.queryBegan=a.first;
+        resolved.outcome=a.nativePerfect?11:a.nativeParry?10:9;
+        resolved.parried=resolved.outcome!=9;
+        // Repeated contact callbacks don't move the start of the protection.
+        resolved.first=t;
+        if(resolved.at<t)resolved.at=t;
+        return &resolved;
+    }
+    return d;
+}
+// The native result can upgrade a block or ordinary offer. Only the plate
+// opens here. Never manufacture a perfect bonus or extend its clock.
+static bool receiptOpensPlate(u8 *en,u64 touched,int openMs) {
+    if(combat_style::classic() || !en || !touched || openMs<=0 || pcMode!=3 || !g_parryImpact)return false;
+    const int slot=regIdx(en);
+    if(slot<0)return false;
+    AttackBookGuard lock;
+    for(const auto &a:observedAttacks.rows)if(a.actor==en) {
+        const u64 impact=a.nativePerfect;
+        return a.first && a.attack && !a.nextWindup && impact>=a.first && impact>=regBornAt[slot] &&
+            impact<=touched && touched-impact<(u64)openMs && defenseOwnerCurrent(a);
+    }
+    return false;
+}
+// Save the exact native veto for the immediate caller. Logging the current
+// attack query can otherwise blame a pending wind-up after a committed block.
+static thread_local combat_contact::DefenseHistory::Event blockedByReceipt;
 static u64 confirmedPlainAt(u8 *en,u64 now) {
-    const CtRec *r=ctRec(en);
+    CtRec resolved{};
+    const CtRec *r=resolvedDefense(en,now,resolved);
     if(!r || r->physicalClock || r->outcome<10 || !r->queryBegan)return 0;
     const auto proof=attackProof(en,r->atk,r->queryBegan,0);
     return !proof.perfect && proof.plain && proof.plain<=now ? proof.plain : 0;
@@ -13332,8 +13981,28 @@ static void rigDump(u8 *ch, const char *who) {
         on += snprintf(o + on, sizeof(o) - on, " %d:%.0f,%.0f,%.0f", j, dx * fx + dy * fy, -dx * fy + dy * fx, dz);
         if (on > 1700) { logf("RIGDUMP %s:%s", who, o); on = 0; o[0] = 0; } }
     if (on) logf("RIGDUMP %s:%s", who, o); }
-static bool enemyBlade(u8 *en, melee::V3 &a, melee::V3 &b, bool knownOnly=false) {
+static impact_guard::Feet readGuardFeet(u8 *enemy,melee::V3 root,float units);
+static int enemyGripRole(u8 *en,bool knownOnly,shield_gadget::PoleLine *line=nullptr,u64 incoming=0,bool impact=false);
+static int enemyForearm(u8 *model,const float *pose,int count,int hand);
+static bool enemyBlade(u8 *en, melee::V3 &a, melee::V3 &b, bool knownOnly=false,int *pendingGrip=nullptr,
+                       const void *owner=nullptr,u64 attack=0,
+                       melee::V3 *pair=nullptr,uintptr_t *second=nullptr,bool impact=false) {
+    static_assert(fp::JOINT_CAP<=4096);
+    static std::atomic<u32> layouts[fp::JOINT_CAP+1]{};
+    const bool classic=combat_style::classic();
+    const bool trackedAdult=!classic && !g_playFlat && fp::rigKind.load()==655;
+    u32 pending=0;
+    int discovered=0;
     const auto observed=[&](){
+        // Cache only after the live hand and the resolved weapon were valid.
+        if(pending){
+            layouts[discovered].store(pending,std::memory_order_relaxed);
+            const int right=int(pending&4095u);
+            const bool stock=(pending&(1u<<24))!=0;
+            logf("STRIKE: enemy rig with %d joints - %s: right hand %d, elbow %d, left hand %d, weapon joint %d",
+                 discovered,stock?"the enemy layout":"hands found by their finger roots",
+                 right,trackedAdult && stock?573:right-8,int((pending>>12)&4095u),stock?648:-1);
+        }
         if(!g_playFlat)g_recoilEnemy.observe((uintptr_t)en,fp::rigEpoch.load(),GetTickCount64(),
             {a.x,a.y,a.z},{b.x,b.y,b.z});
         return true;
@@ -13342,21 +14011,102 @@ static bool enemyBlade(u8 *en, melee::V3 &a, melee::V3 &b, bool knownOnly=false)
     if (!n || !readable(n + 0x278, 0x10)) { ebWhy[1]++; return false; } const float *W = *(float *const *)(n + 0x278); const int cnt = *(const int *)(n + 0x280) - 1;
     { static int told = 0; if (told < 4 && cnt != fp::nJ) { told++; logf("STRIKE: enemy %p's skeleton has %d joints, Jin's %d - its weapon is looked for with Jin's hand / elbow joint numbers (%d / %d)", (void *)en, cnt, fp::nJ, fp::armsD[1].hand, fp::armsD[1].el); } }   /* 0.19.50: the first real reads of an enemy rig */
     if (!W || cnt < 50 || cnt > fp::JOINT_CAP || !readable(W, (size_t)(cnt + 1) * 64)) { ebWhy[2]++; return false; }
+    // A pole can be driven by a single hand. Poll the tick's verified
+    // item before finger-layout discovery. The native attack may arrive
+    // before the next nearby-blade scan. A verified socket and active
+    // item are sufficient and do not seed a guessed skeleton layout.
+    shield_gadget::PoleLine pole{};
+    const int gripRole=trackedAdult?enemyGripRole(en,knownOnly && !pendingGrip,&pole,pendingGrip && owner?attack:0,impact):2;
+    // A worker queried before publication must not cache a short sword
+    // for this same pose and hide a subsequent verified pole on the tick.
+    if(pendingGrip && trackedAdult && gripRole<0)*pendingGrip=-1;
+    // Incoming Realism defense only. A mounted katana or paired blade belongs to this
+    // exact combo link. Never sweep from a guessed pose into a measured one.
+    if(trackedAdult && pendingGrip && owner && attack && gripRole==shield_gadget::Separate &&
+       (pole.slot==7 || pole.slot==8 || pole.slot==49) &&
+       pole.owner==uintptr_t(owner) && pole.attack==attack){
+        *pendingGrip=3;
+        if(pair && second && pole.second){
+            pair[0]=pole.leftGrip;pair[1]=pole.leftTip;*second=pole.second;
+        }
+        a=pole.grip;b=pole.tip;
+        ++ebWhy[0];
+        return observed();
+    }
+    if(trackedAdult && gripRole==shield_gadget::Pole && pole.slot){
+        a=pole.grip;b=pole.tip;
+        if(pendingGrip)*pendingGrip=gripRole;
+        ++ebWhy[0];++ebSpear;
+        const int slot=regIdx(en);
+        if(slot>=0)enemyLog[slot].note((uintptr_t)en,cnt,0.f);
+        return observed();
+    }
     // 0.22.144 (RIGDUMP, 6 enemy rigs of 652 / 653 / 654 joints in flat): enemies are NOT Jin's rig shifted by a few joints - every enemy has its left hand's
-    // finger roots at 542-545, its right hand's at 577-580 (Jin: 511-514 / 559-562), the forearm 571 -> 579 (Jin 553 -> 561) and the weapon joint 648 in
+    // finger roots at 542-545, its right hand's at 577-580 (Jin: 511-514 / 559-562), the forearm 573 -> 579 (571 is a shoulder helper) (Jin 553 -> 561) and the weapon joint 648 in
     // the right hand (Jin 637). Checked on each rig (the finger roots coincide); a rig without that layout is searched for its last two such runs of four
     int hd = -1, el = -1, hl = -1, wj = -1;
-    {   struct EMap { int cnt, hd, el, hl, wj; }; static EMap em[8]; static int nem = 0; EMap *m = nullptr; for (int k = 0; k < nem; k++) if (em[k].cnt == cnt) m = &em[k];
+    {   // One atomic record per bounded joint count. Do not cache a
+        // partially initialized model's negative result or let an earlier
+        // actor consume the last free discovery slot. Store joint indices
+        // only, never live pointers or player-dependent decisions.
+        struct EMap { int cnt, hd, el, hl, wj; };
+        // Public 0.4 remembered the first eight joint counts, including
+        // unsuccessful discoveries. Keep this separate from the checked
+        // live layout table. Publish a whole count and layout in one word.
+        static std::atomic<u64> legacy[8]{};
+        constexpr u32 absent=1u<<25;
+        u32 packed=0;
+        if(classic){
+            bool full=true;
+            for(const auto &slot:legacy){
+                const u64 value=slot.load(std::memory_order_relaxed);
+                if(!value){full=false;break;}
+                if(int(value>>32)==cnt){packed=u32(value);break;}
+            }
+            if(packed==absent || (!packed && full && !knownOnly)){ebWhy[4]++;return false;}
+        }else packed=layouts[cnt].load(std::memory_order_relaxed);
+        const int hand=int(packed&4095u),weapon=packed&(1u<<24)?648:-1;
+        EMap cached{cnt, hand, hand-8, int((packed>>12)&4095u), weapon};
+        EMap *m=packed?&cached:nullptr;
         if(knownOnly && !m)return false; // diagnostics/candidate clocks never discover or scan a rig
-        if (!m && nem < 8) { EMap e{cnt, -1, -1, -1, -1}; auto P = [&](int j) { return W + (size_t)(j + 1) * 16 + 12; };
+        auto P = [&](int j) { return W + (size_t)(j + 1) * 16 + 12; };
             auto same = [&](int a, int b) { const float *x = P(a), *y = P(b); const float d[3] = {x[0] - y[0], x[1] - y[1], x[2] - y[2]}; return d[0] * d[0] + d[1] * d[1] + d[2] * d[2] < 0.36f; };
             auto run4 = [&](int j) { return j + 3 < cnt && same(j, j + 1) && same(j, j + 2) && same(j, j + 3) && !(j + 4 < cnt && same(j, j + 4)) && !(j > 0 && same(j, j - 1)); };
+        // Different actors, including a stock and an alternate skeleton, can
+        // share a joint count. Check the two cached hand roots before reuse.
+        if(!classic && m && (trackedAdult || m->wj<0) && (!run4(m->hd-2) || !run4(m->hl-2))){
+            if(knownOnly)return false;
+            m=nullptr;
+        }
+        if(!m){EMap e{cnt,-1,-1,-1,-1};
             if (cnt > 649 && run4(542) && run4(577)) { e.hl = 544; e.hd = 579; e.el = 571; e.wj = 648; }
             else { int r[16], nr = 0; for (int j = cnt / 2; j + 3 < cnt && nr < 16; j++) if (run4(j)) { r[nr++] = j; j += 3; }
                 if (nr >= 2) { e.hl = r[nr - 2] + 2; e.hd = r[nr - 1] + 2; e.el = e.hd - 8; } }
-            em[nem++] = e; m = &em[nem - 1];
-            logf("STRIKE: enemy rig with %d joints - %s: right hand %d, elbow %d, left hand %d, weapon joint %d", cnt, e.hd < 0 ? "NO hand layout found (its weapon cannot be found)" : e.wj >= 0 ? "the enemy layout" : "hands found by their finger roots", e.hd, e.el, e.hl, e.wj); }
-        if (!m || m->hd < 0) { ebWhy[4]++; return false; } hd = m->hd; el = m->el; hl = m->hl; wj = m->wj; }
+            if(classic){
+                const u32 code=e.hd<0?absent:u32(e.hd)|(u32(e.hl)<<12)|(e.wj>=0?1u<<24:0u);
+                for(auto &slot:legacy){
+                    u64 value=0;
+                    if(slot.compare_exchange_strong(value,(u64(cnt)<<32)|code,std::memory_order_relaxed) ||
+                       int(value>>32)==cnt){packed=value?u32(value):code;break;}
+                }
+                if(!packed || packed==absent){ebWhy[4]++;return false;}
+                e={cnt,int(packed&4095u),int(packed&4095u)-8,int((packed>>12)&4095u),packed&(1u<<24)?648:-1};
+            }else{
+                if(e.hd<0 || e.hl<0){ebWhy[4]++;return false;}
+                pending=u32(e.hd)|(u32(e.hl)<<12)|(e.wj>=0?1u<<24:0u);discovered=cnt;
+            }
+            cached=e;m=&cached;
+        }
+        hd = m->hd; el = m->el; hl = m->hl; wj = m->wj; }
+    if(trackedAdult && wj==648)el=573;
+    if(trackedAdult && pendingGrip && owner && attack && wj<0 && hd>=8 && hd<cnt){
+        const int named=enemyForearm(n,W,cnt,hd);
+        if(named>=0 && named<hd){
+            const auto *h=W+(hd+1)*16+12,*e=W+(named+1)*16+12;
+            const float x=h[0]-e[0],y=h[1]-e[1],z=h[2]-e[2],l2=x*x+y*y+z*z;
+            if(l2>25.f && l2<3600.f)el=named;
+        }
+    }
     if (wj < 0) wj = cnt;   /* none: the forearm alone */ if (!W || cnt < 50 || cnt > fp::JOINT_CAP || hd < 0 || el < 0 || hd >= cnt || el >= cnt || !readable(W, (size_t)(cnt + 1) * 64)) { ebWhy[2]++; return false; }
     const float *H = W + (size_t)(hd + 1) * 16 + 12, *E = W + (size_t)(el + 1) * 16 + 12; float ep[3]; if (!rdF3(en, ep)) { ebWhy[5]++; return false; }
     const float dx = H[0] - ep[0], dy = H[1] - ep[1], dz = H[2] - ep[2]; if (!(dx * dx + dy * dy < 150.0f * 150.0f && dz > 20.0f && dz < 230.0f)) { ebWhy[3]++; return false; }   // a hand of THIS character
@@ -13366,7 +14116,16 @@ static bool enemyBlade(u8 *en, melee::V3 &a, melee::V3 &b, bool knownOnly=false)
         const float gx = G[12] - H[0], gy = G[13] - H[1], gz = G[14] - H[2];
         if (gx * gx + gy * gy + gz * gz < 25.0f * 25.0f) for (int ax = 0; ax < 3 && !onOne; ax++) { const float *A = G + ax * 4; const float al = sqrtf(A[0] * A[0] + A[1] * A[1] + A[2] * A[2]); if (!(al > 1e-4f)) continue;
             const float v[3] = {L[0] - G[12], L[1] - G[13], L[2] - G[14]}; const float t = (v[0] * A[0] + v[1] * A[1] + v[2] * A[2]) / al; const float d2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2] - t * t;
-            if (d2 < 15.0f * 15.0f && fabsf(t) > 20.0f) onOne = true; } }
+            if (d2 < 15.0f * 15.0f && fabsf(t) > 20.0f) {
+                // A shield or second sword crossing the transverse axis
+                // cannot turn the enemy's sword into a sideways polearm.
+                // The native guard can run after the tick increments but
+                // before the next blade step publishes its equipment. Keep
+                // skeleton discovery off, permit a game-thread role refresh.
+                const int role=!pendingGrip && pole.slot==7?shield_gadget::Unknown:gripRole;
+                if(pendingGrip)*pendingGrip=role;
+                onOne=ax==0 ? role!=1 : role==2;
+            } } }
     if (onOne) {   // both hands on a long weapon
         const float *L = W + (size_t)(hl + 1) * 16 + 12; float u[3] = {H[0] - L[0], H[1] - L[1], H[2] - L[2]}; const float lu = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
         if (lu > 25.0f && lu < 120.0f) { const float rH = (H[0] - ep[0]) * (H[0] - ep[0]) + (H[1] - ep[1]) * (H[1] - ep[1]), rL = (L[0] - ep[0]) * (L[0] - ep[0]) + (L[1] - ep[1]) * (L[1] - ep[1]);
@@ -13390,6 +14149,45 @@ static bool enemyBlade(u8 *en, melee::V3 &a, melee::V3 &b, bool knownOnly=false)
     const int slot=regIdx(en);
     if(slot>=0)enemyLog[slot].note((uintptr_t)en,cnt,0.f);
     return observed(); }
+#include "adult_intercept_game.inc"
+// A native guard composed after the original contact queries is a real
+// defense for outgoing damage only. It neither offers another defense nor
+// ends the enemy combo, consumes another guard, turns Jin or pays a parry.
+static void guardedSignal(u8 *at,const adult_intercept::Swing &swing,u64 scene,u64 when){
+    if(!swing.first || !swing.instance || !swing.generation || !swing.component ||
+       !when || when<swing.first || scene!=fp::rigEpoch.load() || vrin::manualThird() || !adultBladeDefense(at) ||
+       !swing.same(incomingSwing(at,swing.attack,when)))return;
+    u8 *ai=readable(at+0x9c8,8)?*(u8 **)(at+0x9c8):nullptr;
+    if(!ai || !readable(ai+0x570,8) || *(u8 **)(ai+0x570)!=swing.component)return;
+    const int slot=regIdx(at);
+    if(slot<0 || regGen[slot]!=swing.generation || when<regBornAt[slot])return;
+    bool added=false;
+    {
+        AttackBookGuard lock;
+        for(const auto &r:observedAttacks.rows)if(r.actor==at){
+            if(r.attack!=swing.attack || r.first!=swing.first || r.nextWindup ||
+               r.owner.component!=swing.component || r.owner.generation!=swing.generation ||
+               r.owner.scene!=scene || r.owner.instance!=swing.instance ||
+               r.owner.occurrence!=swing.occurrence || r.nativeBlock || r.nativeParry || r.nativePerfect)return;
+            auto& history=observedAttacks.committed;
+            const auto prev=history.head;
+            history.record({at,swing.component,scene,swing.attack,swing.first,when,
+                            swing.occurrence,swing.generation,swing.instance,9});
+            added=history.head!=prev;
+            break;
+        }
+    }
+    if(added)noteGuardHistory(at,swing.attack,swing.first,when,9);
+    if(added)logf("DEFENSE RECEIPT: enemy %p attack %016llx instance %u first query %llu committed %llu outcome 9 via composed guard | %s",
+        (void*)at,(unsigned long long)swing.attack,swing.instance,(unsigned long long)swing.first,
+        (unsigned long long)when,enemyLabel(at));
+}
+namespace gtr {
+static bool adultGuardView(u8 *att);
+static bool guardImpactTarget(u8 *att,u64 now,const adult_intercept::Witness& w);
+static bool takeSeparatedGuard(u8 *att,u64 now,const adult_intercept::Swing& swing,
+                               const adult_intercept::Witness& steel);
+}
 // Optional rim feedback. The game supplies block and parry audio.
 namespace sfx {
 static float vol=0.0f;
@@ -13419,18 +14217,34 @@ static void flash(int k) {   // k = 1 .. maxBlocks
     if (!flashFor(k, vignette) || !S) return; const float d = maxBlocks > 1 ? 0.8f * (float)(k - 1) / (float)(maxBlocks - 1) : 0.0f;
     S->fxKind = k <= 1 ? 1u : 0x100u | (u32)(d * 255.0f + 0.5f); S->fxAmp = 0.7f; MemoryBarrier(); InterlockedIncrement(&S->fxSeq); }
 static bool lessonGuard();
+// 0.22.280: Adult Realism judges every block on contact. Keep the configured
+// streak rule for Classic and leave Young Jin's separate rules alone.
+static bool streakEnabled() {
+    return on && (combat_style::classic() || fp::rigKind.load()==634) && !lessonGuard();
+}
 static void onBlock(u8 *att, u64 atk, const char *how) {   // once per blocked attack (same attacker and attack; without an attack id: within 0.8 s)
-    if (!on || maxBlocks < 1 || lessonGuard()) return; const u64 t = GetTickCount64(); if (att == lastAtt && lastAt && ((atk && lastAtk) ? atk == lastAtk && t - lastAt < 2000 : t - lastAt < 800)) return;
+    if (!streakEnabled() || maxBlocks < 1) return; const u64 t = GetTickCount64(); if (att == lastAtt && lastAt && ((atk && lastAtk) ? atk == lastAtk && t - lastAt < 2000 : t - lastAt < 800)) return;
     if (!lastAt || t - lastAt > windowMs) n = 0; n++; lastAt = t; lastAtt = att; lastAtk = atk; flash(n);
     if (n >= maxBlocks) { armed = true; logf("GUARD BREAK: block %d of %d (%s) - your guard is spent: the next attack you only block goes through (a parry still works)", n, maxBlocks, how); }
     else logf("GUARD BREAK: block %d of %d (%s) within %llu ms", n, maxBlocks, how, (unsigned long long)windowMs); }
 // The practice partner's three-strike drill uses the game's own authored defense rules.
 static bool lessonGuard(){return fp::rigKind.load()==634 && trainingNative::context().training;}
-static bool breaking(u8 *att, u64 atk) { return brkAt && att == brkAtt && atk == brkAtk && GetTickCount64() - brkAt < 2000 && !lessonGuard(); }
-static bool breakingAtt(u8 *att) { return brkAt && att == brkAtt && GetTickCount64() - brkAt < 2000 && !lessonGuard(); }
+static bool breaking(u8 *att, u64 atk) { return brkAt && att == brkAtt && atk == brkAtk && GetTickCount64() - brkAt < 2000 && streakEnabled(); }
+// A broken attack can have several damage callbacks. A distinct live
+// attack ID from the same enemy must be able to meet the next guard.
+static bool breakingAtt(u8 *att,u64 atk=0) {
+    return brkAt && att==brkAtt && (!atk || !brkAtk || atk==brkAtk) &&
+        GetTickCount64()-brkAt<2000 && streakEnabled();
+}
+// In first-contact timing mode the very query that earned a block
+// can spend the last charge. Its damage callback belongs to that same
+// attack, so the next charge check is for a later swing.
+static bool countedAtQuery(u8 *att,u64 atk,u64 first) {
+    return !g_parryImpact && first && att==lastAtt && atk && atk==lastAtk && lastAt>=first && streakEnabled();
+}
 // hOutc: the game asks for this attack's defence and we would offer only a BLOCK - with the guard spent, nothing is offered (it lands)
 static bool spendNow(u8 *att, u64 atk) {
-    if (!on || lessonGuard()) return false; const u64 t = GetTickCount64(); if (breaking(att, atk)) return true;
+    if (!streakEnabled()) return false; const u64 t = GetTickCount64(); if (breaking(att, atk)) return true;
     if (armed && lastAt && t - lastAt > windowMs) { armed = false; n = 0; }   // the guard recovered before another attack came
     if (!armed) return false; armed = false; n = 0; lastAt = 0; brkAtt = att; brkAtk = atk; brkAt = t; nBreaks++;
     logf("GUARD BREAK: your guard broke - enemy %p's attack goes through the block (breaks so far %llu)", (void *)att, (unsigned long long)nBreaks); return true; }
@@ -13440,8 +14254,30 @@ static bool parryTry(u8 *rec) {   // game thread, inside HitProc, an enemy's blo
     u8 *tg = *(u8 **)(rec + 0x48), *at = *(u8 **)(rec + 0x58); if (tg != hero || !at || at == hero || ((u64)at & 7) || !readable(at, 8)) return false;
     lastBlowAt = GetTickCount64(); gtr::blowLanded(at, lastBlowAt);   /* 29 Nov 22:40 (owner: "End combo protection when the blow lands or is blocked") */
     { const int oc = *(const int *)(rec + 0x40); if (oc>=9 && oc<=11 && (*(const u32 *)(rec+0x30)&0x4000)) { nativeDefenseEvidence(at,oc,lastBlowAt,"hit record"); }
-      if (oc == 9 || oc == 10 || oc == 11) { defAtt = at; defAt = lastBlowAt; fp::heightDefended(oc); if (oc != 9) gtr::comboEndByParry(at); } else { hitAtt = at; hitAt = lastBlowAt; } }   // 0.18.98 the blow itself was blocked / parried (the outcome engine's code in the record)
-    if (at == swAtt && GetTickCount64() < swUntil) { nSwallowed++; return true; }   // 0.18.64 the same swing again: already defended
+      if (oc == 9 || oc == 10 || oc == 11) { defAtt = at; defAt = lastBlowAt; fp::heightDefended(oc); if (oc != 9 && !adultBladeDefense(at)) gtr::comboEndByParry(at); } else { hitAtt = at; hitAt = lastBlowAt; } }   // 0.18.98 the blow itself was blocked / parried (the outcome engine's code in the record)
+    // Consecutive combo blows can arrive inside swallowMs. A suppressed
+    // duplicate must be the same damage record on the same incoming swing.
+    const bool precise=adultBladeDefense(at);
+    u64 key=0;
+    const int currentKind=precise?gtr::kindOf(at,&key):-1;
+    struct Receipt {
+        adult_intercept::Swing swing{};
+        u64 damage=0,scene=0;
+        bool matches(const Receipt& r)const{
+            return damage && damage==r.damage && scene==r.scene && swing.same(r.swing);
+        }
+    };
+    static Receipt guarded;
+    const Receipt incoming=precise?Receipt{incomingSwing(at,key,lastBlowAt),
+        *(const u64 *)(rec+0x80),fp::rigEpoch.load()}:Receipt{};
+    // An outcome already committed by the game stands. Do not turn a
+    // fresh damaging record into a block (including Classic's same-actor
+    // swallow window) while a repeated flail is crossing the weapon.
+    if (!g_playFlat && fp::rigKind.load()==655 && !g_mythStandoff.load() &&
+        combat_style::oscillating(qpcMs()) &&
+        (rdF(rec+0xE0)>0.f || rdF(rec+0xE4)>0.f || rdF(rec+0xEC)>0.f) &&
+        !(precise && at==swAtt && lastBlowAt<swUntil && guarded.matches(incoming)))return false;
+    if (at == swAtt && (combat_style::classic()?GetTickCount64():lastBlowAt) < swUntil && (!precise || guarded.matches(incoming))) { nSwallowed++; return true; }
     if (ppend.on) return false;
     const int ca = fp::classId(at); if (ca != 14 && ca != 16) return false;
     regNote(at, true, lastBlowAt);   // Same time as the receipt, even if first registration crossed a clock tick.
@@ -13458,40 +14294,91 @@ static bool parryTry(u8 *rec) {   // game thread, inside HitProc, an enemy's blo
     const float *L = (const float *)(rec + 0x90); melee::V3 P = melee::v3(hp3[0], hp3[1], hp3[2] + 120.0f);
     if (std::isfinite(L[0] + L[1] + L[2])) { const float dx = L[0] - hp3[0], dy = L[1] - hp3[1], dz = L[2] - hp3[2]; if (dx * dx + dy * dy + dz * dz < 300.0f * 300.0f) P = melee::v3(L[0], L[1], L[2]); }
     melee::V3 J0 = A, J1 = P; bool viaBlade = false;
+    const bool recZero = rdF(rec + 0xE0) <= 0.0f && rdF(rec + 0xE4) <= 0.0f && rdF(rec + 0xEC) <= 0.0f;
+    parry::Result r;
+    u64 separatedGuardKey=0;
+    if(precise && !recZero){
+        // A damaging record can only become an ordinary block on the same
+        // live evidence as the outcome hook. No old clash or line history.
+        if(!incoming.swing.first){noteGuardMiss(at,key,"no live attack");return false;}
+        if(!combat_policy::blockFallback(1,0,currentKind)){noteGuardMiss(at,key,currentKind==1?"parry only":currentKind==2?"unblockable and unparryable":"not verified normal",{},incoming.swing.first,lastBlowAt);return false;}
+        if(!gtr::adultGuardView(at)){noteGuardMiss(at,key,"outside view",{},incoming.swing.first,lastBlowAt);return false;}
+        const auto steel=adultIntercept(at,key,lastBlowAt,true);
+        const bool joint=steel.junction && !steel.stopsBlow() && !steel.preciseFollowAt;
+        const bool direct=steel.stopsBlow() || steel.preciseFollowAt || joint;
+        const bool target=gtr::guardImpactTarget(at,lastBlowAt,steel);
+        // A verified crossing sometimes receives 10/11 on repeated Contact
+        // queries, but only a damaging HitProc instead of a native reaction.
+        // At most one ordinary guard, never a parry, even for an offered 11.
+        const bool carried=!direct && target && incoming.damage &&
+            gtr::takeSeparatedGuard(at,lastBlowAt,incoming.swing,steel);
+        const auto extra=target && !direct && !carried && incoming.damage ?
+            supplementaryGuard(incoming.swing,steel):impact_guard::Stop{};
+        if(!target || (!direct && !carried && !extra.at)){
+            if(target && combat_style::failedDefenseProtection && adult_intercept::MissedGuard::active)
+                adult_intercept::MissedGuard::active->observe(incoming.swing,steel,lastBlowAt,
+                                                            incoming.scene,g_renderEpoch.load());
+            noteGuardMiss(at,key,!target?"other target":"no current guard",steel,incoming.swing.first,lastBlowAt);
+            nParryMissed++;return false;
+        }
+        // The extra stationary width is resolved only on a damaging record.
+        // A speculative 9 would freeze an otherwise perfect later intercept.
+        // The first real grip or side crossing can also arrive here,
+        // after the last native query missed. It still costs guard.
+        const bool late=(extra.at || carried || joint || steel.hilt || steel.outer || steel.acrossAt) &&
+            !grd::countedAtQuery(at,key,incoming.swing.first);
+        if((late || (!steel.held && !steel.preciseFollowAt && steel.nearGuard)) &&
+           grd::spendNow(at,key))return false;
+        r.kind=parry::BLOCK;r.distCm=extra.at?extra.gap:joint?fminf(steel.hiltGapCm,steel.gapCm):carried?steel.gapCm:steel.preciseFollowAt?steel.preciseFollowCm:steel.distanceCm;viaBlade=extra.at || steel.weaponKnown;
+        // Keep the attack ID for this deferred guard. Otherwise the generic
+        // duplicate filter can merge two different blows of the same combo.
+        if(extra.at || carried || joint)separatedGuardKey=key;
+        if(joint && parryShow)logf("GUARD: live blade/hilt junction for enemy %p attack %016llx, blade %.1f grip %.1f cm, block only",
+            (void*)at,(unsigned long long)key,steel.gapCm,steel.hiltGapCm);
+        if(carried)logf("GUARD: separated steel for enemy %p attack %016llx, query +%llu ms, requesting block only",
+            (void*)at,(unsigned long long)key,(unsigned long long)(lastBlowAt-incoming.swing.first));
+    } else {
     if (parryBladeMode) { if (ca == 14 && enemyBlade(at, J0, J1)) { viaBlade = true; nBladeFound++; } else { J0 = A; J1 = P; nBladeMissing++; } }
-    parry::Result r = parry::judge(bladeHist, qn, J0, J1, pcfg);
+    r = parry::judge(bladeHist, qn, J0, J1, pcfg);
     const bool clashed = at == clashAtt && GetTickCount64() - clashAt < (u64)clashMs && clashSpd >= clashParrySpd;   // 0.18.71 your blade met its weapon just before: a parry (0.19.49: a moving blade only)
-    if (clashed) { r.kind = parry::DEFLECT; if (r.distCm > pcfg.tolCm) r.distCm = pcfg.tolCm; clashAtt = nullptr; logf("PARRY: its weapon met your blade %llu ms before the blow -> PARRY", (unsigned long long)(GetTickCount64() - clashAt)); }
+    if (clashed) { r.kind = parry::DEFLECT; if (r.distCm > pcfg.tolCm) r.distCm = pcfg.tolCm; clashAtt = nullptr; logf("PARRY: weapon clash %llu ms before the blow (motion evidence only)", (unsigned long long)(GetTickCount64() - clashAt)); }
     else if (pcfg.mode == 2 && r.kind != parry::NONE) {   // 0.18.71 the motion from your controller in the room (see xtMotion)
         float net = 0, path = 0, avg = 0; if (xtMotion(qn, pcfg.parryMs * pcfg.perfectMult, net, path, avg)) { r.travelCm = path; r.speed = avg; r.enteredMs = net;
             r.kind = (net >= parryNetCm && path >= pcfg.minTravelCm) ? parry::DEFLECT : parry::BLOCK; }
         else { r.kind = parry::BLOCK; r.travelCm = r.speed = r.enteredMs = 0; } }   // 0.18.72 no controller motion data = a block (never a parry by the noisy world history)
     if (parryBladeMode && parryShow) logf("PARRY: %s", viaBlade ? "the enemy's weapon found (hand + forearm) - blade against blade" : "the enemy's weapon not found - the blow's line instead");
     if (!r.kind) { if (parryShow && r.distCm < pcfg.tolCm * 2.5f) logf("PARRY: no contact - the blade passed %.0f cm from the blow's line (tolerance %.0f cm)", r.distCm, pcfg.tolCm); nParryMissed++; return false; }
+    }
     const int n = *(int *)(rec + 0xF8); u64 *tp = *(u64 **)(rec + 0xF0); if (n < 0 || n > 32 || (n && (!tp || !readable(tp, (size_t)n * 8)))) return false;
     // 0.18.72 (session 26: a gold parry, then a spearman's blow 0.3 s later "went to the game" with the guard up - the game did not guard it,
     // Jin was hit, health put back, but the damage effects showed): a blow is handed to the game only when its RECORD already carries no
     // damage (+0xE0 / +0xE4 / +0xEC <= 0 - the attacker's side guarded it: the game's own block); any other blow on the blade the mod defends
-    const bool recZero = rdF(rec + 0xE0) <= 0.0f && rdF(rec + 0xE4) <= 0.0f && rdF(rec + 0xEC) <= 0.0f;
-    if (parryEngine == 5 && grd::breakingAtt(at)) { logf("PARRY: enemy %p's attack broke your guard - it lands", (void *)at); return false; }   // 0.19.47 guard break: no fallback guard either
+    if (parryEngine == 5 && grd::breakingAtt(at,precise?key:0)) { logf("PARRY: enemy %p's attack broke your guard - it lands", (void *)at); return false; }   // 0.19.47 guard break: no fallback guard either
     if (parryEngine == 5) {   // 0.18.80 parry_engine = outcome: the game already decided at the contact (our block / parry outcome first)
-        if (recZero) { const u64 t = GetTickCount64(); swAtt = at; swUntil = t + (u64)swallowMs; defAtt = at; defAt = t; hybKind = 3; fp::heightDefended(9); return true; }   // guarded by the game: it takes the blow
-        const int ak = gtr::kindOf(at, nullptr);   // not guarded there: an unblockable attack meets the blade - its own rule, unless a parry of a blue one
+        if (recZero) {
+            const int oc=*(const int *)(rec+0x40);
+            guarded=oc>=9 && oc<=11 && (*(const u32 *)(rec+0x30)&0x4000) ? incoming : Receipt{};
+            const u64 t = GetTickCount64(); swAtt = at; swUntil = t + (u64)swallowMs; defAtt = at; defAt = t; hybKind = 3; fp::heightDefended(9); return true; }   // guarded by the game: it takes the blow
+        const int ak = precise ? currentKind : gtr::kindOf(at, nullptr);
         if (!combat_policy::blockFallback(1,0,ak)) {   // Unknown is not permission to invent a block after the native outcome rejected it.
             if (parryShow) logf("PARRY: contact %.0f cm, %s - %s attack: no fallback block", r.distCm, r.kind == parry::DEFLECT ? "a failed parry (the game did not parry it)" : "a block", ak == 2 ? "RED" : ak == 1 ? "BLUE" : "unclassified"); return false; } }
     if (parryEngine == 3 && gaOn && recZero) {   // 0.18.70 the game's guard is up: the game blocks it (its spark / sound); the mod checks
         const u64 t = GetTickCount64(); swAtt = at; swUntil = t + (u64)swallowMs; nParry[r.kind]++; defAtt = at; defAt = t; hybKind = 3; fp::heightDefended(9); return true; }
     if (parryEngine >= 1) {   // 0.18.64 the mod's own defence (2 = hybrid: handed to the game guarded, 0.18.67; 3 = guard, the guard not up yet)
+        guarded=incoming;
         const u64 t = GetTickCount64(); swAtt = at; swUntil = t + (u64)swallowMs; nParry[r.kind]++; defAtt = at; defAt = t; fp::heightDefended(r.kind == parry::DEFLECT ? 10 : 9); if (r.kind == parry::DEFLECT) gtr::comboEndByParry(at);
         // 0.19.28 (owner, v48: "I kept getting the gold vignette ... but the enemy didn't react at all"): with parry_engine = outcome a blow that
         // reaches here was NOT parried by the game at its contact - the mod only guards it (no stagger), so it is shown and felt as a BLOCK
-        const bool par = r.kind == parry::DEFLECT && parryEngine != 5; if (par && parryStaggerOn) { staggerAt = at; staggerDue = t; } if (!par) { chip(hero, "blocked by your blade"); grd::onBlock(at, 0, "the mod's guard"); }
+        const bool par = r.kind == parry::DEFLECT && parryEngine != 5; if (par && parryStaggerOn) { staggerAt = at; staggerDue = t; } if (!par) { chip(hero, "blocked by your blade"); grd::onBlock(at, separatedGuardKey, "the mod's guard"); }
         hapx::play(par ? hapx::PARRY : hapx::BLOCK, parryRumble);   // 0.18.72 distinct block / parry haptics
         sfx::event(par ? 2 : 1, par ? 1.0f : 0.7f); if (parryEngine == 2) hybKind = par ? 2 : 1;
         if (parryEngine == 4 || parryEngine == 5) {   // 0.18.76 parry_engine = signal (and outcome's fallback) (flat session 28, Ctrl+Shift+B: these two record fields made the game GUARD 16 of 16 blows
             // with no block pressed - composed 0x03800000, no damage): the blow goes to the game as a GUARDED one instead of being dropped
             if (sigFull) { *(int *)(rec + 0x34) = -1; *(u32 *)(rec + 0x3C) |= 1u; *(int *)(rec + 0x40) = 9; *(float *)(rec + 0xE0) = 0.0f; } else { *(int *)(rec + 0x34) = -1; *(float *)(rec + 0xE0) = 0.0f; } hybKind = 4; }
-        if (parryShow) logf("PARRY: contact %.0f cm from the %s; your blade's tip moved %.0f cm (path), %.1f m/s average, %.0f cm net in the parry window -> %s by the mod (the blow not applied to Jin%s; its swing ignored for %d ms)",
+        if(precise && !recZero && parryShow)
+            logf("PARRY: enemy %p attack %016llx impact guard %.1f cm from %s -> BLOCK only, no motion grade at damage callback",
+                 (void*)at,(unsigned long long)key,r.distCm,viaBlade?"weapon":"blow line");
+        else if (parryShow) logf("PARRY: contact %.0f cm from the %s; your blade's tip moved %.0f cm (path), %.1f m/s average, %.0f cm net in the parry window -> %s by the mod (the blow not applied to Jin%s; its swing ignored for %d ms)",
                             r.distCm, viaBlade ? "enemy's weapon" : "blow's line", r.travelCm, r.speed, r.enteredMs, par ? "PARRY" : parryEngine == 5 ? "BLOCK (the game did not parry it at the contact: Jin only guards, no stagger)" : "BLOCK", par && parryStaggerOn ? ", the attacker staggered" : "", swallowMs);
         return true; }
     // 0.18.63 (review): the draw is a toggle - asked only for a blow that met the blade, and never within 2.5 s of the last draw request
@@ -13740,11 +14627,11 @@ static u64 defKey(u64 d) { u64 k = 0; if (d && !(d & 7) && readable((void *)(d +
 static void keyPath(wchar_t *p) { swprintf(p, MAX_PATH, L"%ls\\gotvr_melee_attacks.txt", g_dir); }
 static void loadKeys() { if (keysLoaded) return; keysLoaded = true; wchar_t path[MAX_PATH]; keyPath(path); FILE *f = _wfopen(path, L"r"); if (!f) { logf("WIND-UP: no saved melee attacks yet (%ls) - they are learned this session and saved", path); return; }
     char ln[64]; int n = 0; while (fgets(ln, sizeof ln, f) && n < 512) { unsigned long long v = 0; if (sscanf(ln, "%llx", &v) == 1 && v > 0xFFFFFFFFull) meleeKey[n++] = (u64)v; } fclose(f); nMeleeKey = n; nKeyLoaded = n;
-    logf("WIND-UP: %d melee attack types loaded from %ls - their wind-ups are protected from the start", n, path); }
+    logf("WIND-UP: %d melee attack types loaded from %ls - timing and combo rules checked at contact", n, path); }
 static bool keyKnown(u64 k) { if (!k) return false; const int n = nMeleeKey.load(); for (int i = 0; i < n; i++) if (meleeKey[i] == k) return true; return false; }
 static void addDefPtr(u64 d) { AcquireSRWLockExclusive(&mdLock); const int n = nMeleeDef.load(); bool have = false; for (int i = 0; i < n; i++) if (meleeDef[i] == d) have = true; if (!have && n < 128) { meleeDef[n] = d; nMeleeDef = n + 1; } ReleaseSRWLockExclusive(&mdLock); }
 static bool isMeleeDef(u64 d) { if (!d) return false; bool r = false; AcquireSRWLockShared(&mdLock); for (int i = 0; i < nMeleeDef.load(); i++) if (meleeDef[i] == d) { r = true; break; } ReleaseSRWLockShared(&mdLock);
-    if (r) return true; loadKeys(); const u64 k = defKey(d); if (keyKnown(k)) { addDefPtr(d); nKeyMatches++; static int told = 0; if (told++ < 20) logf("WIND-UP: attack definition %p (id %016llx) is a saved melee attack - protected", (void *)d, (unsigned long long)k); return true; }
+    if (r) return true; loadKeys(); const u64 k = defKey(d); if (keyKnown(k)) { addDefPtr(d); nKeyMatches++; static int told = 0; if (told++ < 20) logf("WIND-UP: attack definition %p (id %016llx) is a saved melee attack", (void *)d, (unsigned long long)k); return true; }
     return false; }
 static bool learnMeleeDef(u64 d) { if (!d || isMeleeDef(d)) return false; addDefPtr(d); const u64 k = defKey(d);
     if (k && !keyKnown(k)) { const int n = nMeleeKey.load(); if (n < 512) { meleeKey[n] = k; nMeleeKey = n + 1; } wchar_t path[MAX_PATH]; keyPath(path); FILE *f = _wfopen(path, L"a"); if (f) { fprintf(f, "%016llx\n", (unsigned long long)k); fclose(f); } }
@@ -13801,20 +14688,13 @@ static void note(u8 *own, bool seen, int prevSt, u64 prevAt, u64 t) {   // any t
     if (!on) return; AcquireSRWLockExclusive(&qLock); if (nq < 16) q[nq++] = {own, seen, prevSt, prevAt, t}; ReleaseSRWLockExclusive(&qLock); }
 static void emit(float relDeg) { if (!S) return; S->atkDirDeg = relDeg; S->atkAmp = amp; MemoryBarrier(); InterlockedIncrement(&S->atkSeq); nSent++; }
 static bool knownFoe(const u8 *own) { if (!own) return false; for (int r = 0; r < NR; r++) if (reg[r] == own && regHostile[r]) return true; return false; }   // 0.22.33 in a fight with Jin
+#include "attack_warning_game.inc"
 static void tick() {   // game thread
     { static u64 lt = 0, l0 = ~0ull; const u64 t5 = GetTickCount64(), k0 = nSent.load() + nCombo.load() * 3 + nFront.load() * 7 + nFar.load() * 11 + nNotFoe.load() * 13;
       if (t5 - lt >= 5000) { lt = t5; if (k0 != l0) { l0 = k0; logf("   AFLASH/total: silver flashes sent %llu | skipped: a combo's next blow %llu, in front of you %llu, too far %llu, not a known foe %llu (fx_attack_flash %d)", (unsigned long long)nSent.load(), (unsigned long long)nCombo.load(), (unsigned long long)nFront.load(), (unsigned long long)nFar.load(), (unsigned long long)nNotFoe.load(), on); } } }   // 0.22.33
     Pend p[16]; int n = 0; AcquireSRWLockExclusive(&qLock); n = nq; memcpy(p, q, sizeof(Pend) * (size_t)n); nq = 0; ReleaseSRWLockExclusive(&qLock);
-    if (!n || !on || !S || !vrin::headYawOk.load()) return; u8 *hr = fp::heroPtr(); const float s = g_cfg.unitsPerM * 0.01f; if (!hr || !(s > 0.0f)) return;
-    for (int i = 0; i < n; i++) { u8 *own = p[i].own; const int c = clsOf(own); if (own == hr || (c != 14 && c != 16)) continue;
-        // 0.22.33 (owner: "the silver screen effect isn't playing at all"; no ATTACK FLASH line in any run since 0.22.28): the attitude query answers "hostile"
-        // for few enemies (9 of 266 known foes in the logs were hostile by attitude) - an enemy already in a fight with Jin (the strike registry's hostile) counts too
-        const bool foe = attitude(own, hr) == 2 || knownFoe(own);
-        if (!foe) { nNotFoe++; continue; }   // allies' / unknown attitudes: no flash (fail closed)
-        float a[3], b[3]; if (!rdF3(own, a) || !rdF3(hr, b)) continue; const float dx = a[0] - b[0], dy = a[1] - b[1], dm = sqrtf(dx * dx + dy * dy) / s * 0.01f;
-        float rel = atan2f(dy, dx) * 57.2957795f - vrin::headYawNow.load(); while (rel > 180) rel -= 360; while (rel < -180) rel += 360;
-        const int j = judge(p[i].seen, p[i].prevSt, p[i].prevAt, p[i].t, rel, dm); if (j == AF_COMBO) nCombo++; else if (j == AF_FRONT) nFront++; else if (j == AF_FAR) nFar++; if (j != AF_SEND) continue; emit(rel);
-        const u64 k = nSent.load(); if (k <= 20 || k % 20 == 0) logf("ATTACK FLASH: enemy %p winds up %.0f deg %s of your view, %.1f m away -> silver flash (%llu sent; skipped: combo %llu, in front %llu, far %llu, not hostile %llu)", (void *)own, fabsf(rel), rel > 0 ? "left" : "right", dm, (unsigned long long)k, (unsigned long long)nCombo.load(), (unsigned long long)nFront.load(), (unsigned long long)nFar.load(), (unsigned long long)nNotFoe.load()); } }
+    track(p,n);
+}
 } // namespace aflash
 static void phSet(u8 *own, int st, u8 *io = nullptr) { const u64 t = GetTickCount64(); float d0 = -1.0f; const u64 def = st == 1 && io && readable(io + 0x580, 8) ? *(const u64 *)(io + 0x580) : 0;
     if (st == 1 && !g_playFlat) startAttackWindup(own,t);
@@ -13842,7 +14722,7 @@ static u64 attackOccurrence(u8 *own) {
 // 0.22.226 (owner 2026-11-12: "make sure a parry/perfect parry ends a combo in the mod"): you parried / perfect-parried this enemy's blow - its combo is over now (no
 // combo protection for the rest of this attack) and its next wind-up is a new attack. A block does not end a combo.
 static std::atomic<u64> nComboParryEnd{0};
-static void comboEndByParry(u8 *own) { if (!own) return; bool was = false; AcquireSRWLockExclusive(&phLock); for (int i = 0; i < 32; i++) if (ph[i].own == own) { was = ph[i].combo; ph[i].combo = false; ph[i].parryEnd = true; break; } ReleaseSRWLockExclusive(&phLock);
+static void comboEndByParry(u8 *own,u64 occurrence) { if (!own) return; bool was = false; AcquireSRWLockExclusive(&phLock); for (int i = 0; i < 32; i++) if (ph[i].own == own && (!occurrence || ph[i].occurrence==occurrence)) { was = ph[i].combo; ph[i].combo = false; ph[i].parryEnd = true; break; } ReleaseSRWLockExclusive(&phLock);
     const u64 n = ++nComboParryEnd; if (n <= 40) logf("COMBO: your parry of %p ends its combo%s - its next wind-up is a new attack (%llu so far)", (void *)own, was ? " (it was protected as one)" : "", (unsigned long long)n); }
 static bool comboOf(u8 *own) {   // 0.22.174 its current attack (wind-up / strike) is a combo's next blow
     const u64 t = GetTickCount64(); bool r = false; AcquireSRWLockShared(&phLock);
@@ -14064,6 +14944,37 @@ static u64 retainedOwnMs() {
 }
 static std::atomic<u64> retainedDrawAt{0};
 static std::atomic<float> retainedDrawYaw{0.0f};
+// A delayed clean-swipe can run long after our blade went home. Only the
+// actual mod-requested native stow and its retained walk own this interval.
+// A secondary recovery action may change the last launch hash mid-swipe.
+static bool neutralSheathMotion(u8* hero,u64 now) {
+    const u64 id=activeNativeDrawId.load();
+    if(id!=kNativeCleanSheathAction && id!=kNativeSheathAction)return false;
+    const auto action=activeNativeDrawAction.load();
+    const auto motion=retainedDrawMotion.load();
+    const u64 kept=retainedDrawAt.load(),launch=activeNativeDrawAt.load();
+    if(!hero || !motion || !action || retainedDrawAction.load()!=action ||
+       !combat_policy::recent(now,kept,retainedOwnMs()) ||
+       !combat_policy::recent(kept,g_modeDrawAt.load(),25) ||
+       !combat_policy::recent(kept,launch,100) ||
+       !combat_policy::recent(launch,g_physicalSheathRequestAt.load(),400) ||
+       g_jinMode.load()!=16 || fp::rigKind.load()!=655 || !g_sheathedAt.load() ||
+       g_vrKatanaDrawn.load() || g_playFlat || g_cfg.xr!=4 || vrin::manualThird() ||
+       fp::ridingNow.load() || g_flatRender.load() || g_cineCur.load() || g_gameCamView.load() ||
+       activityBody() || !shade::gameplayNow() || g_freezeNow.load() || g_zPhase.load()==1 ||
+       !combat_policy::recent(now,vrin::stickSampleAt.load(),100) ||
+       !(vrin::stickMag.load()<=.001f) || now<vrin::rsDriveUntil.load() ||
+       now<vrin::lungeUntil.load() || vrin::padOutLX.load() || vrin::padOutLY.load())return false;
+    return hero==fp::heroPtr() && readable(motion+0x38,sizeof(u8*)) && *(u8**)(motion+0x38)==hero;
+}
+
+// The walking object an action of ours kept alive, until the game itself ends
+// it. This outlives retainedDraw*: it grants no control over a live action, it
+// only keeps the leftover request from walking Jin when nobody asks for it.
+static std::atomic<u8 *> keptWalkMotion{nullptr};
+static std::atomic<u64> keptWalkEpoch{0}, nKeptWalkStops{0};
+static std::atomic<bool> keptWalkTold{false};
+
 static std::atomic<bool> nativeDrawInputEnabled{false}, nativeDrawInputReady{false};
 static thread_local combat_policy::MoveRequest nativeDrawInput;
 #ifdef GOTVR_ISOLATED_VR_TEST
@@ -14083,6 +14994,7 @@ static bool useNativeDrawInput() {
 }
 
 static void hKatanaMotionDeactivate(u8 *motion) {
+    if(motion && motion==keptWalkMotion.load())keptWalkMotion.store(nullptr); // Set again below if this action keeps it.
     if(vrin::manualThird()){oMotionDeactivate(motion);return;}
     const u64 caller = (u64)__builtin_return_address(0) - (u64)g_base;
     if (motion && GetTickCount64() < vrin::bowTraceUntil.load() && readable(motion + 0x38, 0x2c) && *(u8 **)(motion + 0x38) == fp::heroPtr()) logf("BOW TRACE: +%llu ms Jin's motion %p (state %d) DEACTIVATED from rva 0x%llx", (unsigned long long)(GetTickCount64() - vrin::bowTraceFrom.load()), (void *)motion, *(const int *)(motion + 0x60), (unsigned long long)caller);   // 0.22.228 research
@@ -14098,10 +15010,17 @@ static void hKatanaMotionDeactivate(u8 *motion) {
         u8 *hero = fp::heroPtr();
         if (hero && *(u8 **)(motion + 0x38) == hero) {
             const int state = *(const int *)(motion + 0x60);
+            // A hidden redraw after a sprint can take ownership during the
+            // transition to idle (state 3). The stick may already be neutral.
+            // Keep the same native input consumer for that draw only. State 3
+            // is not a general walking state for lessons, bows or other actions.
+            const bool drawTransition = state==3 && activeNativeDrawId.load()==kNativeDrawAction &&
+                fp::rigKind.load()==655 && shade::gameplayNow() && !activityBody() && useNativeDrawInput();
+            const bool retainWalk = combat_policy::walkingMotionState(state) || drawTransition;
 #ifdef GOTVR_ISOLATED_VR_TEST
-            logf("KATANA MOTION: physical draw deactivation state=%d frame=%u retained_eligible=%d",state,frameCtr(),combat_policy::walkingMotionState(state));
+            logf("KATANA MOTION: physical draw deactivation state=%d frame=%u retained_eligible=%d",state,frameCtr(),retainWalk);
 #endif
-            if (combat_policy::walkingMotionState(state)) {
+            if (retainWalk) {
 #ifdef GOTVR_ISOLATED_VR_TEST
                 if (!testDrawRetention.load()) {
                     retainedDrawMotion = nullptr;
@@ -14117,7 +15036,10 @@ static void hKatanaMotionDeactivate(u8 *motion) {
                 retainedDrawAction = activeNativeDrawAction.load();
                 retainedDrawMotion = motion;
                 retainedDrawAt = GetTickCount64();
-                logf("KATANA MOTION: retained walking state %d on physical draw at frame=%u", state, frameCtr());
+                keptWalkEpoch = fp::rigEpoch.load(); keptWalkTold = false; keptWalkMotion = motion;
+                logf("KATANA MOTION: retained walking state %d on %s at frame=%u", state,
+                     activeNativeDrawId.load()==kNativeDrawAction?"physical draw":
+                     activeNativeDrawId.load()==kBowAction?"bow":"physical sheath",frameCtr());
                 return;
             }
         }
@@ -14136,6 +15058,50 @@ static void hKatanaMotionDeactivate(u8 *motion) {
 using FnWalkInput = u64 (*)(u8 *);
 static FnWalkInput oWalkInput = nullptr;
 
+// One consume of a kept walking object that no action of ours owns any more.
+static u64 keptWalkInput(u8 *motion, u64 caller) {
+    if (!motion || motion != keptWalkMotion.load()) return oWalkInput(motion);
+    const int mode = g_jinMode.load(); const u64 now = GetTickCount64();
+    const bool handoff = mode == 1 && combat_policy::recent(now, jinModeAt.load(), 100);
+    if (keptWalkEpoch.load() != fp::rigEpoch.load() || (mode == 1 && !handoff)) {
+        keptWalkMotion = nullptr;                         // another hero, or normal walking again
+        return oWalkInput(motion);
+    }
+    u8 *hero = fp::heroPtr();
+    if ((mode != 16 && !handoff) || caller != GV_RVA(0xC14B34) || vrin::manualThird() || g_playFlat || g_cfg.xr != 4
+        || fp::rigKind.load() == 634 || fp::ridingNow.load() || g_flatRender.load() || g_cineCur.load() || g_gameCamView.load()
+        || activityBody() || !shade::gameplayNow() || !hero || !readable(motion + 0x38, 0x144)
+        || *(u8 **)(motion + 0x38) != hero || motion[0x10C] != 1 || motion[0x10D] != 0)
+        return oWalkInput(motion);
+    auto *magnitude = (float *)(motion + 0x11C), *heading = (float *)(motion + 0x110), *fallback = (float *)(motion + 0x118);
+    const float m = *magnitude, h = *heading, f = *fallback;
+    const combat_policy::MoveRequest live = nativeDrawInput;
+    combat_policy::KeptWalkInput in;
+    in.kept = m; in.stick = vrin::stickMag.load(); in.handoff = handoff;
+    in.sampled = combat_policy::recent(now, vrin::stickSampleAt.load(), 100);
+    in.lost = !combat_policy::recent(now, vrin::stickSampleAt.load(), 250);
+    in.padMoving = vrin::padOutLX.load() || vrin::padOutLY.load();
+    in.assisted = now < vrin::rsDriveUntil.load() || now < vrin::lungeUntil.load();
+    // The same two-count handoff as an owned draw (native stereo counts both eyes).
+    in.live = useNativeDrawInput() && live.hero == (uintptr_t)hero && (u32)(frameCtr() - live.frame) <= 2u
+        && combat_policy::recent(now, live.ms, 100) && std::isfinite(live.magnitude) && std::isfinite(live.heading);
+    in.liveMagnitude = live.magnitude;
+    const auto use = combat_policy::keptWalk(in);
+    if (use == combat_policy::KeptWalk::Pass) return oWalkInput(motion);
+    if (use == combat_policy::KeptWalk::Neutral) {
+        *magnitude = 0.f;
+        if (!keptWalkTold.exchange(true)) {
+            const u64 n = ++nKeptWalkStops;
+            if (n <= 40 || n % 50 == 0) logf("WALK LEFTOVER: the stick is at rest and the game (mode %d) still held a walk of %.2f from before the draw / stow - not walked (%llu so far)", mode, m, (unsigned long long)n);
+        }
+    } else {
+        *magnitude = fminf(m, live.magnitude);            // never more than the walk that is already there
+        if (h == f) *heading = *fallback = live.heading;
+    }
+    const u64 result = oWalkInput(motion);
+    *magnitude = m; *heading = h; *fallback = f;
+    return result;
+}
 
 static thread_local parry_recovery_walk::WalkingSample adultWalking;
 static u64 hKatanaWalkInput(u8 *motion) {
@@ -14170,15 +15136,15 @@ static u64 hKatanaWalkInput(u8 *motion) {
             *amount=m;*heading=h;*fallback=f;return result;
         }
     }
+    const u64 caller = (u64)__builtin_return_address(0) - (u64)g_base;
     if (vrin::manualThird() || !motion || motion != retainedDrawMotion.load() || g_jinMode.load() != 16
         || !retainedDrawAction.load() || retainedDrawAction.load() != activeNativeDrawAction.load())
-        return oWalkInput(motion);
-    const u64 caller = (u64)__builtin_return_address(0) - (u64)g_base;
+        return keptWalkInput(motion, caller);
     const u64 now = GetTickCount64(), retained = retainedDrawAt.load();
     if (caller != GV_RVA(0xC14B34) || !combat_policy::recent(now, retained, retainedOwnMs())
         || !combat_policy::recent(retained, g_modeDrawAt.load(), 25)
         || !combat_policy::recent(now, vrin::stickSampleAt.load(), 100))
-        return oWalkInput(motion);
+        return keptWalkInput(motion, caller);
     u8 *hero = fp::heroPtr();
     if (!hero || !readable(motion + 0x38, 0x144) || *(u8 **)(motion + 0x38) != hero
         || motion[0x10C] != 1 || motion[0x10D] != 0)
@@ -14219,6 +15185,9 @@ static u64 hKatanaWalkInput(u8 *motion) {
     // for the whole draw, whatever the stick did. Now the bow's rule above is the draw's too.
     if (!nativeLive && useNativeDrawInput() && retainedDrawAction.load() && nativeDrawInput.hero == (uintptr_t)hero && (u32)(frameCtr() - nativeDrawInput.frame) <= 2u
         && combat_policy::recent(now, nativeDrawInput.ms, 100) && std::isfinite(nativeDrawInput.magnitude) && nativeDrawInput.magnitude >= 0.f && nativeDrawInput.magnitude <= 1.001f && std::isfinite(nativeDrawInput.heading)) nativeLive = true;
+    // Do not re-feed movement from a prior constrained tick on a neutral
+    // stow. The normal plan restores this descriptor immediately after use.
+    if(neutralSheathMotion(hero,now)){nativeLive=false;release=true;curve=false;steer=false;}
     const combat_policy::MoveRequest liveRequest = nativeDrawInput;
     const combat_policy::DrawInput plan = combat_policy::drawInput(native, nativeHeading, nativeFallback, nativeLive, liveRequest, steer, turn, release, curve);
     *magnitude = plan.magnitude; *heading = plan.heading; *fallbackHeading = plan.fallback;
@@ -14294,6 +15263,7 @@ static FnMoveRequest oMoveRequest = nullptr;
 using FnActionMotion = float *(*)(u8 *, u32 *, float *, float *, float *, float *);
 static FnActionMotion oActionMotion = nullptr;
 static thread_local u8 *drawRequestHero = nullptr;
+static thread_local u8 *idleStowHero = nullptr;
 static thread_local parry_recovery_walk::State recoveryWalk;
 static thread_local parry_recovery_walk::Step *recoverySubmit=nullptr;
 static thread_local parry_recovery_walk::WalkProbe *recoveryProbe=nullptr;
@@ -14426,6 +15396,20 @@ static float *hActionMotion(u8 *state, u32 *tag, float *delta, float *rotation,
                            float *velocity, float *angular) {
     float *result = oActionMotion(state, tag, delta, rotation, velocity, angular);
     const u64 caller = (u64)__builtin_return_address(0) - (u64)g_base;
+    if(idleStowHero && caller==GV_RVA(0x6A19FC) && state && delta && velocity){
+        u8* owner=nullptr;
+        if(gv_safe_copy(&owner,idleStowHero+0x2f8,sizeof owner) && owner==state &&
+           neutralSheathMotion(idleStowHero,GetTickCount64())){
+            static thread_local u64 reported=0;
+            const u64 at=activeNativeDrawAt.load();
+            if(reported!=at && (delta[0]!=0 || delta[1]!=0 || velocity[0]!=0 || velocity[1]!=0)){
+                reported=at;
+                logf("STOW: suppressed hidden planar animation at rest (delta %.4f,%.4f velocity %.3f,%.3f)",delta[0],delta[1],velocity[0],velocity[1]);
+            }
+            delta[0]=delta[1]=velocity[0]=velocity[1]=0.f;
+            return result;
+        }
+    }
     if(recoveryProbe && caller==GV_RVA(0x6A19FC))recoveryProbe->observe(state,delta,velocity);
     if(caller==GV_RVA(0x6A19FC) && practiceNormalWalkingHero && delta &&
        (delta[0]!=0.f||delta[1]!=0.f)){
@@ -14511,16 +15495,29 @@ static u64 hMoveRequest(u8 *request, u32 flags) {
     // Root reads belong only to the innermost dispatch. Even pass-through
     // requests can re-enter the reader for the same actor.
     struct ParentRequest {
-        u8* hero=drawRequestHero;
+        u8* hero=drawRequestHero; u8* stow=idleStowHero;
         parry_recovery_walk::Step* step=recoverySubmit;
         parry_recovery_walk::WalkProbe* probe=recoveryProbe;
-        ParentRequest(){drawRequestHero=nullptr;recoverySubmit=nullptr;recoveryProbe=nullptr;}
-        ~ParentRequest(){drawRequestHero=hero;recoverySubmit=step;recoveryProbe=probe;}
+        ParentRequest(){idleStowHero=nullptr;drawRequestHero=nullptr;recoverySubmit=nullptr;recoveryProbe=nullptr;}
+        ~ParentRequest(){idleStowHero=stow;drawRequestHero=hero;recoverySubmit=step;recoveryProbe=probe;}
     } parent;
     if(vrin::manualThird())return oMoveRequest(request,flags);
     const u64 caller = (u64)__builtin_return_address(0) - (u64)g_base;
     const bool draw = caller == GV_RVA(0xB1B2C6);
     const bool nativeWalk=caller==GV_RVA(0xC13CE2);
+    // Silence only the hidden action packet, never the walk/collision
+    // resolver. The existing scoped helper saves/restores XY at 20/40/60/80,
+    // leaving gravity, rotation, native collision and game outputs intact.
+    if(draw && request && g_jinMode.load()==16 && retainedDrawAction.load() &&
+       parry_recovery_walk::recoveryRequest(flags)){
+        u8* actor=nullptr;
+        if(gv_safe_copy(&actor,request,sizeof actor) && neutralSheathMotion(actor,GetTickCount64()) &&
+           readable(request,0x88)){
+            training_impact::RecoveryMovement planar(request);
+            idleStowHero=actor;
+            return oMoveRequest(request,flags);
+        }
+    }
     if(nativeWalk && request && fp::rigKind.load()==655 && g_jinMode.load()==16 && !recoveryFrozen() &&
        nativeTurnMeleeAt.load() && readable(request,sizeof(u8*)) && *(u8**)request==fp::heroPtr()){
         const u64 at=nativeTurnMeleeAt.load();
@@ -15210,7 +16207,46 @@ static float g_latchViewDeg = 90.0f;   /* 30 Nov 13:57 parry_latch_view_deg (rea
 static float viewOffDeg(u8 *att) {   // the attacker's angle from where your head looks (deg, 0 .. 180); -1 = not known
     float a3[3], h3[3]; u8 *hero = fp::heroPtr(); if (!att || !hero || !vrin::headYawOk.load() || !rdF3(att, a3) || !rdF3(hero, h3)) return -1.0f;
     float d = atan2f(a3[1] - h3[1], a3[0] - h3[0]) * 57.2957795f - vrin::headYawNow.load(); while (d > 180) d -= 360; while (d < -180) d += 360; return fabsf(d); }
-static int vrWant(u8 *att, int *code, u64 curAtk = 0) {   // 0 nothing, 1 block, 2 parry (*code 10 / 11)
+static bool adultGuardView(u8 *att){return parryViewDeg>=179.f || viewOffDeg(att)<=parryViewDeg;}
+// If a recent swing and a second hostile point at a different target,
+// both the speculative query and the later damage callback must see
+// transverse steel in front of Jin. A body-line estimate is not proof.
+static u8 *otherGuardTarget(u8 *att,u64 now,float off,const float *hero,float& nearest){
+    const u64 swing=g_lastSwingAt.load();
+    const float cm=g_cfg.unitsPerM*.01f;
+    if(!(off>15.f && cm>0.f) || (!swing && !combat_style::classic()) || now<swing || now-swing>=500)return nullptr;
+    const float yaw=vrin::headYawNow.load();
+    u8 *other=nullptr;
+    for(int i=0;i<NR;++i){
+        u8 *e=reg[i];float p[3];
+        if(!e || e==att || !alive(e) || fp::classId(e)!=14 || !hostile(i) || !rdF3(e,p))continue;
+        const float dx=p[0]-hero[0],dy=p[1]-hero[1];
+        if(sqrtf(dx*dx+dy*dy)/cm>400.f)continue;
+        float angle=atan2f(dy,dx)*57.2957795f-yaw;
+        while(angle>180)angle-=360;
+        while(angle< -180)angle+=360;
+        const float d=fabsf(angle);
+        if(d+10.f<off && (!other || d<nearest)){other=e;nearest=d;}
+    }
+    return other;
+}
+static bool centralGuard(const adult_intercept::Witness& w,bool impact){
+    // A real damage record supplies impact timing even if strikeStart
+    // was never published. A delayed guard still requires a measured
+    // crossing, uninterrupted coverage, and that same weapon coming in.
+    if(impact && w.valid && w.weaponKnown && !w.glanced && w.preciseFollowAt)return true;
+    return w.valid && w.weaponKnown && w.central && w.measured && w.held &&
+           !w.glanced && w.distanceCm>=0.f && w.distanceCm<=5.f &&
+           ((w.crossed && w.gapCm>=0.f && w.gapCm<=5.f) ||
+            (w.following && (impact || (w.crossed && w.ageMs<=28))));
+}
+static bool guardImpactTarget(u8 *att,u64 now,const adult_intercept::Witness& w){
+    if(parryViewDeg>=179.f || centralGuard(w,true))return true;
+    const float off=viewOffDeg(att);
+    float h[3],nearest=0;u8 *hero=fp::heroPtr();
+    return !(off>15.f && hero && rdF3(hero,h) && otherGuardTarget(att,now,off,h,nearest));
+}
+static int vrWant(u8 *att, int *code, u64 curAtk = 0, adult_intercept::Witness *observed=nullptr,bool *offTarget=nullptr) {   // 0 nothing, 1 block, 2 parry (*code 10 / 11)
     t_vrViewOff = 0.0f; const u64 now = GetTickCount64(); if (now - oz::heldAt.load() > 250) return 0;
     const bool lesson=fp::rigKind.load()==634;
     u64 incoming=0;
@@ -15220,20 +16256,28 @@ static int vrWant(u8 *att, int *code, u64 curAtk = 0) {   // 0 nothing, 1 block,
     // strike - an attack never classified at a wind-up, "unknown" - while Jin, at 1 health, was in the duel): during a standoff the game
     // alone judges the enemies' strikes (as in flat, where they cannot be parried); no block / parry is offered
     if (g_mythStandoff.load()) { static u64 nSoRef = 0; if (nSoRef++ % 50 == 0) logf("PARRY: a standoff is running - the game judges the enemy's strike (no block / parry offered)"); return 0; }
+    adult_intercept::Witness competing{};
     // 0.19.16 (owner: "sometimes I would go to strike one enemy but I would deflect another by accident - deflecting / blocking / parrying only
     // when you are looking at the enemy somewhat intentionally"): an attacker more than parry_view_deg from where your head looks is not defended
     if (att && parryViewDeg < 179.0f && vrin::headYawOk.load()) { float a3[3], h3[3]; u8 *hero = fp::heroPtr();
         if (hero && rdF3(att, a3) && rdF3(hero, h3)) { float d = atan2f(a3[1] - h3[1], a3[0] - h3[0]) * 57.2957795f - vrin::headYawNow.load(); while (d > 180) d -= 360; while (d < -180) d += 360;
             if (fabsf(d) > parryViewDeg) { t_vrViewOff = fabsf(d); const u64 n = nViewRefused++; if (n < 5 || n % 50 == 0) logf("PARRY: enemy %p is %.0f deg off your view - not defended (parry_view_deg %.0f)", (void *)att, fabsf(d), parryViewDeg); return 0; }
-            // 0.22.140 (owner: "I keep going to attack one enemy and randomly it parries another one that is attacking me, even though I can't even really see
-            // them"): while you swing, an attacker more than 15 deg off your view is not defended when another enemy within 4 m is nearer the middle of your
-            // view (by 10 deg) - your swing was at that one
-            if (fabsf(d) > 15.0f && now - g_lastSwingAt.load() < 500) { const float s = g_cfg.unitsPerM * 0.01f; u8 *other = nullptr; float od = 0.0f;
-                for (int i = 0; i < NR && s > 0.0f; i++) { u8 *e = reg[i]; if (!e || e == att || !alive(e) || fp::classId(e) != 14 || !hostile(i)) continue; float p[3]; if (!rdF3(e, p)) continue;
-                    const float dx = p[0] - h3[0], dy = p[1] - h3[1]; if (sqrtf(dx * dx + dy * dy) / s > 400.0f) continue;
-                    float a = atan2f(dy, dx) * 57.2957795f - vrin::headYawNow.load(); while (a > 180) a -= 360; while (a < -180) a += 360;
-                    if (fabsf(a) + 10.0f < fabsf(d) && (!other || fabsf(a) < od)) { other = e; od = fabsf(a); } }
-                if (other) { static u64 nOther = 0; if (nOther++ < 40) logf("PARRY: enemy %p is %.0f deg off your view while you swing at %p (%.0f deg) - not defended", (void *)att, fabsf(d), (void *)other, od); return 0; } } } }
+            float od=0;
+            if(u8 *other=otherGuardTarget(att,now,fabsf(d),h3,od)){
+                const u64 strike=adultBladeDefense(att)?strikeStart(att):0;
+                if(strike && now>=strike && now-strike<=400 && now-strike<=(u64)pcPhysMs){
+                    competing=adultIntercept(att,curAtk,now);
+                    if(observed)*observed=competing;
+                }
+                if(!centralGuard(competing,false) || competing.ageMs>now-strike){
+                    if(offTarget)*offTarget=true;
+                    static u64 nOther=0;
+                    if(nOther++<40) logf("PARRY: enemy %p is %.0f deg off your view while you swing at %p (%.0f deg) - not defended", (void *)att, fabsf(d), (void *)other, od);
+                    return 0;
+                }
+            }
+        }
+    }
     // 0.22.272 (owner, build 271: "perfect parry too easy now"; his log: within one attack a plain parry became a perfect one whenever the blades met again -
     // "began moving 125 ms before ... PERFECT (age 0)" - and the first contacts were perfect at 47 ms of a 57 ms window). parry_time_from_impact only: a perfect
     // parry is decided at the attack's first judged contact (a later one in the same attack cannot raise a parry to perfect) and its window is parry_impact_perfect_ms (40; 0.22.277 57)
@@ -15243,20 +16287,275 @@ static int vrWant(u8 *att, int *code, u64 curAtk = 0) {   // 0 nothing, 1 block,
     // starts?"; v67: nearly every window came from the attack's FIRST CONTACT frame - a spear overlaps Jin from its wind-up on - and the strike
     // start was seen only 3 times): the window is now the contact itself - a parry when your blade's movement began at most
     // parry_intercept_lead_ms before this contact (the blow lands on one of these contacts, and a parry the game takes is kept to it)
-    (void)curAtk; const u64 winStart = icpt::on ? now : 0;
+    const u64 winStart = icpt::on ? now : 0;
     auto pick = [&](u64 age) {   // 0.19.57 timed intercept: a parry only for a movement begun near the window's start, else a block
         if(lesson&&training_defense::outgoingStroke(incoming,icpt::trk.moving?icpt::trk.moveStart:0,
                g_lastSwingBeganTick.load(),g_lastSwingAt.load(),now,icpt::leadMs))return 0;
         if (!icpt::on) return pick0(age);
-        if (icpt::timed(icpt::trk, winStart, icpt::leadMs, icpt::lateMs)) { const long long lead = (long long)winStart - (long long)icpt::trk.moveStart; const int pc = icpt::parryCode(lead, icpt::perfectLeadMs);
-            const u64 nt = icpt::nTimed++; if (nt < 20 || nt % 20 == 0) logf("PARRY: timed intercept - your blade began moving %lld ms %s its blade met yours (%s) -> a %s (age %llu ms; perfect within %d ms)", llabs(lead), lead >= 0 ? "before" : "after", "this contact", age <= (u64)(g_parryImpact ? g_impactPerfectMs : oz::perfectMs) ? "PERFECT PARRY" : "PARRY", (unsigned long long)age, g_parryImpact ? g_impactPerfectMs : oz::perfectMs);   /* 0.22.277 the window that decides (was: the legacy one's) */
-            (void)pc; return pick0(age); }
+        if (icpt::timed(icpt::trk, winStart, icpt::leadMs, icpt::lateMs)) {
+            const long long lead = (long long)winStart - (long long)icpt::trk.moveStart;
+            const int want=pick0(age);
+            const u64 nt = icpt::nTimed++;
+            if (nt < 20 || nt % 20 == 0)
+                logf("PARRY QUERY: movement lead %lld ms, age %llu ms, perfect window %d ms, candidate %d before latch and native decision",
+                     lead,(unsigned long long)age,g_parryImpact?g_impactPerfectMs:oz::perfectMs,*code);
+            return want; }
         const u64 n = icpt::nRefused++; if (n < 10 || n % 20 == 0) { const long long ago = icpt::trk.moving ? (long long)winStart - (long long)icpt::trk.moveStart : -1;
             { u64 sw = 0; phase(att, &sw); const u64 ss = att ? strikeStart(att) : 0; logf("PARRY: timed intercept at this contact (%s; the strike began %lld ms ago, the wind-up %llu ms ago)", ss ? "its strike seen" : "no strike seen", ss ? (long long)(now - ss) : -1LL, (unsigned long long)sw); }
-            if (ago >= 0) logf("PARRY: timed intercept - your blade had been moving %lld ms when its blade met yours (a parry needs %d ms or less) -> a BLOCK", ago, icpt::leadMs);
-            else if (icpt::trk.moving) logf("PARRY: timed intercept - your blade began moving %lld ms after the enemy's parry window opened (a parry needs %d ms or less) -> a BLOCK", -ago, icpt::lateMs);
-            else logf("PARRY: timed intercept - your blade was not moving at the enemy's parry window -> a BLOCK"); }
+            if (ago >= 0) logf("PARRY QUERY: hand started %lld ms early (limit %d ms), block candidate", ago, icpt::leadMs);
+            else if (icpt::trk.moving) logf("PARRY QUERY: hand started %lld ms late (limit %d ms), block candidate", -ago, icpt::lateMs);
+            else logf("PARRY QUERY: no current movement on the hand timer, block candidate"); }
         return 1; };
+    if(adultBladeDefense(att)){
+        // A peak speed from a prior clash and a minimum distance anywhere
+        // in the old blade history do not establish an intercept now.
+        const auto steel=competing.valid?competing:adultIntercept(att,curAtk,now);
+        if(observed)*observed=steel;
+        const auto decline=[&](const char *why){
+            if(observed)observed->queryReason=why;
+            return steel.held?1:0;
+        };
+        if(!steel.valid)return 0;
+        const auto motion=readAdultParryMotion();
+        const u64 sampleNow=qpcMs(),first=firstAttackQuery(att,curAtk,now);
+        if(observed){
+            // Reuse the exact decision sample in the bounded query log.
+            // A missing, unrelated or old sample has age -1.
+            observed->pairedPose=steel.chain==motion.chain && steel.sample==motion.stamp.sample;
+            if(observed->pairedPose){
+                const auto age=[&](u64 t){return adult_parry::recent(sampleNow,t,1000)?int(sampleNow-t):-1;};
+                observed->driveAge=age(motion.drive);
+                observed->tipAge=age(motion.blade>motion.burst?motion.blade:motion.burst);
+                observed->activeGrip=motion.driven(steel.sample,sampleNow);
+                observed->measuredGrip=motion.aligned;
+            }
+        }
+        // A shallow static blade still slides. A timed strike across an
+        // incoming weapon has different geometry. Use only the paired
+        // weapon sweep for this, never a clash, hilt or chest-line proxy.
+        if(first && now>=first && steel.glanced && steel.redirectAt && !competing.valid &&
+           steel.pairedWeapon && steel.chain==motion.chain && steel.redirectSpeed>=icpt::moveSpeed &&
+           icpt::on && !vrParryCode && motion.shortTip && motion.aligned &&
+           motion.driven(steel.sample,sampleNow) && adult_parry::recent(sampleNow,motion.observed,16) &&
+           adult_parry::recent(sampleNow,steel.redirectAt,adult_parry::freshMs)){
+            const u64 age=sampleNow-steel.redirectAt;
+            u64 windup=0,key=0;
+            const int kind=kindOf(att,&key);
+            if((kind==0 || kind==1) && key==curAtk && phase(att,nullptr,nullptr,nullptr,&windup) &&
+               windup && now>=windup && now-windup+1>=age && now-first+1>=age &&
+               motion.driveTick>=windup && motion.previousPose && steel.redirectAt+1>=motion.previousPose &&
+               (icpt::timed(icpt::trk,winStart,icpt::leadMs,icpt::lateMs) ||
+                (!icpt::trk.moving && motion.handBeganTick>windup &&
+                 adult_parry::recent(now,motion.handBeganTick,(u64)icpt::leadMs)))){
+                if(observed){observed->redirect=true;observed->redirectAgeMs=age;}
+                *code=10;return 2;
+            }
+        }
+        if(first && now>=first && !steel.glanced && steel.chain==motion.chain){
+            // The last moving sample is on the same uptime clock as the
+            // wind-up. Deceleration may bridge delivery of this blow, never
+            // a new wind-up that started after the paired grip stopped.
+            u64 windup=0;
+            const bool live=adult_parry::recent(sampleNow,motion.hand,adult_parry::freshMs) &&
+                phase(att,nullptr,nullptr,nullptr,&windup);
+            // The extended reach of a pole can touch the blade again
+            // as it is lowered. Only grade an intercept on a live blow.
+            // A moving blade crossing the attack during a run-in may
+            // already be departing on the last native poll. The very start
+            // of a grip interception can also precede the 40 ms speed gate.
+            // Keep every existing grade ahead of this ordinary-only answer.
+            const auto opening=[&](){
+                if(!icpt::on || vrParryCode || competing.valid || !steel.pairedWeapon ||
+                   (!motion.earlyGrip && !motion.shortLine && !motion.shortTip) || steel.withdrawalSample ||
+                   !motion.stamp.valid() || motion.stamp.sample!=steel.sample ||
+                   !adult_parry::recent(sampleNow,motion.observed,16) ||
+                   !motion.previousPose || sampleNow<motion.previousPose)return false;
+                const bool timed=icpt::timed(icpt::trk,winStart,icpt::leadMs,icpt::lateMs);
+                if(icpt::trk.moving && !timed)return false;
+                const bool body=motion.shortLine && motion.aligned &&
+                    motion.driven(steel.sample,sampleNow) &&
+                    (timed || adult_parry::recent(now,motion.handBeganTick,(u64)icpt::leadMs));
+                const bool hilt=motion.earlyGrip && steel.hiltGapCm>=0 && steel.hiltGapCm<=24.f &&
+                    (timed || !motion.hand || !adult_parry::recent(sampleNow,motion.hand,adult_parry::freshMs) ||
+                     adult_parry::recent(now,motion.handBeganTick,(u64)icpt::leadMs));
+                // The short hand/line test skipped a timed blade once its
+                // first crossing counted as a wider joint-derived block.
+                // Keep every normal grade ahead of this ordinary answer.
+                const bool blade=steel.held && steel.crossed && steel.central && !steel.hilt &&
+                    !steel.measured && !steel.directMargin() && steel.gapCm>10.f+adult_intercept::guardMarginCm &&
+                    steel.gapCm<=pcEnhHoldCm && !steel.ageMs &&
+                    motion.shortTip && motion.aligned && motion.driven(steel.sample,sampleNow) &&
+                    (!steel.approachAt || steel.approachAt+1<motion.drive) &&
+                    (timed || adult_parry::recent(now,motion.handBeganTick,(u64)icpt::leadMs));
+                if(!body && !hilt && !blade)return false;
+                u64 start=0,key=0;
+                const auto kind=kindOf(att,&key);
+                // A native parry-only blow is not a veto of the actual
+                // hilt. Never admit a body-line or broad estimate there.
+                // Require the same inward motion within direct clearance.
+                const bool blueGrip=kind==1 && hilt && !blade &&
+                    steel.hiltGapCm<=10.f+adult_intercept::guardMarginCm;
+                if((kind!=0 && !blueGrip) || key!=curAtk || !phase(att,nullptr,nullptr,nullptr,&start) || !start ||
+                   now<=start || now<=first || (timed && icpt::trk.moveStart<start) ||
+                   (blade && (motion.handBeganTick<=start || motion.driveTick<start)) ||
+                   steel.sample<=steel.previousSample)return false;
+                const u64 interval=u64(steel.sample-steel.previousSample)/1000000;
+                if(interval>now-start || interval>now-first)return false;
+                float a[3],h[3];u8 *hero=fp::heroPtr();
+                if(!hero || !rdF3(att,a) || !rdF3(hero,h))return false;
+                const bool accepted=movingAdultIntercept(steel,{h[0],h[1],h[2]},{a[0],a[1],a[2]},
+                    g_nativeUnitsPerM,defenseCrossDeg,icpt::moveSpeed,
+                    fminf(pcfg.tolCm,pcEnhHoldCm),body && !blueGrip,hilt,blade,
+                    (int)fminf(blueGrip?16.f:28.f,fminf(float(pcPhysMs),guardPoseGraceMs*.25f)));
+                if(accepted){
+                    static std::atomic<u64> count{0};const u64 n=++count;
+                    if(n<=24 || n%50==0)
+                        logf("PARRY QUERY: moving intercept enemy %p attack %016llx first %llu interval %llu ms, grip burst %d hilt gap %.1f cm cross-body motion %d inward blade %d, candidate 10 before native decision",
+                            (void*)att,(unsigned long long)curAtk,(unsigned long long)first,
+                            (unsigned long long)interval,hilt,steel.hiltGapCm,body && !blueGrip,blade);
+                }
+                return accepted;
+            };
+            if(!motion.driven(steel.sample,sampleNow) && opening()){*code=10;return 2;}
+            if(!motion.driven(steel.sample,sampleNow))
+                return decline(steel.sample!=motion.stamp.sample?"unpaired grip":
+                    !adult_parry::recent(sampleNow,motion.observed,adult_parry::freshMs)?"old pose":"no paired drive");
+            if(live && motion.driveTick<windup)return decline("drive before windup");
+            if(!live && enemyGripRole(att,true)==shield_gadget::Pole)return decline("no live pole approach");
+            // The old held contact can still block while covered.
+            // A stroke begun solely by pulling away cannot upgrade it.
+            if(steel.withdrawalSample && motion.handBeganSample>steel.withdrawalSample)
+                return decline("withdrawal");
+            // The separate raw hand poll can miss the start of an intercept
+            // already measured on the pose that crossed the attack. Only
+            // recover a plain parry on that same sample and current blow.
+            // Never override a moving stroke rejected for starting too early.
+            const bool tracked=icpt::on && !icpt::trk.moving && !vrParryCode && !competing.valid &&
+                motion.currentHand(now,(u64)icpt::leadMs,sampleNow,steel.crossed?steel.ageMs:0) &&
+                live && windup && motion.handBeganTick>windup;
+            const auto pairedPick=[&](){
+                static std::atomic<u64> nPaired{0};
+                const u64 n=++nPaired;
+                if(n<=20 || n%50==0)
+                    logf("PARRY QUERY: matched grip and tip, lead %llu ms, attack %016llx first %llu, candidate 10 before latch and native decision",
+                         (unsigned long long)(now-motion.handBeganTick),(unsigned long long)curAtk,(unsigned long long)first);
+                *code=10;return 2;
+            };
+            const auto timedPick=[&](u64 age,bool line){
+                if(tracked && motion.qualified && motion.blade==motion.observed &&
+                   (!line || motion.line==motion.observed))return pairedPick();
+                const int want=pick(age);
+                if(want!=2 && observed)observed->queryReason=icpt::trk.moving?"outside timing":"no hand timer";
+                return want;
+            };
+            // Deceleration may deliver an interception. A clear miss at
+            // the end of the stroke, followed by the opponent arriving
+            // alone, must not create one. Keep genuine blow-line crossings.
+            const bool arrivedLate=steel.approachAt && steel.approachAt+1>=motion.drive;
+            if(observed)observed->afterDrive=arrivedLate;
+            const bool current=steel.crossed && steel.ageMs<=now-first+16 && !arrivedLate;
+            if(current && steel.measured &&
+               motion.supports(steel.sample,sampleNow,steel.ageMs,false)){
+                const u64 start=icpt::on && icpt::trk.moving?icpt::trk.moveStart:0;
+                const u64 age=motion.gradeAge(sampleNow,steel.ageMs,now>=start?now-start:0);
+                return timedPick(age,false);
+            }
+            // A short, real intercept can end before the 80 ms tip filter
+            // qualifies. Keep the established perfect timing above. Neither
+            // the short window nor the joint-estimate margin grants perfect.
+            if(current && steel.central && icpt::on &&
+               (icpt::timed(icpt::trk,winStart,icpt::leadMs,icpt::lateMs) || (tracked && steel.measured)) &&
+               motion.quickCrossing(steel.sample,sampleNow,steel.ageMs) && live &&
+               (steel.measured || steel.gapCm>steel.distanceCm+1.f)){
+                if(tracked)return pairedPick();
+                *code=10;return 2;
+            }
+            // The game can ask for an outcome long before the enemy even
+            // starts its wind-up. Its broad chest line needs a live attack
+            // and a current transverse approach during the guard gesture.
+            const u64 zone=oz::motionAt.load(),began=oz::motionStart.load();
+            const bool moving=icpt::on && icpt::timed(icpt::trk,winStart,icpt::leadMs,icpt::lateMs);
+            const bool paired=icpt::on && !competing.valid && !vrParryCode && live && windup &&
+                motion.shortTip && adult_parry::recent(sampleNow,motion.observed,16) &&
+                (moving || (!icpt::trk.moving && motion.handBeganTick>windup &&
+                            adult_parry::recent(now,motion.handBeganTick,(u64)icpt::leadMs)));
+            const bool fullLine=motion.supports(steel.sample,sampleNow,0,true);
+            // Only a currently raised blade can supply a new attack-line
+            // intercept. Verify the latest pose entered the zone, rather
+            // than spending the grace period from a previous raised pose.
+            const bool crossing=paired && motion.shortLine && !steel.held && !steel.crossed &&
+                oz::zoneUntil.load()==oz::heldAt.load()+guardPoseGraceMs &&
+                (moving || !fullLine || (began && began<=now && adult_parry::recent(now,zone,adult_parry::freshMs)));
+            if(!competing.valid && (fullLine || crossing) && live){
+                float a[3],h[3];u8 *hero=fp::heroPtr();const float cm=g_cfg.unitsPerM*.01f;
+                if(hero && rdF3(att,a) && rdF3(hero,h)){
+                    const auto intoLine=[&](auto from,auto to,int64_t dt,bool timed,bool interior=false){
+                        return adult_parry::approaching(from,to,dt,
+                            {a[0],a[1],a[2]+130.f*cm},{h[0],h[1],h[2]+120.f*cm},
+                            g_cfg.unitsPerM,fminf(pcfg.tolCm,timed?23.f:clashCm),defenseCrossDeg,
+                            interior?icpt::moveSpeed:icpt::stillSpeed,timed,interior);
+                    };
+                    if(fullLine && steel.continuous && adult_parry::recent(now,zone,adult_parry::freshMs) &&
+                       began && began<=now &&
+                       intoLine(steel.previousPlayer,steel.player,steel.sample-steel.previousSample,false))
+                        return timedPick(now-began,true);
+                    // The first query can arrive on the intercept itself.
+                    // Use the same paired sample and visible blade corridor
+                    // as consecutive queries. Never spend an earlier crossing.
+                    if(fullLine && !steel.continuous && !steel.held && !steel.crossed && tracked &&
+                       motion.qualified && motion.line==motion.observed &&
+                       adult_parry::recent(sampleNow,motion.observed,16) &&
+                       adult_parry::recent(now,zone,adult_parry::freshMs) && began && began<=now &&
+                       recentAdultApproach(steel,16,[&](auto f,auto t,int64_t dt){return intoLine(f,t,dt,false);}))
+                        return pairedPick();
+                    // Missing/skipped query or the blade crossed the line just
+                    // before this poll. Require live hand travel AND timing.
+                    // Only recover an ordinary parry. Never manufacture a
+                    // perfect answer or a stationary block from this estimate.
+                    if(fullLine && moving &&
+                       recentAdultApproach(steel,now-first<30?now-first+16:46,
+                          [&](auto f,auto t,int64_t dt){return intoLine(f,t,dt,true);}))
+                        return pick0((u64)(g_parryImpact?g_impactPerfectMs:oz::perfectMs)+1);
+                    // A query halfway through the same sweep cannot erase
+                    // its first half. Only the last 16 ms of real steel are
+                    // eligible, with full travel and current paired intent.
+                    if(crossing && recentAdultApproach(steel,16,
+                       [&](auto f,auto t,int64_t dt){return intoLine(f,t,dt,false,true);}))
+                        return pairedPick();
+                }
+            }
+            // Last choice only. Use the tracked motion and its actual age,
+            // not a new clock on entry to the extra clearance.
+            if(!arrivedLate && steel.directMargin() && motion.supports(steel.sample,sampleNow,0,false)){
+                const u64 start=icpt::on && icpt::trk.moving?icpt::trk.moveStart:0;
+                if(timedPick(motion.gradeAge(sampleNow,0,now>=start?now-start:0),false)==2)return 2;
+            }
+            // Only rescue an ordinary parry after every original grade.
+            // Verify that the actual blade (or measured grip) closed
+            // on the enemy's current weapon, not a thrust along its axis.
+            if(paired && current && steel.central && steel.held &&
+               motion.previousPose && sampleNow>=motion.previousPose &&
+               steel.ageMs<=sampleNow-motion.previousPose+1){
+                if((steel.measured || steel.directMargin()) && recentAdultApproach(steel,16,[&](auto f,auto t,int64_t dt){
+                    if(steel.hilt){
+                        f=adult_intercept::guardSpan(f,steel.hiltLength);
+                        t=adult_intercept::guardSpan(t,steel.hiltLength);
+                    }
+                    const float reach=steel.measured?10.f:10.f+adult_intercept::guardMarginCm;
+                    return adult_parry::approaching(f,t,dt,steel.opposing.guard,steel.opposing.tip,
+                        g_cfg.unitsPerM,reach,defenseCrossDeg,icpt::moveSpeed);
+                }))return pairedPick();
+            }
+            if(opening()){*code=10;return 2;}
+            if(observed && observed->queryReason)return steel.held?1:0;
+            if(arrivedLate)return decline("opponent arrived after drive");
+            if(icpt::on && icpt::trk.moving && !moving)return decline("outside timing");
+            if(steel.crossed && !current)return decline("old crossing");
+            if(current && !steel.measured && !steel.directMargin())return decline("broad guard only");
+            return decline(current?"insufficient paired intercept":"no live crossing");
+        }
+        return decline(!first || now<first?"no live query":steel.glanced?"glance":"different grip chain");
+    }
     // 0.19.49 (owner: "differentiate between blocks and parries more - sometimes I basically just held my sword up, but it counted as a parry"): its weapon
     // meeting your blade is a PARRY only when your blade was moving like a parry (oz::minSpeed in the room); a blade held still in its way is a BLOCK
     // 0.22.145 physical (parry_contact_mode 2): only your blade meeting its weapon defends - within parry_physical_ms (400) before this contact; a blade moving
@@ -15298,7 +16597,36 @@ static int vrWant(u8 *att, int *code, u64 curAtk = 0) {   // 0 nothing, 1 block,
         if (now - g_bAt < 200) { melee::V3 wa, wb; float s1, s2; const melee::V3 A = melee::v3(g_bA[0], g_bA[1], g_bA[2]), B = melee::v3(g_bB[0], g_bB[1], g_bB[2]);
             if (enemyBlade(att, wa, wb)) { const float d = sqrtf(melee::segSeg(A, B, wa, wb, s1, s2)) / (g_cfg.unitsPerM * 0.01f);
                 const melee::V3 u = melee::sub(B, A), v = melee::sub(wb, wa); const float lu = melee::len(u), lv = melee::len(v); const float cs = lu > 1e-3f && lv > 1e-3f ? fabsf(melee::dot(u, v)) / (lu * lv) : 1.0f; const float ang = acosf(fminf(1.0f, cs)) * 57.2957795f;
+                // Classic uses its own clash and motion clocks. Never enlarge
+                // the shared clash distance or the training blade.
+                if(combat_style::classic() && adultBladeDefense(att,true) &&
+                   s1>=.04f && s1<=.96f && ang>=defenseCrossDeg){
+                    const u64 motion=oz::motionAt.load(),began=oz::motionStart.load();
+                    if(d>=clashCm && d<=clashCm+adult_intercept::guardMarginCm &&
+                       began && began<=motion && adult_parry::recent(now,motion,adult_parry::freshMs) &&
+                       now-motion<(u64)oz::parryMs && pick(now-began)==2){
+                        if(observed)observed->nearGuard=true;
+                        return 2;
+                    }
+                }
                 if (d <= pcEnhHoldCm && ang >= defenseCrossDeg) { const u64 n = nEnhHold++; if (n < 20 || n % 20 == 0) logf("PARRY (enhanced): your blade is across enemy %p's weapon at its hit (%.0f cm, %.0f deg) - a BLOCK", (void *)att, d, ang); return 1; }
+                // The rail datum is ahead of the real guard. Even the
+                // Classic live segment misses the lower grip off the chest
+                // line. Keep every existing answer and both Classic clocks.
+                if(combat_style::classic() && adultBladeDefense(att,true)){
+                    const blade_contact::Steel weapon{wa,wb};
+                    const auto h=adultIntercept(att,curAtk,now,false,&weapon);
+                    if(h.hilt && h.weaponKnown && h.measured && h.crossed && h.held && !h.glanced){
+                        const u64 motion=oz::motionAt.load(),began=oz::motionStart.load();
+                        if(h.distanceCm<clashCm && began && began<=motion &&
+                           adult_parry::recent(now,motion,adult_parry::freshMs) &&
+                           now-motion<(u64)oz::parryMs && pick(now-began)==2){
+                            if(observed)observed->nearGuard=true;
+                            return 2;
+                        }
+                        return 1;
+                    }
+                }
                 const u64 n = nPcNoDef++; if (n < 20 || n % 20 == 0) logf("PARRY (enhanced): your blade %.0f cm from enemy %p's weapon, %.0f deg across, at its hit - not defended", d, (void *)att, ang); return 0; } }
         return 0; }
     // 0.22.145 hybrid (parry_contact_mode 1): the timing rules decide parry / block, but only while your blade is within parry_hybrid_cm (45) of its weapon
@@ -15314,15 +16642,156 @@ static int vrWant(u8 *att, int *code, u64 curAtk = 0) {   // 0 nothing, 1 block,
 // 0.19.28 (v48: "gold vignette, but the enemy didn't react"; the game took our PARRIED outcome on 20+ contact frames of an attack, then the
 // frame the blow really landed had none - the parry motion was 300+ ms old - so the game hit / the mod only guarded, no stagger): once the
 // game takes our block / parry on an attack, that attack keeps it (contact gaps under 600 ms, at most 2 s; a perfect only in its first 300 ms)
-struct Latch { u8 *att; u64 atk; int want, code; u64 at, last; u64 occ; }; static Latch latch[8]; static std::atomic<u64> nLatchOtherAttack{0};   /* 30 Nov 13:57 occ: the enemy's attack count the answer was taken in (combat_policy::latchSameAttack) */ static SRWLOCK latchLock = SRWLOCK_INIT;
+struct Latch {
+    u8 *att; u64 atk; int want, code; u64 at, last; u64 occ;
+    struct Delivery {
+        u64 query=0,windup=0,occurrence=0,draw=0,chain=0;
+        const u8 *component=nullptr;
+        u32 instance=0,generation=0;
+        int grade=0;
+        bool redirect=false;
+        u64 measured=0;
+        bool separated=false,closed=false,normal=false;
+    } delivery{};
+}; static Latch latch[8]; static std::atomic<u64> nLatchOtherAttack{0};   /* 30 Nov 13:57 occ: the enemy's attack count the answer was taken in (combat_policy::latchSameAttack) */ static SRWLOCK latchLock = SRWLOCK_INIT;
 static std::atomic<u64> nPcFrozen{0};
-static bool latchGet(u8 *att, u64 atk, int *want, int *code, u64 occ = 0) { const u64 t = GetTickCount64(); bool r = false, other = false; AcquireSRWLockShared(&latchLock);
-    for (auto &l : latch) if (l.att == att && l.atk == atk && t - l.last < 600 && t - l.at < 2000) { if (!combat_policy::latchSameAttack(l.occ, occ)) { other = true; continue; } *want = l.want; *code = l.code == 11 && t - l.at < 300 ? 11 : 10; r = true; break; } ReleaseSRWLockShared(&latchLock);
+static bool latchGet(u8 *att, u64 atk, int *want, int *code, u64 occ = 0,Latch::Delivery *delivery=nullptr) { const u64 t = GetTickCount64(); bool r = false, other = false; AcquireSRWLockShared(&latchLock);
+    for (auto &l : latch) if (l.att == att && l.atk == atk && t - l.last < 600 && t - l.at < 2000) { if (!combat_policy::latchSameAttack(l.occ, occ)) { other = true; continue; } if(delivery)*delivery=l.delivery; *want = l.want; *code = l.code == 11 && t - l.at < 300 ? 11 : 10; r = true; break; } ReleaseSRWLockShared(&latchLock);
     if (other && !r) { const u64 n = ++nLatchOtherAttack; if (n <= 40) logf("PARRY: enemy %p's new attack does not get the answer the game took for its last one (the same kind of attack, under 0.6 s after it; %llu so far)", (void *)att, (unsigned long long)n); }
     return r; }
-static void latchSet(u8 *att, u64 atk, int got, u64 occ = 0) { const u64 t = GetTickCount64(); AcquireSRWLockExclusive(&latchLock); int k = -1, o = 0;
+static void latchSet(u8 *att, u64 atk, int got, u64 occ = 0,const Latch::Delivery *earned=nullptr) { const u64 t = GetTickCount64(); AcquireSRWLockExclusive(&latchLock); int k = -1, o = 0;
     for (int i = 0; i < 8; i++) { if (latch[i].att == att && latch[i].atk == atk && t - latch[i].last < 600 && combat_policy::latchSameAttack(latch[i].occ, occ)) { k = i; break; } if (latch[i].last < latch[o].last) o = i; }
-    if (k < 0) { k = o; latch[k] = {att, atk, got == 9 ? 1 : 2, got, t, t, occ}; } else { latch[k].last = t; if (got != 9 && latch[k].want == 1) { latch[k].want = 2; latch[k].code = got; latch[k].at = t; } else if (got == 11 && latch[k].code != 11 && t - latch[k].at < 300) latch[k].code = 11; }   /* 0.19.62 a parry the game took later in the attack beats its earlier block */ ReleaseSRWLockExclusive(&latchLock); }
+    if (k < 0) { k = o; latch[k] = {att, atk, got == 9 ? 1 : 2, got, t, t, occ}; } else { latch[k].last = t; if (got != 9 && latch[k].want == 1) { latch[k].want = 2; latch[k].code = got; latch[k].at = t; } else if (got == 11 && latch[k].code != 11 && t - latch[k].at < 300) latch[k].code = 11; }   /* 0.19.62 a parry the game took later in the attack beats its earlier block */
+    // Commit only evidence from the actual outcome returned by Contact.
+    // Replaying the answer cannot restart delivery or improve its grade.
+    auto& d=latch[k].delivery;
+    if(got==9){if(d.query && d.occurrence==occ)d.closed=true;else d={};}
+    else if(d.query && d.occurrence==occ && got==10)d.grade=10;
+    if(got>=10 && earned && earned->query && earned->occurrence==occ &&
+            (got==10 || (got==11 && earned->grade==11)) &&
+            (!d.query || d.query!=earned->query || d.occurrence!=occ)){
+        d=*earned;d.grade=got;
+    }
+    ReleaseSRWLockExclusive(&latchLock);
+}
+// Close only the pending handoff observed by this callback. Never erase a
+// new wind-up if another query took ownership while Contact was running.
+static void finishAdultDelivery(u8 *att,u64 atk,u64 query,bool separated){
+    AcquireSRWLockExclusive(&latchLock);
+    for(auto& l:latch)if(l.att==att && l.atk==atk && l.delivery.query==query){
+        if(separated)l.delivery.separated=true;
+        else l.delivery.closed=true;
+        break;
+    }
+    ReleaseSRWLockExclusive(&latchLock);
+}
+// A long-lived native query is not a confirmed parry. Bridge a short
+// deceleration from the first accepted intercept of this attack only.
+// Further queries cannot restart this interval. The caller checks
+// committed native results first.
+static bool retainAdultParry(u8 *att,u64 atk,u64 now,int& priorCode,const Latch::Delivery& d,const u8 *component,bool& handed,
+                             const adult_intercept::Witness *impact=nullptr){
+    const u64 first=firstAttackQuery(att,atk,now);
+    const auto *record=ctRec(att);
+    if(!first || !record || record->physicalClock || record->atk!=atk ||
+       record->queryBegan!=first || record->outcome<10)return false;
+    if(record->first<first || !adultGuardView(att) ||
+       !adult_parry::recent(now,record->first,(u64)icpt::leadMs))return false;
+    const auto steel=impact?*impact:adultIntercept(att,atk,now);
+    if(!steel.valid)return false;
+    const auto motion=readAdultParryMotion();
+    // A verified moving beat necessarily separates the blades. A hilt
+    // step may also reset the sweep between a precise hit and delivery.
+    // Reuse only the accepted answer for that blow. Never repair tracking
+    // here, or regrade a held guard as a parry after the hand settles.
+    // Only hand off a *separated* pair. A second physical contact must
+    // earn its own grade. Do not wake up an old intercept by detaching a
+    // previously settled guard after its last fresh input has expired.
+    // .290: the same sweep (equal chain) counts too. A clean fast stroke that
+    // carried on through the weapon was given 85 ms, and only one whose
+    // weighted hilt happened to be reset by the clash the full time. The
+    // owner's .289 log has accepted parries that expired so (23420437, damage
+    // at +188 ms), but not whether that blade came within the 5 cm asked here.
+    if(d.query==first && d.component==component && d.occurrence==record->occurrence &&
+       steel.weaponKnown && steel.gapCm>10.f+adult_intercept::guardMarginCm &&
+       (steel.hiltGapCm<0.f || steel.hiltGapCm>10.f+adult_intercept::guardMarginCm) &&
+       (d.separated || adult_parry::recent(now,d.measured,adult_parry::freshMs)) &&
+       adult_parry::recent(now,record->first,(u64)guardPoseGraceMs*2) &&
+       steel.draw==d.draw && steel.instance==d.instance && steel.generation==d.generation &&
+       (d.redirect || steel.chain>=d.chain) && steel.chain==motion.chain &&
+       motion.stamp.sample==steel.sample && adult_parry::recent(qpcMs(),motion.observed,adult_parry::freshMs)){
+        u64 start=0;
+        if(phase(att,nullptr,nullptr,nullptr,&start) && start==d.windup &&
+           gtr::attackOccurrence(att)==d.occurrence){
+            handed=true;
+            if(d.grade==10)priorCode=10;
+            return true;
+        }
+    }
+    if(impact || steel.glanced || d.separated || (d.query && (d.redirect || steel.chain>d.chain)))return false;
+    if(steel.chain!=motion.chain || motion.since>record->first)return false;
+    // A provisional answer must expire with the same deliberate grip
+    // movement as a fresh query. Neither tip jitter nor an approaching
+    // enemy can restart a parry after the player settles into a block.
+    // Confirmed native outcomes are handled before this function.
+    const u64 sampleNow=qpcMs();
+    if(!motion.driven(steel.sample,sampleNow))return false;
+    u64 windup=0;
+    const bool live=phase(att,nullptr,nullptr,nullptr,&windup)!=0;
+    if((live && motion.driveTick<windup) ||
+       (!live && enemyGripRole(att,true)==shield_gadget::Pole))return false;
+    if(adult_parry::recent(now,record->first,adult_parry::deliveryMs) &&
+       motion.supports(steel.sample,sampleNow,0,false))return true;
+    // The weapon passed the contact on its way in while the player
+    // continued to cover it. Only bridge the same timed interception.
+    // A stationary placement, an old query, or a second attack gets none.
+    if(!steel.following || !steel.central || !live ||
+       !adult_parry::recent(now,record->first,(u64)guardPoseGraceMs) ||
+       steel.ageMs>now-record->first+adult_parry::freshMs)return false;
+    priorCode=10;
+    return true;
+}
+// HitProc has no outcome list. Use only a precise moving crossing that
+// Contact actually accepted once at the blade and again after separation.
+// Never extend the Contact clock, issue native queries here or infer a grade.
+static bool takeSeparatedGuard(u8 *att,u64 now,const adult_intercept::Swing& swing,
+                               const adult_intercept::Witness& steel) {
+    if(!steel.valid || !steel.draw || !steel.weaponKnown || steel.glanced || !swing.occurrence ||
+       !swing.first || swing.delayed || !swing.component || !parryOn || !adultBladeDefense(att))return false;
+    int want=0,code=0;
+    Latch::Delivery d{};
+    if(!latchGet(att,swing.attack,&want,&code,swing.occurrence,&d) || want!=2 ||
+       !d.normal || !d.separated || d.closed || d.query!=swing.first ||
+       // A timed transverse redirect can arrive as damage just after the
+       // last two accepted polls (general at +47 ms). Retain only that
+       // same unbroken, ordinary-grade contact while the stroke is fresh.
+       (d.redirect && (d.grade!=10 || steel.chain!=d.chain ||
+                       !adult_parry::recent(now,d.measured,adult_parry::freshMs))) ||
+       d.occurrence!=swing.occurrence || d.component!=swing.component ||
+       d.instance!=swing.instance || d.generation!=swing.generation)return false;
+    u8 *ai=readable(att+0x9c8,8)?*(u8 **)(att+0x9c8):nullptr;
+    if(!ai || !readable(ai+0x570,8) || *(u8 **)(ai+0x570)!=d.component ||
+       attackProof(att,swing.attack,d.query,0).impact)return false;
+    bool handed=false;
+    if(!retainAdultParry(att,swing.attack,now,code,d,d.component,handed,&steel) || !handed)return false;
+    // Consume the same delivery even when guard strain refuses it. A second
+    // damage record or a concurrent replacement cannot share this protection.
+    bool taken=false;
+    AcquireSRWLockExclusive(&latchLock);
+    for(auto& entry:latch) {
+        auto& current=entry.delivery;
+        if(entry.att==att && entry.atk==swing.attack && entry.occ==swing.occurrence &&
+           current.query==d.query && current.component==d.component && current.measured==d.measured &&
+           current.instance==d.instance && current.generation==d.generation &&
+           current.draw==d.draw && current.chain==d.chain && current.normal &&
+           current.redirect==d.redirect && current.grade==d.grade && current.separated && !current.closed) {
+            current.closed=taken=true;
+            break;
+        }
+    }
+    ReleaseSRWLockExclusive(&latchLock);
+    return taken;
+}
 static u64 childDefenseAt(u8 *att,u64 now) {
     if(!att || !g_bAt || now<g_bAt || now-g_bAt>100)return 0;
     struct Seen {u8 *att=nullptr;u64 sample=0,physical=0;u32 epoch=0;};
@@ -15341,7 +16810,7 @@ static u64 childDefenseAt(u8 *att,u64 now) {
 }
 static thread_local bool t_eoOn = false, t_eoLog = false; static thread_local u8 *t_eoVic = nullptr; struct GrT { bool on; u8 *comp, *att, *vic, *vicPl; char cand[64]; }; static thread_local GrT t_gr{};   /* 0.22.118 GUARD RESEARCH: Outcomes' arguments for a contact of Jin's (the component's character is Jin) */   // 0.19.88 JIN OUTCOME (flat): the outcome the game took for Jin's attack on an enemy
 static const char *outcName(int c) { static const char *n[] = {"Damage", "Break", "Kill", "Stun", "NoReaction", "Deflected", "Bound", "Miss", "PerfectMiss", "Blocked", "Reversed", "PerfectReversed"}; return c >= 0 && c < 12 ? n[c] : "?"; }
-struct CtS { bool on; u8 *comp; u64 atk; u8 *att; int pre[8], npre, inj[3], ninj, want; bool physicalClock=false;u64 physicalAt=0; };
+struct CtS { bool on; u8 *comp; u64 atk; u8 *att; int pre[8], npre, inj[3], ninj, want; bool physicalClock=false;u64 physicalAt=0,defendingPass=0; Latch::Delivery earned{}; u64 pending=0; bool handed=false,committed=false,apart=false; u64 traceFirst=0,traceNow=0; };
 static thread_local CtS t_ct{};
 // 0.22.117 GUARD RESEARCH R1 / R2 (docs/ENEMY_GUARD_BLOCK_PLAN.md §3; flat, debug_guard_research 1): every contact of Jin's attacks on an enemy - the
 // Contact arguments (the attacker component, the attack key, the contact block dumped, the 4th argument, the result block after), the outcome codes the
@@ -15419,7 +16888,7 @@ static void hOutc(u8 *comp, u64 atk, u8 *att, u8 *vic, u8 *vicPl, u8 *probe, u8 
     oOutc(comp, atk, att, vic, vicPl, probe, list);
     u8 *hero = fp::heroPtr();
     if (hero && att == hero && vic && vic != hero) observeAdultAttackComponent(hero, comp);
-    if (!g_playFlat && hero && vic && vic != hero && vic == fbEn.load() && GetTickCount64() < fbUntil.load() && comp && !((u64)comp & 7) && readable(comp + 0x28, 8) && *(u8 **)(comp + 0x28) == hero && list && readable(list, 0x18) && pAtkL && pLGrow) {   // 0.22.152
+    if (!g_playFlat && hero && vic && vic != hero && vic == fbEn.load() && GetTickCount64() < fbUntil.load() && (combat_style::classic() || !archerRole(vic)) && !guard_focus::noRun(outgoingGuardFocus(vic)) && comp && !((u64)comp & 7) && readable(comp + 0x28, 8) && *(u8 **)(comp + 0x28) == hero && list && readable(list, 0x18) && pAtkL && pLGrow) {   // 0.22.152
         int *d = *(int **)list; int n = *(int *)(list + 8);
         if (n >= 0 && n <= 64 && (!n || (d && readable(d, (size_t)n * 4)))) {
             if (pAtkL(comp, atk, 9)) { if (!d || *(int *)(list + 0x14) < n + 1) { pLGrow(list, (u64)(n + 1)); d = *(int **)list; n = *(int *)(list + 8); }
@@ -15439,19 +16908,40 @@ static void hOutc(u8 *comp, u64 atk, u8 *att, u8 *vic, u8 *vicPl, u8 *probe, u8 
     // clash - activityBody(), the same test that already holds back the mod's strikes, telegraphs, forced presses and sticks) the mod answers an enemy's
     // contact with nothing: no block, no parry, no latch, no face-turn, no riposte - the game alone decides, as in flat play
     if (!g_playFlat && activityBody()) { static std::atomic<u64> nClashQuiet{0}; const u64 n = ++nClashQuiet; if (n <= 5 || n % 200 == 0) logf("CLASH: an enemy contact on Jin during the game's own sword clash - the mod answers nothing (no block / parry; %llu so far)", (unsigned long long)n); return; }
-    if (!g_playFlat) queryAttack(att,atk,GetTickCount64());
+    if (!g_playFlat) queryAttack(att,atk,GetTickCount64(),adultAttackOwner(att,comp,true));
     noteContactWindup(att);   // 0.19.78 the wind-up length of this attack type
     const int contactKind=noteKind(att, comp, atk, vic);   // Include native attack/victim eligibility, not just reaction support.
-    CtS &c = t_ct; c.on = true; c.comp = comp; c.atk = atk; c.att = att; c.npre = 0; c.ninj = 0; c.want = 0; nCt++;
+    CtS &c = t_ct; c.on = true; c.comp = comp; c.atk = atk; c.att = att; c.npre = 0; c.ninj = 0; c.want = 0; c.traceFirst=c.traceNow=0; nCt++;
     if (att) { u64 dd = 0; gtr::phase(att, nullptr, nullptr, &dd); if (gtr::learnMeleeDef(dd)) { float a3[3], h3[3]; const float s9 = g_cfg.unitsPerM * 0.01f; const float dc = rdF3(att, a3) && rdF3(hero, h3) && s9 > 0.0f ? sqrtf((a3[0] - h3[0]) * (a3[0] - h3[0]) + (a3[1] - h3[1]) * (a3[1] - h3[1])) / s9 : -1.0f;
-        logf("WIND-UP: attack definition %p (enemy %p, attack %016llx, %.0f cm from Jin at the contact) made a melee contact on Jin -> a melee attack: its wind-up is protected from now on, and saved as id %016llx (%d known)", (void *)dd, (void *)att, (unsigned long long)atk, dc, (unsigned long long)gtr::defKey(dd), gtr::nMeleeDef.load()); } }
+        logf("WIND-UP: attack definition %p (enemy %p, attack %016llx, %.0f cm from Jin at the contact) made a melee contact on Jin -> melee timing and combo rules apply, and saved as id %016llx (%d known)", (void *)dd, (void *)att, (unsigned long long)atk, dc, (unsigned long long)gtr::defKey(dd), gtr::nMeleeDef.load()); } }
     int *d = *(int **)list; int n = *(int *)(list + 8); if (n < 0 || n > 64 || (n && (!d || !readable(d, (size_t)n * 4)))) return;
     for (int k = 0; k < n && k < 8; k++) c.pre[c.npre++] = d[k];
     const u64 now = GetTickCount64(); int want = 0, pc = 11;
+    bool classicNearParry=false;
+    c.defendingPass=0;c.earned={};c.pending=0;c.handed=false;c.committed=false;c.apart=false;
     c.physicalClock=!g_playFlat && fp::rigKind.load()==634;
     c.physicalAt=c.physicalClock?childDefenseAt(att,now):0;
     if (g_playFlat) { if (now < sigParryUntil.load()) { want = 2; pc = sigParryCode.load(); } else if (now < sigBlockUntil.load()) want = 1; }
-    else if (parryEngine == 5 && parryOn) { want = vrWant(att, &pc, atk); { int lw = 0, lc = 0; bool lat = !g_mythStandoff.load() && latchGet(att, atk, &lw, &lc, gtr::attackOccurrence(att));
+    else if (parryEngine == 5 && parryOn) {
+        // This applies before both new proposals and provisional latches.
+        // Preserve a committed outcome for this exact enemy attack.
+        if(!c.physicalClock && fp::rigKind.load()==655 && !g_mythStandoff.load() &&
+           combat_style::oscillating(qpcMs())) {
+            const auto first=firstAttackQuery(att,atk,now);
+            if(!first || !attackProof(att,atk,first,0).impact)return;
+        }
+        adult_intercept::Witness observed{};
+        bool offTarget=false;
+        want=vrWant(att,&pc,atk,&observed,&offTarget);
+        const int measured=want==2?pc:want?9:0;
+        // Only a new, independently measured intercept can own a pass.
+        // Refreshing the game's prior answer does not claim a reversal.
+        if(want==2 && adultBladeDefense(att) && icpt::on) {
+            const u64 motion=defenseSampleStroke.load();
+            if(motion && motion==physicalStroke.load())c.defendingPass=motion;
+        }
+        { int lw = 0, lc = 0; Latch::Delivery delivery{};
+        bool lat = !g_mythStandoff.load() && latchGet(att, atk, &lw, &lc, gtr::attackOccurrence(att),&delivery);
         if(c.physicalClock) {
             const u64 cut=trainingNative::outgoingTouchAt(att,now,icpt::leadMs);
             const bool sameCut=cut && (!icpt::trk.moving || icpt::trk.moveStart<=cut);
@@ -15464,14 +16954,72 @@ static void hOutc(u8 *comp, u64 atk, u8 *att, u8 *vic, u8 *vicPl, u8 *probe, u8 
                 if(lat){lw=native.plain || native.perfect ? 2 : 1;lc=native.perfect ? 11 : 10;}
             }
         }
+        if(adultBladeDefense(att)){
+            // A submitted block is only a proposal. Repeated queries need a
+            // current intercept from vrWant, even after an early acceptance.
+            // Once the game commits, keep its actual outcome for this blow.
+            const u64 first=firstAttackQuery(att,atk,now);
+            const auto native=attackProof(att,atk,first,0);
+            if(lat && delivery.query==first){
+                c.pending=first;c.committed=native.impact!=0;
+                const float clear=10.f+adult_intercept::guardMarginCm;
+                c.apart=observed.draw==delivery.draw && observed.weaponKnown && observed.gapCm>clear &&
+                    (observed.hiltGapCm<0.f || observed.hiltGapCm>clear);
+            }
+            if(first && native.impact && native.impact<=now && !g_mythStandoff.load()){
+                want=0;lat=true;lw=native.plain || native.perfect ? 2:1;
+                lc=native.perfect?11:10;
+            } else if(offTarget)lat=false; // an earlier proposal cannot override a current target refusal
+            else if(lat && lw==2){
+                // Never upgrade a newly held blade via a previous delivery.
+                const bool handoff=c.pending && (delivery.redirect || delivery.separated || observed.chain>delivery.chain);
+                // A recent body-line estimate is not another blade contact.
+                // An unverified weapon cannot inherit the prior redirect.
+                if(handoff && want==2 && !observed.draw && !observed.measured)
+                    want=0;
+                lat=!(c.pending && ((want==1 && handoff) || (!want && delivery.closed))) &&
+                    retainAdultParry(att,atk,now,lc,want?Latch::Delivery{}:delivery,comp,c.handed);
+            }
+            else if(lat){
+                const auto *rec=ctRec(att);
+                lat=want && first && rec && !rec->physicalClock && rec->atk==atk &&
+                    rec->queryBegan==first && rec->first>=first;
+            }
+            if(measured>=10 && first && !native.impact && !offTarget && observed.draw &&
+               observed.instance && observed.generation && observed.pairedPose && observed.activeGrip && observed.measuredGrip &&
+               (observed.redirect || (observed.crossed && observed.measured && !observed.hilt &&
+                !observed.glanced && observed.driveAge<=16 &&
+                observed.tipAge>=0 && observed.tipAge<=16 &&
+                ((observed.held && observed.ageMs<=16 && observed.gapCm>=0 && observed.gapCm<=5) ||
+                 // .290: the same 5 cm, for a hand fast enough to be through already.
+                 adult_intercept::passedThrough(observed,g_cfg.unitsPerM,5.f,28))))){
+                u64 start=0;
+                const auto occ=gtr::attackOccurrence(att);
+                if(occ && phase(att,nullptr,nullptr,nullptr,&start) && start && start<=now)
+                    c.earned={first,start,occ,observed.draw,observed.chain,comp,observed.instance,
+                              observed.generation,measured,observed.redirect,now,false,false,contactKind==0};
+            }
+            if(!native.impact){
+                c.traceFirst=first;c.traceNow=now;
+                noteAdultGuard(att,atk,first,now,observed,measured,
+                    lat && (!want || lw==2)?(lw==2?lc:9):measured);
+            }
+        }
         // 30 Nov 13:57 (owner: "PARRYING ENEMIES WHO ATTACKED FROM BEHIND ME"; 0.19.70: "the enemy needs to at least be in my field of vision"): the kept answer is for a
         // parry motion that has aged out (0.19.28 / 0.19.62) - not for an attacker who is BEHIND you now (over parry_latch_view_deg 90 off your view): his blow lands
         if (lat && g_latchViewDeg > 0.0f) { const float off = t_vrViewOff > 0.0f ? t_vrViewOff : viewOffDeg(att); if (off > g_latchViewDeg) { lat = false; static u64 nBehind = 0; if (nBehind++ < 40) logf("PARRY: enemy %p is %.0f deg off your view - behind you: the answer kept for this attack is not given (parry_latch_view_deg %.0f; %llu so far)", (void *)att, off, g_latchViewDeg, (unsigned long long)nBehind); } }
          if (lat && (!want || (want == 1 && lw == 2))) { want = lw; pc = lc; nLatched++; } else if (lat && want == 2 && lw == 2 && pc != lc) { pc = lc; nPcFrozen++; }   /* 0.19.83 (v77: an attack's contacts read 10, 10, 11, 10, 11 ... - each contact re-timed from the last dip of your hand speed, so a plain parry turned "perfect" a few frames later and cancelled the face-turn): the attack keeps the kind of its FIRST parried contact */   /* 0.19.62 (owner, v65: "I still couldn't get a regular parry"; log: our PARRIED taken for 125 ms, then the parry motion aged out and the frame the blow landed had BLOCK - the game blocked): a parry the game took on this attack is kept to its blow */
+        classicNearParry=!lat && want==2 && combat_style::classic() && observed.nearGuard;
         if (want == 1 && !(lat && lw == 1) && grd::spendNow(att, atk)) want = 0; } }   // 0.19.47 guard break: only a block on offer and the guard spent -> it lands
     c.want = want; if (!want) return;
     u8 *ch = readable(comp + 0x28, 8) ? *(u8 **)(comp + 0x28) : nullptr; int codes[3];
     const int nc = defenseCandidates(comp, atk, ch, vic, contactKind, want, pc, codes);
+    // Some ordinary attacks support 9 but neither parry code. A failed
+    // parry cannot create a stationary guard from a line-only approach.
+    // A moving Classic margin that can only offer a block still costs guard.
+    if(classicNearParry && nc==1 && codes[0]==9 && grd::spendNow(att,atk)){c.want=0;return;}
+    if(want==2 && nc==1 && codes[0]==9 && adultBladeDefense(att) &&
+       (!adultIntercept(att,atk,now).stopsBlow() || grd::spendNow(att,atk))){c.want=0;return;}
     if (!nc) { nNoCode++; return; }   // unblockable (and for a parry: unparryable) - the blow lands, the game's own rule
     const int nn = n + nc; if (!d || *(int *)(list + 0x14) < nn) { pLGrow(list, (u64)nn); d = *(int **)list; n = *(int *)(list + 8); if (!d || n < 0 || *(int *)(list + 0x14) < n + nc) return; }
     memmove(d + nc, d, (size_t)n * 4); for (int k = 0; k < nc; k++) { d[k] = codes[k]; c.inj[k] = codes[k]; } *(int *)(list + 8) = n + nc; c.ninj = nc; nInj++; }
@@ -15509,13 +17057,33 @@ static void hContact(u8 *comp, u64 atk, u8 *h, u64 x, u8 *res) {
       }
     if (!t_ct.on) return; const CtS c = t_ct; t_ct.on = false;
     const int got = res && readable(res + 0x28, 4) ? *(int *)(res + 0x28) : -99;
+    if(c.traceFirst)guardPollLog.result(c.att,c.atk,c.traceFirst,c.traceNow,c.ninj?c.inj[0]:0,got,c.handed);
     if (c.ninj) { if (got == 9) nInjBlock++; else if (got == 10 || got == 11) nInjParry++; else nInjMiss++; }
-    if (!g_playFlat && c.ninj && (got == 9 || got == 10 || got == 11)) { latchSet(c.att, c.atk, got, gtr::attackOccurrence(c.att)); ctAtt = c.att; ctAt = GetTickCount64(); acceptedAttack(c.att,c.atk,got,ctAt); fp::heightDefended(got); if (got != 9) gtr::comboEndByParry(c.att); ctNote(c.att, ctAt, c.atk, got, gtr::attackOccurrence(c.att),c.physicalClock,c.physicalAt); icpt::trk.rearm(); { if (g_defFirstAtt.load() != c.att || g_defAtk.load() != c.atk || ctAt - g_defLast.load() > 300) { g_defFirstAtt = c.att; g_defAtk = c.atk; g_defFirst = ctAt; g_defKind = got; } else if (got > g_defKind.load()) g_defKind = got; g_defLast = ctAt; }   /* 0.22.149 */
-      if (got == 11) { ppFirst = ctRec(c.att)->first; ppAtt = c.att; ppAt = ctAt; }
+    // A fresh held contact, refusal, targeting change or native rejection
+    // closes this one-shot delivery. Re-polling a proposal cannot renew it.
+    // An accepted poll while the same stroke is still leaving the weapon is
+    // neither: it kept closing the delivery a frame after it was earned.
+    if(c.pending && !c.committed){
+        const bool allowed=c.ninj && (got==10 || got==11);
+        if(!allowed || c.handed || (!c.earned.query && c.apart))
+            finishAdultDelivery(c.att,c.atk,c.pending,allowed);
+    }
+    if (!g_playFlat && c.ninj && (got == 9 || got == 10 || got == 11)) { latchSet(c.att, c.atk, got, gtr::attackOccurrence(c.att),&c.earned); ctAtt = c.att; ctAt = GetTickCount64(); acceptedAttack(c.att,c.atk,got,ctAt,c.defendingPass);
+      fp::heightDefended(got);
+      // The game probes the result repeatedly, including before its first
+      // wind-up. End an adult combo only on the matched native reaction.
+      if (got != 9 && !adultBladeDefense(c.att)) gtr::comboEndByParry(c.att);
+      ctNote(c.att, ctAt, c.atk, got, gtr::attackOccurrence(c.att),c.physicalClock,c.physicalAt); icpt::trk.rearm(); { if (g_defFirstAtt.load() != c.att || g_defAtk.load() != c.atk || ctAt - g_defLast.load() > 300) { g_defFirstAtt = c.att; g_defAtk = c.atk; g_defFirst = ctAt; g_defKind = got; } else if (got > g_defKind.load()) g_defKind = got; g_defLast = ctAt; }   /* 0.22.149 */
+      if (got == 11) {
+          const auto first=ctRec(c.att)->first;
+          // Delivery never moves a perfect counter's timestamp to the poll.
+          ppFirst=first; ppAtt=c.att;
+          ppAt=(c.pending || c.earned.query) ? first : ctAt;
+      }
       // A later ordinary defense cannot inherit an older perfect counter/opening.
       if (got != 11 && ctRec(c.att) && ctRec(c.att)->outcome != 11 && ppAtt.load() == c.att) { ppAtt = nullptr; ppAt = 0; ppFirst = 0; }
       if (got == 10 && ctRec(c.att) && ctRec(c.att)->outcome == 10 && !deferredPlain(ctRec(c.att))) { if (g_parOpen.en && g_parOpen.en != c.att && g_parOpenOld.en != c.att) { g_parOpenOld = g_parOpen; g_parOpen = gdg::ParOpen{}; } gdg::parNote(parOf(c.att), c.att, c.atk, ctAt, gtr::attackOccurrence(c.att)); }   // 0.22.174 a PLAIN parry opens that enemy (2 hits / 4 s); a block never; a perfect parry keeps its own rules
-      if (got == 10 || got == 11) { if (parriedAtt.load() != c.att || ctAt - parriedAt.load() > 300) g_parriedFirst = ctAt; parriedAtt = c.att; parriedAt = ctAt; }   /* 0.22.139 g_parriedFirst: the first contact of the defended attack */ if (got == 10) { if (parryTurns(c.att, ctAt, ppAtt.load(), ppAt.load())) {
+      if ((got == 10 || got == 11) && !adultBladeDefense(c.att)) { if (parriedAtt.load() != c.att || ctAt - parriedAt.load() > 300) g_parriedFirst = ctAt; parriedAtt = c.att; parriedAt = ctAt; }   /* 0.22.139 g_parriedFirst: the first contact of the defended attack */ if (got == 10) { if (parryTurns(c.att, ctAt, ppAtt.load(), ppAt.load())) {
           static gdg::ParOpen turnEvent;
           const u64 before = turnEvent.at; gdg::parNote(turnEvent, c.att, c.atk, ctAt, gtr::attackOccurrence(c.att));
           if (turnEvent.at != before) { g_pendTurnAtt = c.att;   /* 0.22.272 the turn begins at the game's own reaction (parryImpactTick) */  }
@@ -15590,6 +17158,17 @@ static void hParried(u8 *ai, int idx) {
     oParried(ai,idx);
     const int outcome=idx==5 ? 11 : 10;
     if(!actor || actor==hero || !readable(ai+0x500,4) || *(int *)(ai+0x500)!=3 || (took!=outcome && !registered))return;
+    // .290: a red attack can enter this state although the game refuses every
+    // block and parry of it (owner's .289 log 3195, 3757, 7294: sword 65 to
+    // 140 cm away, nothing offered, health lost 16 to 31 ms later). That is not
+    // your parry. Blue attacks show the same stale result and stay confirmed.
+    u64 red=0;
+    if(took!=outcome && kindOf(actor,&red)==2 && undefendedAttack(actor,red,GetTickCount64())) {
+        static u64 n=0;
+        if(n++<40)logf("PARRY REACTION: enemy %p's red attack %016llx entered its parried state with no parry of yours accepted (hit-result code %d) - not counted as a parry",
+                       (void*)actor,(unsigned long long)red,took);
+        return;
+    }
     if(registered && took!=outcome)
         logf("PARRY REACTION: native %s on incoming enemy %p entered its parried state; prior hit-result code %d",
              idx==5?"perfect parry":"plain parry",(void*)actor,took);
@@ -15872,7 +17451,7 @@ static void hStop(u8 *act) {
         if(hero && act && readable(act+0x38,8) && *(u8**)(act+0x38)==hero)
             tutorial_trace::event(tutorial_trace::Stop,(u64)hero,fp::rigEpoch.load(),frameCtr(),g_renderEpoch.load(),flrId(act),(u64)act);
     }
-    AcquireSRWLockExclusive(&g_activityLock);g_activityState.stop((uintptr_t)act);g_ladderActions.stop((uintptr_t)act);ReleaseSRWLockExclusive(&g_activityLock);
+    AcquireSRWLockExclusive(&g_activityLock);g_clashLead.stop((uintptr_t)act);g_activityState.stop((uintptr_t)act);g_ladderActions.stop((uintptr_t)act);ReleaseSRWLockExclusive(&g_activityLock);
     AcquireSRWLockExclusive(&g_rollActionLock);g_rollAction.stop((uintptr_t)act);ReleaseSRWLockExclusive(&g_rollActionLock);
     if (act && act == g_jinAct.load()) g_jinActStopAt = GetTickCount64();
     if (act && act == g_bowGestAct.load()) { g_bowGestAct = nullptr; const u64 nowB = GetTickCount64(), e = nowB + 150; if (vrin::bowGestMaskUntil.load() > e) vrin::bowGestMaskUntil = e; logf("BOW (gesture): the game's bow action stopped after %llu ms (from rva 0x%llx) - the hold eases out", (unsigned long long)(nowB - g_bowGestActAt.load()), (unsigned long long)((u64)__builtin_return_address(0) - (u64)g_base)); }   // 0.22.228
@@ -16137,12 +17716,7 @@ static void bfxJinDueTick(u64 now) {
         incomingFx={g_bfxTpl,g_defStream.att,d.impact,d.epoch,g_defAtk.load(),g_defFirst.load(),g_touchHandAt.load()};
         receiptTemplate=g_bfxTpl;
         ReleaseSRWLockExclusive(&fxReceiptLock);
-        // The authored parry may play well after these particles. Leave its
-        // sound to the game, even if the earlier defense query said "block".
-        const auto &stream=g_defStream;
-        const auto proof=attackProof(stream.att,stream.atk,stream.queryFirst?stream.queryFirst:stream.first,0);
-        if (!proof.plain && !proof.perfect && (proof.impact ? proof.impact==d.impact : stream.got==9))
-            ksnd::queueSilentClash(stream.att,d.impact,nullptr,true,d.impact);
+        // A spark is visual evidence only. Leave the block or parry sound to the game.
     }
 }
 // Only the signature-checked script caller accepts a null instance. Consume
@@ -16165,6 +17739,7 @@ static bool alreadyPresented(u8 *pf,const void *caller) {
     if (repeat) { static std::atomic<u64> count{0}; if (++count<=12) logf("CLASH FX: skipped the script's repeat of an already presented sword contact"); }
     return repeat;
 }
+static void finishShieldFeedback(u64 now,bool idleOnly);
 static blade_clash::GuardKey nativeGuardIdentity(u8 *pf,u64 now){
     if(now>guardWatchUntil.load(std::memory_order_relaxed)||!bfxIsTpl(pf,g_bfxGuardId))return {};
     const auto scoped=spawningGuard;
@@ -16195,6 +17770,7 @@ static bool repeatGuard(const blade_clash::GuardKey& k,u8 *pf,const void *caller
     ReleaseSRWLockExclusive(&guardEffectsLock);return repeat;
 }
 static void guardedFxTick(u64 now){
+    finishShieldFeedback(now,false);
     if(now>guardWatchUntil.load(std::memory_order_relaxed))return;
     struct Pending {blade_clash::GuardKey key;float point[3];bool hasPoint;};
     Pending due[16]{};unsigned count=0;
@@ -16223,14 +17799,11 @@ static void guardedFxTick(u64 now){
         GuardEffectScope scope(k);
         const auto effect=contactFx(k.at,"the enemy's confirmed guard contact",true,true);
         AcquireSRWLockExclusive(&guardEffectsLock);
-        if(auto *r=guardEffects.find(k)){r->made=effect.made;r->tpl=effect.made?g_bfxTpl:nullptr;}
+        if(auto *r=guardEffects.find(k)){
+            r->made=effect.made;r->tpl=effect.made?g_bfxTpl:nullptr;
+        }
         ReleaseSRWLockExclusive(&guardEffectsLock);
-        // A guard plan (even code 9/10) may be silent. Only a spark we actually
-        // created can request audio. The post hook decides whether the game supplied it.
-        // In actor-owned mode visible means either a new instance or a
-        // particle we explicitly restarted, never a borrowed native handle.
-        // Both need an audio check, only a new instance can own the VFX.
-        if(effect.visible)ksnd::queueSilentClash(en,k.at,d.hasPoint?d.point:nullptr,true,k.stroke);
+        // The visual retry must never post another weapon sound.
         if(bfxLogOn()&&nBfxLog.fetch_add(1,std::memory_order_relaxed)<600){
             logf("ENEMY GUARD FX: actor %p stroke %llu, %llu ms after contact: %s",(void*)en,(unsigned long long)k.stroke,
                 (unsigned long long)(now-k.at),effect.made?"native clash instantiated":effect.visible?"learned native particles restarted":"game declined the available clash effects");
@@ -16276,8 +17849,8 @@ static u8 *hInstVr(u8 *pf, int a) {   // Observe accepted particle calls; a prov
 static void bfxTick() {   // game thread, every tick
     const u64 tn = GetTickCount64(); u8 *h = fp::heroPtr(); if (h != g_bfxHero && g_bfxHero) { g_bfxHero = h; g_bfxHandle = nullptr; g_bfxTpl = nullptr; g_bfxHeldAt = 0; }
     if (g_bfxHandle && g_bfxHeldAt && tn - g_bfxHeldAt > 4000) bfxRelease();
-    ksnd::finishSilentClash(tn);
     guardedFxTick(tn);
+    ksnd::steelTick(tn);
     bfxJinDueTick(tn);   /* 0.22.277 */
     if (g_bfxTestAt && tn >= g_bfxTestAt) { g_bfxTestAt = 0; char w[96]; snprintf(w, sizeof w, "FLAT REPLAY TEST %d of 4 - a second spark about 1.5 s after the enemy's block", g_bfxTests); const bool ok = bfxSpawn(w, true);
         u8 *t = g_bfxTpl, *o = g_bfxHandle; float hp[3], tp[3] = {0, 0, 0}; const bool hOk = rdF3(h, hp) != 0.0f; bool tOk = false; alignas(16) float wv[4] = {0, 0, 0, 0};
@@ -16460,8 +18033,11 @@ static void hLaunch(u8 *act) { const bool ok = act && readable(act + 0x28, 0x18)
         const u32 tick=tickValid?*(volatile u32*)(g_base+RVA_FRAMECTR):0;
         const int nativeActionClass=isHero&&readable(act,8)?fp::classId(act):-1;
         const u64 activityId=flrId(act),activityTime=tickValid?GetTickCount64():0;
+        const bool ownBind=isHero && scripted_activity::isClashHero(activityId) && !g_playFlat &&
+            fp::rigKind.load()==655 && !vrin::manualThird() && !g_mythStandoff.load() && g_jinMode.load()!=21;
         AcquireSRWLockExclusive(&g_activityLock);
         g_activityState.launch((uintptr_t)*(u8 **)(act+0x38),(uintptr_t)act,activityId,tick,activityTime);
+        g_clashLead.launch((uintptr_t)hero,(uintptr_t)act,activityId,activityTime,ownBind);
         g_ladderActions.launch(isHero?(uintptr_t)hero:0,(uintptr_t)act,nativeActionClass,activityId,activityTime);
         ReleaseSRWLockExclusive(&g_activityLock);
     }
@@ -16635,6 +18211,7 @@ static bool blockAnim(u8 *en) {   // game thread only: the enemy plays its own b
     return playBlock(en, oh); }
 #include "guard_brace_game.inc"
 #include "guard_response_game.inc"
+#include "shield_feedback_game.inc"
 static int gameBlockFx(u8 *en, bool anim,const float *contact=nullptr,u64 at=0) {
     if (!g_playFlat) {
         if (!at) return 0;
@@ -16642,13 +18219,12 @@ static int gameBlockFx(u8 *en, bool anim,const float *contact=nullptr,u64 at=0) 
         if (anim && blockAnim(en)) {
             ++nGbAnim;
             // The reaction changes the pose. Only a successful audio post proves it sounded.
-            // Audio ownership follows a made spark in guardedFxTick, never clip startup.
+            // A native particle is independent of the audio receipt.
             return 1;
         }
         if (anim) ++nGbAnimRefused;
         // A planned or started animation does not prove that a particle appeared.
-        // All confirmed guards share guardedFxTick's short native observation.
-        // Its own audio is requested only if that fallback really emits.
+        // Native VFX and audio are observed separately for this contact.
         return 2;
     }
     // Flat research and callers without a physical contact: 1 = the enemy's block reaction started (its clang follows at 80 ms), 2 = the clang alone, 0 = neither
@@ -16713,6 +18289,7 @@ static void tick() {   // game thread
     pk = dn; }
 } // namespace r6
 } // namespace gtr
+#include "adult_parry_game.inc"
 // 30 Nov 13:57 (declared with g_mode16Att above): game thread, at the tick Jin's mode becomes 16
 static u8 *impactOwnerNow(u64 m16) {
     u8 *who[8]; bool striking[8]; float cm[8]; int n = 0; float h3[3] = {0, 0, 0}; u8 *hero = fp::heroPtr(); const bool hOk = hero && rdF3(hero, h3) != 0.0f; const float u = g_cfg.unitsPerM * 0.01f;
@@ -16983,6 +18560,257 @@ static void onBlow() {   // hHitProc after the game composed / delivered a real 
 // had been nearly still for 80 ms or after a blow that was DEFENDED (0.22.47). A blow that lands on Jin now starts one the same way: the tip dropping
 // under the parry speed and coming back over it is a new movement.
 static std::atomic<u64> nHitRearm{0};
+// Protected by attackBookLock. Binding to the affected controller pass
+// (not a timer on Jin) leaves a new counter or a different opponent free.
+static failed_defense::Receipt failedGuards[NR]{};
+static failed_defense::Interrupted interruptedMotion[NR]{};
+// Never turn one failed defense into a global no-damage timer. A new
+// physical cut (including against the same foe) remains eligible.
+static bool interruptedPass(int i,u64 touched,u64 pass,bool assist) {
+    if(!combat_style::failedDefenseProtection || combat_style::classic() || !pass ||
+       !touched || i<0 || i>=NR || !adultBladeDefense(reg[i],true) || g_cfg.xr!=4 ||
+       g_flatRender.load() || g_ghOn.load() || g_mythStandoff.load() ||
+       g_mythNoHits.load() || vrin::manualThird())return false;
+    AttackBookGuard lock;
+    return interruptedMotion[i].matches(reg[i],fp::rigEpoch.load(),g_renderEpoch.load(),
+                                         regGen[i],g_drawnAt.load(),pass,touched,assist);
+}
+static bool failedGuardCarry(int i,u64 touched,u64 pass,const char* where) {
+    if(!combat_style::failedDefenseProtection || !pass || !touched || i<0 || i>=NR ||
+       g_playFlat || fp::rigKind.load()!=655 || g_cfg.xr!=4 || g_flatRender.load() ||
+       g_ghOn.load() || g_mythStandoff.load() || g_mythNoHits.load() || vrin::manualThird())return false;
+    if(interruptedPass(i,touched,pass,false)) {
+        logf("FAILED GUARD: %s on previously refused oscillation pass %llu after HP loss | %s",
+             where,(unsigned long long)pass,enemyLabel(reg[i]));
+        return true;
+    }
+    failed_defense::Receipt r;
+    {
+        AttackBookGuard lock;
+        auto& pending=failedGuards[i];
+        if(!pending.matches(reg[i],fp::rigEpoch.load(),g_renderEpoch.load(),regGen[i],
+                            g_drawnAt.load(),pass,touched))return false;
+        r=pending;
+    }
+    logf("FAILED GUARD: %s +%llu ms after health loss, %s pass %llu (impact pass %llu), no outgoing light hit | %s",
+        where,(unsigned long long)(touched-r.hurt),pass==r.stroke?"same":"impact turn",
+        (unsigned long long)pass,(unsigned long long)r.stroke,enemyLabel(reg[i]));
+    return true;
+}
+// Called only after the original receiver removed HP from adult Jin. Phase
+// can already be zero at this point, but the last native melee windup and
+// occurrence still identify it. Never infer a trade from a parry proposal.
+static void noteIncomingDamage(u8* actor,u64 tick,u64 pass,u64 previousSample=0) {
+    auto *attempt=adult_intercept::MissedGuard::active;
+    const bool posed=attempt && attempt->swing.actor==uintptr_t(actor) &&
+        combat_style::failedDefenseProtection && !combat_style::classic() &&
+        attempt->scene==fp::rigEpoch.load() && attempt->world==g_renderEpoch.load() &&
+        tick>=attempt->at && tick-attempt->at<=48 && hitAtt==actor && hitAt==attempt->at;
+    if(!actor || (!pass && !posed) || !parryOn || g_cfg.xr!=4 || !g_atkInvuln || g_flatRender.load() ||
+       g_ghOn.load() || g_mythStandoff.load() || g_mythNoHits.load() || vrin::manualThird() ||
+       !adultBladeDefense(actor,true))return;
+    const int i=regIdx(actor);
+    if(i<0 || !regGen[i])return;
+    if(pass && combat_style::failedDefenseProtection && !combat_style::classic() &&
+       actor==hitAtt && tick>=hitAt && tick-hitAt<=48 && alive(actor) &&
+       regBornAt[i] && regBornAt[i]<=hitAt) {
+        const u64 now=qpcMs(),draw=g_drawnAt.load();
+        if(draw && draw<=tick && previousSample && previousSample>=pass &&
+           now>=previousSample && now-previousSample<=60) {
+            const bool repeat=combat_style::oscillating(now);
+            AttackBookGuard lock;
+            interruptedMotion[i]={actor,fp::rigEpoch.load(),draw,pass,tick,
+                                  g_renderEpoch.load(),regGen[i],repeat};
+        }
+    }
+    // No blade intersection is required to fail a block. Validate the
+    // attempted guard against its own damaging callback, not a newer
+    // phase or a defense from an earlier hit of the combo.
+    if(posed && alive(actor)){
+        const auto s=attempt->swing;
+        attempt->swing={};
+        const u64 sampleNow=qpcMs();
+        bool tracked=false;
+        {
+            const std::lock_guard<std::mutex> lock(adultGuard.lock);
+            const auto& h=adultGuard.hand;
+            tracked=h.stamp.actor.epoch==attempt->scene && h.stamp.epoch==attempt->world &&
+                h.draw==attempt->draw && h.chain==attempt->chain && h.trackedAt &&
+                sampleNow>=h.trackedAt && sampleNow-h.trackedAt<=60;
+        }
+        if(tracked && s.generation==regGen[i] && s.first>=regBornAt[i]){
+            const bool recognized=pass && (lastRecognizedPhysical.load()==pass ||
+                g_lastSwingBeganAt.load()==pass);
+            const auto draw=g_drawnAt.load();
+            failed_defense::Receipt bound{};
+            {
+                AttackBookGuard lock;
+                for(const auto& a:observedAttacks.rows)if(a.actor==actor){
+                    const auto& own=a.owner;
+                    if(a.attack==s.attack && a.first==s.first && own.component==s.component &&
+                       own.instance==s.instance && own.occurrence==s.occurrence &&
+                       own.generation==s.generation && own.scene==attempt->scene && own.world==attempt->world)
+                        bound=failed_defense::guardAtImpact(a,tick,draw,pass,previousSample,sampleNow,recognized);
+                    if(bound.actor)failedGuards[i]=bound;
+                    break;
+                }
+            }
+            if(bound.actor)logf("FAILED GUARD: tracked posture on %p attack %016llx instance %u at HP loss, pass %llu, recognized %d, sample age %llu ms",
+                (void*)actor,(unsigned long long)s.attack,s.instance,(unsigned long long)pass,int(recognized),
+                (unsigned long long)(sampleNow-previousSample));
+        }
+    }
+    if(!pass)return;
+    u64 started=0,swing=0,def=0;
+    AcquireSRWLockShared(&gtr::phLock);
+    for(const auto& p:gtr::ph)if(p.own==actor){
+        started=p.blowStart;swing=p.occurrence;def=p.def;break;
+    }
+    ReleaseSRWLockShared(&gtr::phLock);
+    if(!swing || !started || started<regBornAt[i] || tick<started ||
+       tick-started>=3000 || !gtr::isMeleeDef(def))return;
+    u64 key=0;
+    const int kind=gtr::kindOf(actor,&key);
+    if((kind!=0 && kind!=1) || !key)return;
+    // Physical steel on the previous pose can precede the new pass, as
+    // when the point turns back through a parry-only attack on impact.
+    // Do not use a proposed guard or the global last weapon clash.
+    const auto motionId=defenseSampleStroke.load();
+    const bool trackMiss=combat_style::failedDefenseProtection && actor==hitAtt &&
+        tick>=hitAt && tick-hitAt<=48 && (!motionId || motionId==pass) && alive(actor);
+    const auto at=trackMiss ? qpcMs() : 0;
+    const auto recognized=trackMiss && g_lastSwingBeganAt.load()==pass ? g_lastSwingAt.load() : 0;
+    failed_defense::Evidence miss{previousSample,pass,at,false,motionId==pass};
+    adult_intercept::Swing nearSteel{};
+    if(trackMiss && !combat_style::classic()){
+        const std::lock_guard<std::mutex> hold(adultGuard.lock);
+        for(const auto& row:adultGuard.rows){
+            const auto& o=row.last;
+            const auto& w=row.result;
+            if(o.swing.actor!=uintptr_t(actor) || o.swing.attack!=key || o.swing.occurrence!=swing ||
+               o.swing.delayed || !o.known || o.gripRole==-1 || !o.hand.draw || o.hand.draw!=adultGuard.hand.draw ||
+               o.hand.chain!=adultGuard.hand.chain || o.hand.stamp.actor.epoch!=fp::rigEpoch.load() ||
+               o.hand.stamp.epoch!=g_renderEpoch.load() || at<o.at || at-o.at>48 ||
+               at<o.hand.trackedAt || at-o.hand.trackedAt>60 || !w.valid || !w.weaponKnown ||
+               !w.continuous || w.glanced)continue;
+            if(failed_defense::closeGuard(w.gapCm,w.hiltGapCm,w.absoluteCos,
+                    w.approachAt && at>=w.approachAt && at-w.approachAt<=95,
+                    w.measured && w.held))nearSteel=o.swing;
+            break;
+        }
+    }
+    // Capture a failed *physical* guard at the HP loss, before the
+    // incoming phase disappears. Do not infer intent from a parry offer.
+    adult_intercept::Swing raised{};
+    u64 draw=0;
+    if(!kind && !combat_style::classic()){
+        const auto at=qpcMs();
+        const std::lock_guard<std::mutex> lock(adultGuard.lock);
+        for(const auto& row:adultGuard.rows){
+            const auto& o=row.last;
+            const auto& w=row.result;
+            if(o.swing.actor!=uintptr_t(actor) || o.swing.attack!=key || o.swing.occurrence!=swing ||
+               o.swing.delayed || !o.hand.draw || o.hand.draw!=adultGuard.hand.draw ||
+               !o.hand.stamp.matches(adultGuard.hand.stamp) || !o.known || o.gripRole==-1 ||
+               at<o.at || at-o.at>50 || at<o.hand.trackedAt || at-o.hand.trackedAt>60 ||
+               o.hand.stamp.actor.epoch!=fp::rigEpoch.load() || o.hand.stamp.epoch!=g_renderEpoch.load() ||
+               !w.valid || !w.continuous || !w.weaponKnown || !(w.absoluteCos<=.8f) ||
+               !(w.heightCm>=85.f && w.heightCm<=210.f && w.aheadCm>=12.f &&
+                 w.aheadCm<=105.f && fabsf(w.sideCm)<=55.f))continue;
+            const auto upright=[](const blade_contact::Steel& blade){
+                const auto axis=melee::sub(blade.tip,blade.guard);
+                return axis.z>0 && axis.z>=.55f*melee::len(axis);
+            };
+            if(!upright(o.hand.blade) || !upright(w.previousPlayer))continue;
+            // A settled guard must have preceded this movement. An
+            // overhead cut already on its way before impact is a trade.
+            const auto& pose=o.hand;
+            for(unsigned k=1;k<10;++k){
+                const auto& p=adultGuard.trail[(adultGuard.cursor+10-k)%10];
+                if(p.chain!=pose.chain || !p.stamp.sameSpace(pose.stamp) ||
+                   p.stamp.sample<=0 || p.stamp.sample>=pose.stamp.sample || !upright(p.blade))break;
+                const auto ns=pose.stamp.sample-p.stamp.sample;
+                if(ns>85000000)break;
+                const float length=melee::len(melee::sub(pose.blade.tip,pose.blade.guard));
+                if(!(length>0 && melee::len(melee::sub(p.blade.guard,pose.blade.guard))<=.38f*length &&
+                     melee::len(melee::sub(p.blade.tip,pose.blade.tip))<=.75f*length))break;
+                if(ns>=30000000){
+                    raised=o.swing;draw=pose.draw;
+                    if(previousSample<pose.readAt || previousSample>at || previousSample-pose.readAt>8)
+                        previousSample=0;
+                    break;
+                }
+            }
+        }
+    }
+    AttackBookGuard lock;
+    for(const auto& a:observedAttacks.rows)if(a.actor==actor){
+        const auto& owner=combat_style::classic()?a.liftOwner:a.owner;
+        if(a.attack==key && !a.nextWindup && a.first>=regBornAt[i] && a.last>=started &&
+           tick>=a.last && tick-a.last<=150 && owner.occurrence==swing &&
+           owner.scene==fp::rigEpoch.load() && owner.world==g_renderEpoch.load() &&
+           owner.generation==regGen[i] && !a.nativeParry && !a.nativePerfect && !a.nativeBlock)
+        {
+            if(trackMiss){
+                miss.closeGuard=nearSteel.first==a.first && nearSteel.generation==owner.generation &&
+                    nearSteel.component==owner.component && nearSteel.instance==owner.instance;
+                const auto receipt=failed_defense::capture(a,owner,observedAttacks.contact,
+                    tick,g_drawnAt.load(),recognized,miss,&observedAttacks.closedSteel);
+                if(receipt.actor)failedGuards[i]=receipt;
+            }
+            observedAttacks.contact.note({actor,owner.scene,swing,pass,tick,started,
+                                           owner.world,owner.generation,true,a.attack,a.first,owner.component,owner.instance,kind==1,
+                                           raised.first==a.first && raised.generation==owner.generation &&
+                                           raised.component==owner.component && raised.instance==owner.instance ? draw : 0,
+                                           draw?previousSample:0});
+        }
+        break;
+    }
+}
+static void noteIncomingDamage(u8* actor,u64 tick){
+    // The first accelerating segment can finish on the poll AFTER damage.
+    // atk::Intent dates it to its first endpoint, the previous controller
+    // input sample. Never borrow an earlier reversal or a later fresh cut.
+    noteIncomingDamage(actor,tick,physicalStroke.load(),physicalSampleAt.load());
+}
+static bool interruptedGuard(int j,u64 tick,u64 pass,u64 sample,u64 seen,float radius,float speed,float closing,
+                             float gap,float steel,bool soft,bool softCrossing,combat_contact::LateIntercept& probe,
+                             bool activeOnset=false){
+    const auto occurrence=gtr::attackOccurrence(reg[j]);
+    const auto began=dodge_recovery::beganAt(pass,sample,tick);
+    if(!occurrence || !began || !regBornAt[j] || began<regBornAt[j])return false;
+    u64 draw=0;
+    if(activeOnset && !combat_style::classic() && seen && tick>=seen &&
+       tick-seen<=combat_contact::LateIntercept::liftWaitMs){
+        const std::lock_guard<std::mutex> guard(adultGuard.lock);
+        draw=adultGuard.hand.draw;
+    }
+    AttackBookGuard lock;
+    const auto *h=observedAttacks.contact.previous(reg[j],fp::rigEpoch.load(),g_renderEpoch.load(),
+                                                  regGen[j],occurrence,pass,tick,draw);
+    if(!h)return false;
+    for(const auto& a:observedAttacks.rows)if(a.actor==reg[j]){
+        const auto& owner=combat_style::classic()?a.liftOwner:a.owner;
+        if(a.nextWindup || !h->identifies(a.actor,a.attack,a.first,owner))return false;
+        if(draw && draw==h->guardDraw && (pass==h->stroke || seen>=h->at) && !a.nativeParry && !a.nativePerfect && !a.nativeBlock &&
+           defensive_raise::guardExit(*h,began,seen,tick,softCrossing,gap,steel))return true;
+        // Preserve the original same-pass and shorter limit everywhere else.
+        if(h->stroke!=pass || tick-h->at>combat_contact::LateIntercept::waitMs)return false;
+        if(defensive_raise::interrupted(*h,began,seen,radius,speed,closing) ||
+           (softCrossing && observedAttacks.contact.metBlue(*h,owner,seen,tick)))return true;
+        if(soft && !probe.actor && defensive_raise::interruptedBlue(*h,began,seen,gap,steel,speed,closing)){
+            // Being hit before this blade meets the body cannot itself
+            // cancel a recognized cut. The steel can meet one pose later.
+            probe={reg[j],a.attack,a.first};
+            probe.source=owner;
+            probe.movingPass=pass;
+            probe.guardProbe=probe.requireCrossing=probe.blueProbe=probe.requireSteel=true;
+            probe.approachWait=combat_contact::LateIntercept::waitMs;
+        }
+        return false;
+    }
+    return false;
+}
 static void jinTookBlow(u8 *rec) { u8 *hero = fp::heroPtr(); if (!hero || !rec || !readable(rec, 0x60)) return;
     u8 *tg = *(u8 **)(rec + 0x48), *at = *(u8 **)(rec + 0x58); if (tg != hero || !at || at == hero || ((u64)at & 7) || !readable(at, 8)) return;
     const int oc = *(const int *)(rec + 0x40); if (oc == 9 || oc == 10 || oc == 11) return; const int ca = fp::classId(at); if (ca != 14 && ca != 16) return;
@@ -17012,8 +18840,12 @@ using ComposeHitFn=u64(*)(u8*,u8*,u8*);
 static ComposeHitFn originalComposeHit=nullptr;
 static u64 composeGuardHit(u8 *manager, u8 *record, u8 *message) {
     const u64 result=originalComposeHit(manager,record,message);
-    if (GuardHitDispatch::active && (u8 *)__builtin_return_address(0)==g_base+GV_RVA(0x8505f5))
-        GuardHitDispatch::active->afterCompose(record,message);
+    if ((activeSignal || GuardHitDispatch::active) &&
+        (u8 *)__builtin_return_address(0)==g_base+GV_RVA(0x8505f5)) {
+        if(activeSignal)activeSignal->composedFor(record,message);
+        if (GuardHitDispatch::active)
+            GuardHitDispatch::active->afterCompose(record,message);
+    }
     return result;
 }
 static void hHitProc(u8 *rec, u8 *list) {
@@ -17037,6 +18869,7 @@ static void hHitProc(u8 *rec, u8 *list) {
             if (guarded && hscan::nG < hscan::MAXS) memcpy(hscan::snapG[hscan::nG++], hscan::cur, 0x8000);
             else if (!held && h1 < h0 - 0.01f && hscan::nN < hscan::MAXS) memcpy(hscan::snapN[hscan::nN++], hscan::cur, 0x8000);
             hscan::report(); return; } }
+    adult_intercept::MissedGuard guardAttempt;
     if (!injecting && !parryReplay && parryOn && g_cfg.xr == 4 && rec && GetCurrentThreadId() == t_tick.load() && (parryTry(rec) || (jinTookBlow(rec), false))) {   // 0.18.61 held back: block / deflect; 29 Nov 22:40 a blow that lands restarts the parry movement
         if (hybKind == 3) { hybKind = 0; u8 *hero = fp::heroPtr();   // 0.18.70 guard engine: the game's own guard is up - the game takes the blow
             if (hero && readable(hero + 0x1970, 8)) { const float h0 = rdF(hero + 0x1974); parryReplay = true; parrySeen = false; oHitProc(rec, list); parryReplay = false; const float h1 = rdF(hero + 0x1974);
@@ -17044,7 +18877,30 @@ static void hHitProc(u8 *rec, u8 *list) {
                 if (parryShow) logf("PARRY: the game's guard was up -> the game composed 0x%08x = %s, health %.1f -> %.1f%s", parrySeen ? parryFl : 0u, g ? "BLOCKED BY THE GAME (its spark / sound)" : "not guarded by the game", h0, h1, (!g && h1 < h0 - 0.01f) ? (h1 > 0.0f ? " -> health put back" : " -> Jin is dead, health left") : "");
                 return; } }
         if (hybKind == 4) { hybKind = 0; u8 *hero = fp::heroPtr();   // 0.18.76 signal engine: the game takes the guarded record
-            if (hero && readable(hero + 0x1970, 8)) { const float h0 = rdF(hero + 0x1974); parryReplay = true; parrySeen = false; oHitProc(rec, list); parryReplay = false; const float h1 = rdF(hero + 0x1974);
+            if (hero && readable(hero + 0x1970, 8)) {
+                u8 *at=*(u8 **)(rec+0x58);
+                const u64 when=lastBlowAt,scene=fp::rigEpoch.load(),damage=*(const u64 *)(rec+0x80);
+                u64 attack=0;
+                if(damage && at && at==defAtt && adultBladeDefense(at))gtr::kindOf(at,&attack);
+                const auto swing=attack?incomingSwing(at,attack,when):adult_intercept::Swing{};
+                combat_contact::SignalGuard check{swing.first?at:nullptr};
+                if(check.actor && swing.component && swing.instance && swing.generation && !vrin::manualThird() &&
+                   !g_mythStandoff.load() && !activityBody() && !g_flatRender.load()){
+                    // HitProc composes two independent amounts at +E4/+EC. The old
+                    // guard only cleared +E0, leaving the other channels live.
+                    check.bind(rec,hero,damage,scene);
+                    *(float*)(rec+0xE4)=0.f;
+                    *(float*)(rec+0xEC)=0.f;
+                }
+                auto *previous=activeSignal;
+                activeSignal=check.actor?&check:nullptr;
+                const float h0=rdF(hero+0x1974);
+                parryReplay=true;parrySeen=false;oHitProc(rec,list);parryReplay=false;
+                activeSignal=previous;
+                const float h1=rdF(hero+0x1974);
+                if(check.confirms(h0,h1) && fp::heroPtr()==hero && readable(rec,0x88) &&
+                   *(u8 **)(rec+0x48)==hero && *(u8 **)(rec+0x58)==at && *(const u64 *)(rec+0x80)==damage)
+                    guardedSignal(at,swing,scene,when);
                 const bool g = parrySeen && !(parryFl & 0x41u); if (g) nSigGuard++; if (hybPutBack(hero, h0, h1)) nHybRestored++;
                 if (parryShow) logf("PARRY: our guard signal -> the game composed 0x%08x = %s, health %.1f -> %.1f%s", parrySeen ? parryFl : 0u, g ? "GUARDED by the game" : !parrySeen ? "no blow reached Jin" : "NOT guarded", h0, h1, h1 < h0 - 0.01f ? (h1 > 0.0f ? " -> health put back" : " -> Jin is dead, health left") : "");
                 return; } }
@@ -17136,7 +18992,8 @@ static bool comboFreeEnemy(u8 *en) { return en && comboOffHealth > 0.0f && fabsf
 static bool khotunDefFree(u8 *en);   // defined with noDefDropFor
 static bool adultDefenseBlocks(u8 *en, u64 now);
 static bool ordinaryDamageGateEnabled();
-static int g_dodgeNoHitMs = 700;
+static u32 windupMsFor(u64 atk);
+static int g_dodgeNoHitMs = 400;
 static dodge_recovery::Cycle playerDodgeCycle() {
     if(!g_dodgeAt.load() || g_playFlat || fp::rigKind.load()!=655 || vrin::manualThird())return {};
     AcquireSRWLockShared(&g_rollActionLock);
@@ -17167,6 +19024,25 @@ static bool ordinaryParryProtected(int slot,u64 touched,u64 stroke,const char *s
          (unsigned long long)(now-at),enemyLabel(reg[slot]));
     return true;
 }
+// A query is a proposal. Only the result of this attack can waive
+// protection on its remaining contacts, never the next blow in a combo.
+static bool resolvedParryOpen(u8 *en,u64 now) {
+    if(!adultBladeDefense(en))
+        return parryOpen(en,parriedAtt.load(),parriedAt.load(),now,parriedOpenMs);
+    if(!en || parriedOpenMs<=0)return false;
+    const int slot=regIdx(en);
+    const u64 occurrence=gtr::attackOccurrence(en);
+    AttackBookGuard lock;
+    for(const auto &r:observedAttacks.rows)if(r.actor==en) {
+        const u64 at=r.nativePerfect ? r.nativePerfect : r.nativeParry;
+        return !r.nextWindup && at && at>=r.first && now>=at && now-at<(u64)parriedOpenMs &&
+            (!r.owner.component || (r.owner.scene==fp::rigEpoch.load() &&
+             (!occurrence || !r.owner.occurrence || r.owner.occurrence==occurrence) &&
+             (slot<0 || ((!r.owner.generation || r.owner.generation==regGen[slot]) &&
+                         at>=regBornAt[slot]))));
+    }
+    return false;
+}
 static bool dodgeFlankOpen(u8 *en, u64 now);
 static int khotunImpactProtection(u8 *en, u64 now) {
     if (pcMode == 0 || !g_atkInvuln || !comboFreeEnemy(en) || clsOf(en) != 14) return gdg::P_NONE;
@@ -17177,9 +19053,10 @@ static int khotunImpactProtection(u8 *en, u64 now) {
     const u64 strikeAt = gtr::strikeStart(en);
     pi.strikeAgeMs = strikeAt && now >= strikeAt ? now-strikeAt : ~u64(0);
     pi.counter = ppCutOk(en);
-    pi.ppWindow = en == ppAtt.load() && combat_policy::recent(now, ppFirst.load(), (u64)ppOpenMs);
-    pi.parriedOpen = parryOpen(en, parriedAtt.load(), parriedAt.load(), now, parriedOpenMs);
-    if (pi.parriedOpen && phase && parriedAt.load() && now >= parriedAt.load() && wu + 50 < now-parriedAt.load()) pi.parriedOpen = false;
+    pi.ppWindow = combat_policy::recent(now,ppFirst.load(),(u64)ppOpenMs) &&
+        (combat_style::classic() ? en==ppAtt.load() : perfectGuardAllowed(en,now));
+    pi.parriedOpen = resolvedParryOpen(en,now);
+    if (pi.parriedOpen && !adultBladeDefense(en) && phase && parriedAt.load() && now >= parriedAt.load() && wu + 50 < now-parriedAt.load()) pi.parriedOpen = false;
     return gdg::protect(pi);
 }
 static bool comboBlocksDelivery(u8 *en) {
@@ -17188,10 +19065,11 @@ static bool comboBlocksDelivery(u8 *en) {
     if (!gtr::inCombo(en, &def) || !gtr::isMeleeDef(def)) return false;
     gdg::ProtIn pi; pi.melee = true; pi.combo = true;
     pi.counter = ppCutOk(en);
-    pi.ppWindow = en == ppAtt.load() && combat_policy::recent(now, ppFirst.load(), (u64)ppOpenMs);
+    pi.ppWindow = combat_policy::recent(now,ppFirst.load(),(u64)ppOpenMs) &&
+        (combat_style::classic() ? en==ppAtt.load() : perfectGuardAllowed(en,now));
     u64 wu = 0; const int phase = gtr::phase(en, &wu);
-    pi.parriedOpen = parryOpen(en, parriedAtt.load(), parriedAt.load(), now, parriedOpenMs);
-    if (pi.parriedOpen && phase && parriedAt.load() && now >= parriedAt.load() && wu + 50 < now - parriedAt.load()) pi.parriedOpen = false;
+    pi.parriedOpen = resolvedParryOpen(en,now);
+    if (pi.parriedOpen && !adultBladeDefense(en) && phase && parriedAt.load() && now >= parriedAt.load() && wu + 50 < now - parriedAt.load()) pi.parriedOpen = false;
     return gdg::protect(pi) == gdg::P_COMBO;
 }
 namespace eg {
@@ -17211,7 +19089,9 @@ static void landedFeedback(const impact_feedback::ContactHistory::Entry &touch){
         return;
     }
     const u64 now=GetTickCount64();
-    const auto cue=activeImpact.confirm(touch.key,now,rumble,rumbleMs>0?u32(rumbleMs):0);
+    const auto duration=rumbleMs>0?u32(rumbleMs):0u;
+    const auto cue=touch.waiting ? trialContacts.landed(touch,now,rumble,duration)
+                                 : activeImpact.confirm(touch.key,now,rumble,duration);
     if(!S || !(cue.amp>0) || !cue.rightMs)return;
     bool right=false,left=false;
     vrin::pulseHeld(1,cue.amp,cue.rightMs,&right,true);
@@ -17223,10 +19103,18 @@ static void landedFeedback(const impact_feedback::ContactHistory::Entry &touch){
              right?(long)S->hapPulseSeq[1]:0L,cue.rightMs,left?(long)S->hapPulseSeq[0]:0L,cue.leftMs);
 }
 #include "fragment_game.inc"
+#include "windup_cut_game.inc"
+static void windupContactFx(const float *contact,u8 *enemy,const u8 *player,u64 pass,u64 touch){
+    const u64 now=GetTickCount64();
+    float base[3],pos[3];
+    if(!contact || !touch || now<touch || now-touch>150 || !rdF3(enemy,base) || !rdF3(player,pos))return;
+    const auto serial=fp::publishWindupBlood(contact,base,pos);
+    logf("WINDUP CUT: %s pass %llu non-stagger wound FX %llu",enemyLabel(enemy),
+         (unsigned long long)pass,(unsigned long long)serial);
+}
 static combat_contact::StrokeReceipts settledBlade[NR];
 static SRWLOCK bladeReceiptLock=SRWLOCK_INIT;
 static thread_local u64 deliveringStroke=0,deliveringTouch=0;
-static thread_local combat_contact::DeferredTouch releasedTouch;
 struct BladeDelivery {
     u64 previous,previousTouch;
     explicit BladeDelivery(u64 stroke,u64 touched=0)
@@ -17317,24 +19205,40 @@ static bool strikeImpl(int i, float mult, bool kill, int kind, const char *src, 
             logf("STRIKE: queued touch on %p refused in its short imminent-impact window (combo remains open)",(void*)en);
             return false;
         }
+        if(!trainingPhysical && !kill && !kind && !strcmp(src,"katana") &&
+           failedGuardCarry(i,deliveringTouch,deliveringStroke,"delivery")) {
+            settleBlade(i);
+            ++nDeflectDrops;
+            return false;
+        }
         if (!trainingPhysical && ordinaryParryProtected(i,deliveringTouch,deliveringStroke,"delivery")) {
             settleBlade(i); // Do not let an assist replay this refused pass later.
             ++nDeflectDrops;
             return false;
         }
         const CtRec *defense = ctRec(en);
-        if (defense && (trainingPhysical ? childDefenseBlocks(defense,GetTickCount64(),g_lastSwingBeganTick.load(),g_lastSwingAt.load()) :
+        if ((defense || (!trainingPhysical && !combat_style::classic())) && (trainingPhysical ? childDefenseBlocks(defense,GetTickCount64(),g_lastSwingBeganTick.load(),g_lastSwingAt.load()) :
             adultDefenseBlocks(en,GetTickCount64()))) {
-            nDeflectDrops++; logf("STRIKE: delivery refused for %p - defense outcome %d; no fresh eligible counter stroke", (void *)en, defense->outcome);
+            nDeflectDrops++; logf("STRIKE: delivery refused for %p - defense outcome %d; no fresh eligible counter stroke", (void *)en, defense ? defense->outcome : 0);
             return false;
         }
     }
     // A rejected/guarded hit never consumes the ordinary-parry opening. Scope covers both engine paths.
+    auto window=windup_cut::Delivery::current;
+    if(trainingPhysical || egSend || recOnly || kind || kill || !src || strcmp(src,"katana") ||
+       !deliveringStroke || fp::rigKind.load()!=655 || !window.matches(en,fp::rigEpoch.load(),regGen[i],deliveringTouch))
+        window={};
+    if(window.actor && windupReceipts[i].spent(window)){
+        logf("WINDUP CUT: late delivery on %s, attack %llu already paid",enemyLabel(en),(unsigned long long)window.occurrence);
+        return true;
+    }
+    const bool originalCut=!trainingPhysical && !combat_style::classic() && fp::rigKind.load()==655 &&
+        releasedTouch.motionAt(en,deliveringStroke,deliveringTouch,fp::rigEpoch.load(),regGen[i]);
     struct LandedOpening { int i; u8 *en; u32 generation; u64 eventAt, swingAt; float hp;
         ~LandedOpening() { if (eventAt && reg[i] == en && regGen[i] == generation && rdF(en + 0x1974) < hp - 0.01f)
             eg::parryHitLanded(i, en, generation, eventAt, swingAt); }
     } opening{i, en, regGen[i], !egSend && src && !strcmp(src, "katana") && gdg::parOpen(parOf(en), en, GetTickCount64(), g_parOpenMs, g_parOpenHits) ? parOf(en).at : 0,
-        g_lastSwingAt.load(), rdF(en + 0x1974)};
+        originalCut?releasedTouch.recognized:g_lastSwingAt.load(), rdF(en + 0x1974)};
     if (rdF(hero + 0x1974) <= 0.0f) { refuse("Jin is down"); return false; }
     if(trainingPhysical){
         return trainingNative::contact(en,thrust?2:kind,deliveringStroke?deliveringStroke:trainingNative::recognizedStroke.load());
@@ -17344,7 +19248,7 @@ static bool strikeImpl(int i, float mult, bool kill, int kind, const char *src, 
     // uses a different clock. This controls only the optional finish.
     const bool counterPrepared=!g_playFlat && !kill && !egSend && !recOnly && src &&
         !strcmp(src,"katana (perfect-parry counter)") && deliveringTouch &&
-        deliveringTouch>=g_lastSwingBeganTick.load() && deliveringTouch<=GetTickCount64() &&
+        deliveringTouch>=(originalCut?releasedTouch.began:g_lastSwingBeganTick.load()) && deliveringTouch<=GetTickCount64() &&
         confirmedPerfect(en,deliveringTouch) &&
         fragments::prepareCounter(i,opening.generation,deliveringStroke,ctc,GetTickCount64());
     if (cbtMode == 2 && oHitProc && !forceMsg) {   // 0.18.53 / 0.18.55 the game's whole hit path (composer, attack callbacks, delivery) on a record from the library
@@ -17435,11 +19339,22 @@ static bool strikeImpl(int i, float mult, bool kill, int kind, const char *src, 
                 const float h0 = rdF(en + 0x1974); u32 *egf = (egSend && readable(en + guardOff, 4)) ? (u32 *)(en + guardOff) : nullptr; u32 egOld = 0;
                 if (egf) { egOld = *egf; *egf = egOld | 1u; if (h0 < 120.0f) { float *bd2 = (float *)(rec + 0xE0); *bd2 *= 0.05f; } }
                 struct Lst { u64 *p; int n, pad; int f, cap; u64 z; } lst{};
-                evUntil = GetTickCount64() + 400; evTag = 2; injecting = true; oHitProc(rec, (u8 *)&lst); injecting = false;
+                evUntil = GetTickCount64() + 400; evTag = 2; injecting = true;
+                const bool steady=rk==0 && keepAttacking(window,en);
+                bool suppressed=false;
+                {
+                    windup_response::Scope response(steady,en,hero,h0);
+                    oHitProc(rec, (u8 *)&lst);
+                    suppressed=response.consumed;
+                }
+                injecting = false;
                 if(readGuard)eg::guardedMeter(i,en,guardGeneration,GetTickCount64(),guardMax,guardBefore);
                 if (egf) { *egf = (*egf & ~1u) | (egOld & 1u); const float hh = rdF(en + 0x1974); if (hh < h0 && hh > 0.0f) { *(float *)(en + 0x1974) = h0; } if (rk == 4) { brec::nSent++; if (hh < h0 - 0.01f) brec::nSentDamaged++; }
                     logf("ENEMY GUARD: sent to the game %s - health %.1f -> %.1f, put back to %.1f", rk == 4 ? "with the BLOCKED record (the game's own block)" : "with its guard up", h0, hh, rdF(en + 0x1974)); }
-                const float h1 = rdF(en + 0x1974); nStrikes++; if (h1 <= 0.0f && h0 > 0.0f) nKills++;
+                const float h1 = rdF(en + 0x1974);
+                if(recordOpening(i,window,en,h0,h1,steady,suppressed,deliveringStroke))
+                    windupContactFx(ctc,en,hero,deliveringStroke,window.touch);
+                nStrikes++; if (h1 <= 0.0f && h0 > 0.0f) nKills++;
                 fragments::landed(i,en,opening.generation,deliveringStroke,src,kill || egSend || recOnly || trainingPhysical,h0,h1,thrust,counterPrepared);
                 if (!strcmp(src, "katana") && !kill && h1 > 0.0f && h1 < h0 - 0.01f) dmgNote(i, h0 - h1);   // 0.22.174 a plain katana blow's damage (the "would die" estimate)
                 {   // 0.22.126 HITFX (owner: "no hit sound, no rumble, enemies die weird"): what the game did with this blow - logged, nothing changed
@@ -17449,7 +19364,7 @@ static bool strikeImpl(int i, float mult, bool kill, int kind, const char *src, 
                     if (g_ctOn && nd <= 60) { g_hitDiagAt = tn; logf("HITFX #%llu: your blow on %p (class %d) - the enemy's AI state +0x3E84 = %d | Jin's sounds silenced now: %s (%lld ms left), Jin's sword sounds held off (put-away window): %s | health %.1f -> %.1f",
                         (unsigned long long)nd, (void *)en, clsOf(en), readable(en + 0x3E84, 4) ? *(int *)(en + 0x3E84) : -1, tn < g_muteJinUntil.load() ? "YES" : "no", (long long)(g_muteJinUntil.load() > tn ? g_muteJinUntil.load() - tn : 0),
                         tn < g_autoSheatheWin.load() ? "YES" : "no", h0, h1); } }
-                logf("STRIKE %s (game hit path, %s record 0x%llx%s, x%.2f) -> %p (class %d): health %.1f -> %.1f%s [blade pass %llu, actor generation %u] | %s", src, kRecName[rk], (unsigned long long)*(u64 *)(rec + 0x80), (R.fl & 0x10000000u) ? " with the hit reaction" : " NO hit-reaction bit",
+                logf("STRIKE %s (game hit path, %s record 0x%llx%s, x%.2f) -> %p (class %d): health %.1f -> %.1f%s [blade pass %llu, actor generation %u] | %s", src, kRecName[rk], (unsigned long long)*(u64 *)(rec + 0x80), suppressed ? " reaction suppressed" : (R.fl & 0x10000000u) ? " effect flag set" : " effect flag clear",
                      kill ? 0.0f : rm, (void *)en, clsOf(en), h0, h1, h1 == h0 ? " (no damage - guarded, parried or refused by the game)" : "", (unsigned long long)deliveringStroke,regGen[i],enemyLabel(en));
                 return true; } }
         if (!poolOk) logf("STRIKE: the game's hit-message pool is empty - this blow takes the message path");
@@ -17495,10 +19410,22 @@ msgPath:
     const bool viaGame = pDeliver && deliverOn;
     const u32 hid = *(u32 *)(m + 0x2C), st0 = *(u32 *)(m + 0x28); if (msgState && !viaGame) *(u32 *)(m + 0x28) = T.v28;
     const bool dd = g_playFlat && nDiffOurs < 6 && readable(en, sizeof snapE); if (dd) { memcpy(snapE, en, sizeof snapE); dumpMsg("ours", m); }
-    evUntil = GetTickCount64() + 400; evTag = 2; injecting = true; if (viaGame) { *(int *)(m + 0x28) = 2; pDeliver(m); } else oHandleHit(en, m); injecting = false;   // 0.18.49: the game's own delivery (reaction, sound, blood)
+    evUntil = GetTickCount64() + 400; evTag = 2; injecting = true;
+    const bool steady=keepAttacking(window,en);
+    bool suppressed=false;
+    {
+        windup_response::Scope response(steady,en,hero,h0);
+        if (viaGame) { *(int *)(m + 0x28) = 2; pDeliver(m); }
+        else { const windup_response::Message reactionMessage(en,m); oHandleHit(en,m); }
+        suppressed=response.consumed;
+    }
+    injecting = false;   // 0.18.49: the game's own delivery (reaction, sound, blood)
     if (dd) { nDiffOurs++; diffLog(viaGame ? "ours (game delivery)" : "ours", en); }
     if (!viaGame) *(u32 *)(m + 0x28) = st0;
-    const float h1 = rdF(en + 0x1974); const int rc = --*(int *)(m + 8); if (rc == 0) (*(void (**)(u8 *, u64))(*(u8 **)m + 0x10))(m, 1);   // the game's deleting destructor: back to its pool
+    const float h1 = rdF(en + 0x1974);
+    if(recordOpening(i,window,en,h0,h1,steady,suppressed,deliveringStroke))
+        windupContactFx(ctc,en,hero,deliveringStroke,window.touch);
+    const int rc = --*(int *)(m + 8); if (rc == 0) (*(void (**)(u8 *, u64))(*(u8 **)m + 0x10))(m, 1);   // the game's deleting destructor: back to its pool
     nStrikes++; if (lethal) nKills++;
     fragments::landed(i,en,opening.generation,deliveringStroke,src,kill || egSend || recOnly || trainingPhysical,h0,h1,thrust,counterPrepared);
     if ((h1 < h0 - 0.01f || lethal) && src && !strncmp(src, "katana", 6)) {
@@ -17519,7 +19446,7 @@ static int nearest(float maxCm) { u8 *hero = fp::heroPtr(); float hp3[3]; if (!h
 // blow still meets your blade and is guarded by the signal engine.
 static int parryAssistOn = 1, parryAssistMs = 250; static u64 nPAssist = 0;
 static void parryAssistStep(const float *gw, const float *tw) {
-    if (!parryAssistOn || parryEngine != 4 || !parryOn) return; u8 *hero = fp::heroPtr(); float hp3[3]; if (!hero || !rdF3(hero, hp3)) return;
+    if (!parryAssistOn || parryEngine != 4 || !parryOn || combat_style::oscillating(qpcMs())) return; u8 *hero = fp::heroPtr(); float hp3[3]; if (!hero || !rdF3(hero, hp3)) return;
     const float s = g_cfg.unitsPerM * 0.01f; const float mid[3] = {(gw[0] + tw[0]) * 0.5f, (gw[1] + tw[1]) * 0.5f, (gw[2] + tw[2]) * 0.5f};
     const float dx = mid[0] - hp3[0], dy = mid[1] - hp3[1]; if (!(dx * dx + dy * dy < 85.0f * 85.0f * s * s && mid[2] > hp3[2] + 60.0f * s)) return;   // the blade up in front of you
     float sp = 0.0f, net = 0.0f, path = 0.0f; xtMotion(qpcMs(), 80.0f, net, path, sp); if (!(sp >= 2.0f && net >= 10.0f)) return;   // moving into it
@@ -17533,7 +19460,7 @@ static void parryAssistStep(const float *gw, const float *tw) {
         logf("PARRY ASSIST: enemy %p is %llu ms into its wind-up and your blade moves into it (%.1f m/s) -> one fresh guard press (the game's own parry if the timing fits)", (void *)e, (unsigned long long)since, sp);
         return; } }
 static void guardAssistStep(const float *gw, const float *tw) {   // game thread, every katana frame (0.18.70)
-    xtPush(); if (parryEngine != 3 || !parryOn) { gaOn = 0; return; } u8 *hero = fp::heroPtr(); float hp3[3]; if (!hero || !rdF3(hero, hp3)) { gaOn = 0; return; }
+    xtPush(); if (parryEngine != 3 || !parryOn || combat_style::oscillating(qpcMs())) { gaOn = 0; return; } u8 *hero = fp::heroPtr(); float hp3[3]; if (!hero || !rdF3(hero, hp3)) { gaOn = 0; return; }
     const u64 now = GetTickCount64(); const float s = g_cfg.unitsPerM * 0.01f;
     const float mid[3] = {(gw[0] + tw[0]) * 0.5f, (gw[1] + tw[1]) * 0.5f, (gw[2] + tw[2]) * 0.5f}; const float dx = mid[0] - hp3[0], dy = mid[1] - hp3[1];
     const bool zone = dx * dx + dy * dy < gaReachCm * gaReachCm * s * s && mid[2] > hp3[2] + 80.0f * s && tw[2] > gw[2] - 20.0f * s;
@@ -17566,7 +19493,7 @@ static void outcomeZoneStep(const float *gw, const float *tw) {
     gtr::oz::zoneUntil = now + guardPoseGraceMs; float sp = 0.0f, net = 0.0f, path = 0.0f; xtMotion(qpcMs(), 80.0f, net, path, sp);
     if (sp >= gtr::oz::minSpeed && net >= gtr::oz::minNetCm) { if (now - gtr::oz::motionAt.load() > 120) gtr::oz::motionStart = now; gtr::oz::motionAt = now; } }
 // the VR blade (game thread, swd::frame): capsules of the enemies in reach, the decision core, hits queued for after the tick
-static std::atomic<u64> physicalStroke{0}, riposteStroke{0};
+static std::atomic<u64> riposteStroke{0};
 static combat_contact::BladePass physicalPass;
 static combat_contact::ContactMotion bladeContact;
 static u64 stoppedSwingStepAt=0;
@@ -17588,7 +19515,15 @@ static void noteBladeContact(u64 stroke,u64 now,int slot) {
         vrin::lungeUntil=0; vrin::lungeMag=1.0f; stepUntil=0; stepTgt=nullptr; stepTgtI=-1;
     }
 }
-static melee::Core core; struct Req { int i; float mult; u8 kill, kind; float ctc[6]; bool hasC; u32 gen; u64 stroke=0, touchedAt=0; combat_contact::LateIntercept intercept{}; u64 physicalBegan=0; }; static Req q[8]; static int qn = 0;
+static melee::Core core; struct Req { int i; float mult; u8 kill, kind; float ctc[6]; bool hasC; u32 gen; u64 stroke=0, touchedAt=0; combat_contact::LateIntercept intercept{}; u64 physicalBegan=0; int shieldSlot=0; shield_impact::Witness plate{}; windup_cut::Stamp window{};
+    const shield_impact::Witness *surface() const {return shieldSlot || plate.exposed.actor ? &plate : nullptr;}
+};
+// Reserve one normal and one low-body contact per shape, plus a
+// perfect-parry assist and a diagnostic hotkey. No per-hit allocation.
+static constexpr int bladeQueueSize=2*melee::shapeLimit+2;
+static Req q[bladeQueueSize];
+static_assert(unhitCapacity>=2*bladeQueueSize);
+static int qn = 0;
 static u32 secHits = 0; static u64 lastHeroMs = 0; static float lastHero[3] = {0, 0, 0};
 // returns 1 = a blow landed (strong rumble), 2 = the blade touched an enemy too slowly (a light touch), 0 = nothing
 static float parryHiltCm = 30.0f, parryTipCm = 12.0f;   // 0.18.65 the parry hitbox beyond the blade: below the guard (hilt + hands) / past the tip
@@ -17600,15 +19535,144 @@ static std::atomic<u64> nHitRumbles{0}, nDefStrokeDrops{0}; static u64 nBodyShif
 // the root (x, y in world units) and how many joints made it - the caller moves the cylinder there when it is 20 cm or more away.
 static bool dodgeFlankOpen(u8 *en, u64 now);   // 22 Nov flank_rule.h (defined with the request helpers below)
 static bool dodgeTouchDrop(u8 *en, u64 now);   // 23 Nov: no touch on the enemy whose attack you are dodging, while the dodge plays
+// Adult physical play reads the shield itself (shield_gadget.h). The old
+// arm capsule below is retained for the original flat and lesson routes.
 // 23 Nov (owner: "INCLUDE THE ENEMIES SHIELD IN THE FUCKING HITBOX OF COURSE" / "it felt like my sword would pass through air, like when fighting the
 // shield men"): an enemy's hit shape is ONE upright cylinder, 26 cm around its body - a shield is held in front of that, so the blade went through the
 // shield without a touch. While the game says the enemy's guard is UP and it holds its LEFT hand apart from its right (a shield, a second blade - not
 // both hands on one weapon, whose guard is the weapon itself), an upright shape at that left hand is part of the enemy: a touch there is a touch on the
-// enemy, judged like any other (its guard blocks it). The mod cannot name the shield object itself yet - this is the place the shield arm holds it.
+// enemy, judged like any other (its guard blocks it).
 // The guard tag can only be read on the game thread: it is noted there each tick (guardSnapTick) for enemies within 4.5 m, and the blade test uses a note
 // no older than 200 ms. sword_hit_shield 1 / sword_hit_shield_r_cm 24 / sword_hit_shield_half_cm 30 (gotvr.ini, read only).
 static std::atomic<u64> g_grdUpAt[NR]; static int g_shieldBox = 1; static float g_shieldR = 24.0f, g_shieldHalf = 30.0f; static std::atomic<u64> nShieldBox{0}, nShieldTouch{0};
 static int shieldId(int i) { return (i + 1024) * 4096 + (int)(regGen[i] & 4095); }
+static impact_guard::Feet readGuardFeet(u8 *enemy,melee::V3 root,float units) {
+    if(!enemy)return {};
+    // A native outcome may run off tick. The character itself is the
+    // skinned model on the supported build. For workers, inspect *only*
+    // that model via guarded copies. Never walk owner offsets or inventory.
+    u8 *node=GetCurrentThreadId()==t_tick.load()?fp::modelOf(enemy):enemy;
+    const auto model=uintptr_t(node?node:enemy);
+    const death_fx::Memory memory{safeCopy,nullptr};
+    static thread_local guard_leg_view::Table table{};
+    const auto def=memory.pointer(model+0x28);
+    const auto pose=table.sample(memory,def,model,root,units);
+    if(pose.model)return pose;
+    const auto bound=part_view::effectiveDefinition(memory,model);
+    return bound && bound!=def ? table.sample(memory,bound,model,root,units) : impact_guard::Feet{};
+}
+// Only the game thread walks the native item list. The blade reader
+// may run on an input worker; let it use the matching simulation's answer
+// but never infer a role from a previous occupant of this slot.
+struct GripSnapshot {
+    std::atomic<u64> revision{0},tick{0},scene{0};
+    std::atomic<u8*> actor{nullptr};
+    std::atomic<u32> gen{0};
+    std::atomic<int> role{0},slot{0};
+    std::atomic<u64> owner{0},attack{0},second{0};
+    std::atomic<float> alternate[6]{};
+    std::atomic<float> start[3]{},tip[3]{};
+};
+static GripSnapshot gripSnapshots[NR];
+static int enemyForearm(u8 *model,const float *pose,int count,int hand){
+    if(!model || !pose || GetCurrentThreadId()!=t_tick.load())return -1;
+    const death_fx::Memory m{safeCopy,nullptr};
+    const auto n=uintptr_t(model);
+    if(m.pointer(n+0x278)!=uintptr_t(pose) || m.number(n+0x280)!=count+1)return -1;
+    const auto def=m.pointer(n+0x28);
+    int j=shield_gadget::rightForearm(m,def,count,hand);
+    if(j<0){
+        const auto bound=part_view::effectiveDefinition(m,n);
+        if(bound && bound!=def)j=shield_gadget::rightForearm(m,bound,count,hand);
+    }
+    return j>=0 && m.pointer(n+0x278)==uintptr_t(pose) && m.number(n+0x280)==count+1?j:-1;
+}
+static melee::Shield liveEquipment(int i) {
+    u8 *en=reg[i];
+    const auto gen=regGen[i];
+    const u64 tick=g_simTicks.load(),scene=fp::rigEpoch.load();
+    int role=0;
+    shield_gadget::PoleLine pole{};
+    const auto s=shield_gadget::equipped({safeCopy,nullptr},(uintptr_t)en,
+        (uintptr_t)g_base+katana_gadget::gadgetVtableRva,part_view::effectiveDefinition,&role,&pole);
+    if(!en || reg[i]!=en || regGen[i]!=gen || scene!=fp::rigEpoch.load())return {};
+    auto &c=gripSnapshots[i];
+    ++c.revision;
+    const bool changed=pole.slot && (c.actor.load()!=en || c.gen.load()!=gen ||
+        c.scene.load()!=scene || c.slot.load()!=pole.slot);
+    c.actor=en;c.gen=gen;c.tick=tick;c.scene=scene;c.role=role;c.slot=pole.slot;
+    if(pole.slot){
+        c.owner=pole.owner;c.attack=pole.attack;c.second=pole.second;
+        if(pole.second){
+            c.alternate[0]=pole.leftGrip.x;c.alternate[1]=pole.leftGrip.y;c.alternate[2]=pole.leftGrip.z;
+            c.alternate[3]=pole.leftTip.x;c.alternate[4]=pole.leftTip.y;c.alternate[5]=pole.leftTip.z;
+        }
+        c.start[0]=pole.grip.x;c.start[1]=pole.grip.y;c.start[2]=pole.grip.z;
+        c.tip[0]=pole.tip.x;c.tip[1]=pole.tip.y;c.tip[2]=pole.tip.z;
+    }
+    ++c.revision;
+    if(changed){
+        static unsigned noted=0;
+        if(++noted<=32)logf(pole.owner ?
+            "STRIKE: enemy %p mounted main sword slot %d, grip to point %.1f cm" :
+            "STRIKE: enemy %p mounted pole slot %d, grip to point %.1f cm",
+            (void*)en,pole.slot,melee::len(melee::sub(pole.tip,pole.grip)));
+    }
+    return s;
+}
+static int enemyGripRole(u8 *en,bool knownOnly,shield_gadget::PoleLine *line,u64 incoming,bool impact) {
+    if(line)*line={};
+    const int i=regIdx(en);
+    if(i<0)return 0;
+    const auto &c=gripSnapshots[i];
+    const auto v=c.revision.load();
+    const auto cached=[&](u64 version)->int{
+        if(!version || (version&1) || c.actor.load()!=en || c.gen.load()!=regGen[i] ||
+           c.tick.load()!=g_simTicks.load() || c.scene.load()!=fp::rigEpoch.load())return -1;
+        const int role=c.role.load();
+        shield_gadget::PoleLine sample{};
+        if(line && (role==shield_gadget::Pole || role==shield_gadget::Separate) &&
+           (sample.slot=c.slot.load())){
+            sample.owner=c.owner.load();sample.attack=c.attack.load();sample.second=c.second.load();
+            if(sample.second){
+                sample.leftGrip={c.alternate[0].load(),c.alternate[1].load(),c.alternate[2].load()};
+                sample.leftTip={c.alternate[3].load(),c.alternate[4].load(),c.alternate[5].load()};
+            }
+            sample.grip={c.start[0].load(),c.start[1].load(),c.start[2].load()};
+            sample.tip={c.tip[0].load(),c.tip[1].load(),c.tip[2].load()};
+        }
+        if(c.revision.load()!=version)return -1;
+        if(line)*line=sample;
+        return role;
+    };
+    const int role=cached(v);
+    // A new combo mode or the damaging callback can arrive after the
+    // tick's inventory snapshot but before the next tracked controller
+    // pose. Only the game thread may refresh the active katana here.
+    // Keep confirmations on other weapons and all worker reads unchanged.
+    const bool refresh=role>=0 && incoming && line && !knownOnly &&
+        (line->slot==7 || (!line->slot && role==shield_gadget::Separate)) &&
+        (impact || (line->attack && line->attack!=incoming)) &&
+        GetCurrentThreadId()==t_tick.load();
+    if(role>=0 && !refresh)return role;
+    if(refresh)*line={};
+    if(knownOnly)return -1; // A missing tick is distinct from a confirmed unknown grip.
+    if(GetCurrentThreadId()!=t_tick.load())return -1; // No current sample on a worker.
+    liveEquipment(i);
+    const int fresh=cached(c.revision.load());
+    return fresh>=0?fresh:0;
+}
+static void readHeldShield(melee::Target& t,int i) {
+    // Actors already passed living, hostile, class and reach checks.
+    // If input arrived off tick, leave native reads for finishBladeContact.
+    t.shieldPending=GetCurrentThreadId()!=t_tick.load();
+    if(t.shieldPending)return;
+    const auto s=liveEquipment(i);
+    // Never bridge a stow, drop or new item across a staged blade query.
+    // Keep the pose sampled with the body for an unchanged shield.
+    if(!t.shield.item)t.shield=s;
+    else if(t.shield.item!=s.item || t.shield.definition!=s.definition || t.shield.slot!=s.slot)t.shield={};
+}
 // 23 Nov 02:06 (owner: "THE SHIELDMAN ON THE BEACH BLOCKED WHEN I WALKED UP AND ATTACKED. THE SHIELDMAN AT THE CASTLE JUST HAD NO FUCKING REACTION" /
 // "FIX THE FUCKING OUT OF REACH LIMIT"). His castle run: the telegraph - the only way the game plays its own block - was withheld four times at the
 // shieldmen as "the enemy is 268 - 307 cm away, out of your blade's reach", and his blade met them about 0.1 s later each time. The 250 cm limit
@@ -17624,6 +19688,15 @@ static float capsuleGap(const float *pt, const melee::Target &T) { const float a
     return sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) - T.r; }
 static void reachNote(int i, const float *guardW, const float *tipW, const melee::Target &body, const melee::Target *shield) { if (i < 0 || i >= NR) return; const float s = g_cfg.unitsPerM * 0.01f; if (!(s > 0.0f)) return;
     float gap = capsuleGap(guardW, body); if (shield) { const float g2 = capsuleGap(guardW, *shield); if (g2 < gap) gap = g2; } if (!std::isfinite(gap)) return;
+    if(body.shield.item){
+        // Distance to a real point on the elliptical face. Used only for
+        // the telegraph, never added to the blade's actual reach.
+        const auto& plate=body.shield;
+        const auto r=plate.radius,p=plate.local({guardW[0],guardW[1],guardW[2]});
+        const float y=p.y/r.y,z=p.z/r.z;
+        const float k=1.f-1.f/fmaxf(1.f,sqrtf(y*y+z*z));
+        gap=fminf(gap,melee::len({fmaxf(0.f,fabsf(p.x)-r.x),p.y*k,p.z*k}));
+    }
     const float bl = sqrtf((tipW[0] - guardW[0]) * (tipW[0] - guardW[0]) + (tipW[1] - guardW[1]) * (tipW[1] - guardW[1]) + (tipW[2] - guardW[2]) * (tipW[2] - guardW[2])) / s;
     g_hiltGapCm[i] = gap / s; if (std::isfinite(bl) && bl > 20.0f && bl < 200.0f) g_bladeLenCm = bl; g_hiltGapAt[i] = GetTickCount64(); }
 static bool bladeReaches(int i, u64 now, float rootCm) { if (!g_telBladeReach || i < 0 || i >= NR) return false; const u64 at = g_hiltGapAt[i].load(); const float gap = g_hiltGapCm[i].load(), bl = g_bladeLenCm.load();
@@ -17644,7 +19717,7 @@ static bool shieldCapsule(int i, const float *root, const melee::Target &body, m
     static u64 told = 0; if (now - told > 3000) { told = now; logf("katana: guarding enemy %p holds its left hand %.0f cm from its body's axis, %.0f cm up, %.0f cm from its right hand - that place (%.0f cm around, %.0f cm tall) is part of its hit shape while its guard is up (its shield; sword_hit_shield 1; %llu samples, %llu touches so far)", (void *)reg[i], sqrtf(dx * dx + dy * dy) / s, dz / s, sqrtf(hx * hx + hy * hy + hz * hz) / s, g_shieldR, g_shieldHalf * 2.0f, (unsigned long long)nShieldBox.load(), (unsigned long long)nShieldTouch.load()); }
     return true; }
 static void shieldNote(int id, int j) { if (j < 0 || j >= NR || id != shieldId(j)) return; const u64 n = ++nShieldTouch; if (n <= 60 || n % 20 == 0) logf("STRIKE: your blade met guarding enemy %p's shield arm (its shield shape, not its body) - judged as a touch on it (%llu so far)", (void *)reg[j], (unsigned long long)n); }
-static void unhitTake(melee::Core &core, u64 now) { static u32 unhitR = 0; const u32 w = g_unhitW.load(); if (w - unhitR > 8) unhitR = w - 8; while (unhitR != w) { const unsigned slot=unhitR++ & 7; const int id=g_unhitId[slot].load(); const u64 stroke=g_unhitStroke[slot].load(); if (stroke) core.rejectStroke(id,stroke,now); else core.unhit(id,now,150); } }   // the blade test's thread
+static void unhitTake(melee::Core &core, u64 now) { static u32 unhitR = 0; const u32 w = g_unhitW.load(), limit=combat_style::retryLimit(unhitCapacity); if (w - unhitR > limit) unhitR = w - limit; while (unhitR != w) { const unsigned slot=unhitR++ & (limit-1); const int id=g_unhitId[slot].load(); const u64 stroke=g_unhitStroke[slot].load(); if (stroke) core.rejectStroke(id,stroke,now); else core.unhit(id,now,150); } }   // the blade test's thread
 #include "low_target.inc"
 #include "wounded_contact.inc"
 #include "blade_contact_game.inc"
@@ -17653,6 +19726,8 @@ static bool bladeStepActive() {
     return vrin::nowMs() < vrin::lungeUntil.load() + 300 || GetTickCount64() < stepUntil + 300 ||
             (stoppedSwingStepAt && combat_policy::recent(GetTickCount64(),stoppedSwingStepAt,300));
 }
+
+#include "shield_protected_game.inc"
 
 // Only the two room-motion vetoes may leave an adult light contact pending.
 // The target is offered again by Core, never from a saved damage request.
@@ -17686,6 +19761,7 @@ static melee::MotionReview reviewBladeMotion(const melee::Target& target,melee::
     if(!r.at) {
         r.at=now; r.sample=xtAt; r.scene=scene; r.tick=tick; r.generation=regGen[i];
         r.origin=origin; r.initial=speed;
+        r.weak=speed<hitHandMin || shareRefuses(speed,closing,hitHandShare,swingLungeMinSpeed);
         return Review::Wait;
     }
     r.tick=tick;
@@ -17696,6 +19772,98 @@ static melee::MotionReview reviewBladeMotion(const melee::Target& target,melee::
     return evidence.contact(acfg) && evidence.endSpeed>=acfg.minSpeed ? Review::Ready : Review::Wait;
 }
 
+// The controller can start a cut by lifting the sword and bringing it
+// down before its first E_SWING. Only a new measured cutting direction,
+// still overlapping this same attack, may return to ordinary judging.
+// Never promote a faster continuation of the lift or a stale assist.
+struct LiftReview {
+    const u8 *actor=nullptr;
+    combat_contact::AttackOwner owner{};
+    u64 key=0, first=0, pass=0, touch=0;
+    atk::V3 rise{};
+};
+static LiftReview liftReview[NR]{};
+static melee::MotionReview reviewLift(const melee::Target& t,melee::MotionRetry& r,
+                                      uint64_t now,float closing) {
+    using Review=melee::MotionReview;
+    const int i=t.id/4096;
+    if(i<0 || i>=NR || t.owner>=0 || t.shield.item || t.shieldPending ||
+       t.id!=melee::bodyOwnerId(i,regGen[i]) || fp::rigKind.load()!=655 ||
+       !t.stroke || t.stroke!=physicalPass.id || physicalPass.rearmed ||
+       !intent.motionAt || intent.motionAt>r.sample || intent.lastNow<r.sample ||
+       intent.lastNow>now || now-intent.lastNow>50 || intent.charge || intent.heavyReady() ||
+       !std::isfinite(closing) || !reg[i] || g_cfg.xr!=4 || g_playFlat || g_flatRender.load() ||
+       vrin::manualThird() || g_mythStandoff.load() || g_mythNoHits.load() || g_ghOn.load() ||
+       activityBody() || bladeStepActive())return Review::Cancel;
+    const auto& p=liftReview[i];
+    const u64 tick=g_simTicks.load(),at=GetTickCount64();
+    if(p.pass!=t.stroke || p.actor!=reg[i] || p.owner.generation!=regGen[i] ||
+       p.owner.scene!=fp::rigEpoch.load() || p.owner.world!=g_renderEpoch.load() ||
+       r.origin!=g_consumedLocalOrigin.load() || tick<r.tick || tick-r.tick>1 ||
+       !p.touch || at<p.touch || at-p.touch>120 || bladeClaimed(i,t.stroke) ||
+       dodgeProtected(at) || (reg[i]==clashAtt && clashAt>=p.touch) ||
+       (reg[i]==defAtt && defAt>=p.touch) || ctFor(reg[i])>=p.touch ||
+       (ppAtt.load()==reg[i] && ppFirst.load()>=p.touch) ||
+       (parriedAtt.load()==reg[i] && parriedAt.load()>=p.touch) ||
+       gtr::phase(reg[i])!=1 || gtr::inCombo(reg[i]) ||
+       guardFocus(reg[i],true)!=guard_focus::Read::Hero)return Review::Cancel;
+    r.tick=tick;
+    u8 *ai=readable(reg[i]+0x9c8,8)?*(u8**)(reg[i]+0x9c8):nullptr;
+    u8 *live=ai && readable(ai+0x570,8)?*(u8**)(ai+0x570):nullptr;
+    if(!live || !p.owner.accepts(adultAttackOwner(reg[i],live,true)))return Review::Cancel;
+    combat_contact::EnemyAttack a{};
+    { AttackBookGuard lock;
+      for(const auto& row:observedAttacks.rows)if(row.actor==p.actor){a=row;break;} }
+    if(a.attack!=p.key || a.first!=p.first || !a.activeAt(at) || a.last>at || at-a.last>65 ||
+       a.lastDefense || a.crossAt || a.nativeBlock || a.nativeParry || a.nativePerfect || a.learned ||
+       !p.owner.accepts(combat_style::classic()?a.liftOwner:a.owner))return Review::Cancel;
+    if(!t.reevalPass || !physicalPass.recognizedPass || intent.lastNow<=r.sample)return Review::Wait;
+    return defensive_raise::redirected(intent,acfg,r.sample,p.rise)?Review::Ready:Review::Wait;
+}
+static void stopLifting(int i,const melee::Hit &hit,const melee::Target *targets,int n,
+                        const combat_contact::EnemyAttack& attack,const defensive_raise::Lift& lift,
+                        bool shortRise,u64 now,u64 touch) {
+    melee::MotionRetry retry{};
+    if(shortRise && hit.endedInside && !hit.reviewedAt && !attack.lastDefense && !attack.crossAt &&
+       hit.target==melee::bodyOwnerId(i,regGen[i]) && !bladeClaimed(i,hit.stroke)){
+        bool clear=true;
+        for(int j=0;j<n;++j)if(targets[j].owner==hit.target ||
+            (targets[j].id==hit.target && (targets[j].shield.item || targets[j].shieldPending)))clear=false;
+        if(clear) {
+            liftReview[i]={reg[i],attack.owner,attack.attack,attack.first,hit.stroke,touch,lift.direction};
+            retry.at=now;retry.sample=intent.lastNow;retry.tick=g_simTicks.load();
+            retry.origin=g_consumedLocalOrigin.load();retry.redirect=reviewLift;
+        }
+    }
+    core.rejectStroke(hit.target,hit.stroke,now,retry);
+    if(!retry.at){const BladeDelivery refused(hit.stroke,touch);settleBlade(i);}
+}
+
+// A game inquiry can offer an ordinary parry before the two weapons
+// have met. Retain only the geometry of a swing already underway when
+// that inquiry arrived. The incoming pass and all defense decisions are
+// still authoritative in judgeBlade and at native delivery.
+static bool upperOfferOnly(int i,u64 now,u64 window,u64 at,u64 last,u64 recognized){
+    if(i<0 || i>=NR || !reg[i] || !window || !at || !recognized ||
+       recognized>now || now-recognized>=400 || now<at || now-at>63 ||
+       (last && last!=at) || pcMode!=3 || !g_parryImpact || combat_style::classic())return false;
+    const CtRec *d=ctRec(reg[i]);
+    if(!d || d->physicalClock || d->att!=reg[i] || d->at!=at || d->outcome!=10 ||
+       !d->queryBegan || d->queryBegan<regBornAt[i] || !d->first || d->first>at ||
+       d->first<=recognized || !d->atk)return false;
+    AttackBookGuard lock;
+    for(const auto &a:observedAttacks.rows)if(a.actor==reg[i]){
+        if(a.first!=d->queryBegan || a.attack!=d->atk || !a.owner.component ||
+           !a.owner.occurrence || a.owner.occurrence!=d->occurrence ||
+           a.owner.generation!=regGen[i] || !defenseOwnerCurrent(a) ||
+           !a.activeAt(now) || a.last>now || a.lastDefense!=at || a.latestPlain!=at ||
+           a.crossAt || a.nativeBlock || a.nativeParry || a.nativePerfect || a.learned)return false;
+        const auto prior=observedAttacks.committed.latest(reg[i],fp::rigEpoch.load(),
+            regGen[i],regBornAt[i],now);
+        return !prior.at || now-prior.at>=window;
+    }
+    return false;
+}
 static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int strikeKind, float *hitPos, float *hitSpeed, int *guardOwner=nullptr, float guardLeadMs=0) {
     const bool heavy=strikeKind!=0;
     {   // 0.18.65 (owner, session 20: "make sure the hitbox extends the entire blade and below the hilt as well, with good margin for
@@ -17716,7 +19884,11 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
     melee::V3 tip = melee::v3(tipW[0], tipW[1], tipW[2]), gd = melee::v3(guardW[0], guardW[1], guardW[2]);
     const melee::V3 bd = melee::sub(gd, tip); const float bl = melee::len(bd);
     if (bl > bladeCutCm && bl > 1.0f) gd = melee::add(tip, melee::mul(bd, bladeCutCm / bl));
-    const float ext = hitTipExtCm + (ppAtt.load() && GetTickCount64() - ppAt.load() < (u64)ppOpenMs ? ppReachCm : 0.0f);
+    const u64 reachTick=GetTickCount64();
+    const bool reachOpen = combat_style::classic() ?
+        ppAtt.load() && reachTick-ppAt.load()<(u64)ppOpenMs :
+        combat_policy::recent(reachTick,ppAt.load(),(u64)ppOpenMs) && perfectGuardAllowed(ppAtt.load(),reachTick);
+    const float ext = hitTipExtCm + (reachOpen ? ppReachCm : 0.0f);
     const melee::V3 dvx = melee::sub(tip, gd); const float Lx = melee::len(dvx);
     if (ext > 0.0f && Lx > 1.0f) tip = melee::add(tip, melee::mul(dvx, ext / Lx));
     if(woodenLesson || strikeKind==2 || targetingLesson) {
@@ -17752,8 +19924,12 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
     static float lastTipV[3]; static u64 lastTipMs = 0; float tipVel[3] = {0, 0, 0}; bool tipVelOk = false;   // 0.18.58 the blade's velocity at the contact (the record's swing direction)
     if (lastTipMs && now > lastTipMs && now - lastTipMs < 100) { const float s = 1000.0f / (float)(now - lastTipMs); for (int c = 0; c < 3; c++) tipVel[c] = (tipW[c] - lastTipV[c]) * s; tipVelOk = true; }
     lastTipMs = now; memcpy(lastTipV, tipW, 12);
-    melee::Target tg[16]; int idx[16]; int nt = 0;
-    for (int i = 0; i < NR && nt < 16; i++) {
+    melee::Target tg[melee::shapeLimit]; int idx[melee::shapeLimit]; int nt = 0;
+    const bool nativeShields=!combat_style::classic() && !woodenLesson && !targetingLesson && !g_playFlat &&
+        fp::rigKind.load()==655 && !vrin::manualThird();
+    const bool readShields=nativeShields && g_shieldBox &&
+        !g_ghOn.load() && !g_mythStandoff.load() && !g_mythNoHits.load();
+    for (int i = 0; i < NR && nt < melee::shapeLimit; i++) {
         // Wounded characters have zero health but are not corpses. Keep them
         // out of living target selection, guard planning, parries and lunges.
         if(woodenDefenseOnly && (!reg[i] || !gtr::phase(reg[i])))continue;
@@ -17776,11 +19952,33 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
           T.reeval = openContact && sw;
           if(openContact && !dog && !heavy && !woodenLesson && !targetingLesson)
               T.review=reviewBladeMotion;
+          if(!dog && !heavy && readShields && g_cfg.xr==4 && !g_flatRender.load()){
+              T.upperOffer=defd && sw && (!dA || (tn>=dA && tn-dA>=defdMs)) &&
+                  T.stroke && T.stroke==physicalPass.id && physicalPass.recognizedPass &&
+                  !physicalPass.rearmed && upperOfferOnly(i,tn,defdMs,dC,dF,g_lastSwingAt.load());
+              T.firstUpper=!defd || T.upperOffer;
+          }
           const bool fresh=defd && sw && fp::rigKind.load()!=634 && combat_contact::freshCounter(
               g_lastSwingBeganTick.load(),g_lastSwingAt.load(),lastNativeParry(reg[i],tn,3000),tn,defdMs);
           T.reevalPass = (!defd && sw) || fresh; T.swingAt = g_lastSwingAt.load(); T.swingClockNow = tn; }   /* 0.19.28 (owner, v48: "my sword went through enemies and didn't do anything"; 62 of 110 blade contacts were refused "too slow" - judged once, on the pass's first touch, often the extended tip grazing the edge): a real swing's pass is judged again for its first 250 ms inside */   // 0.19.21 the blade resting in an idle enemy cuts with a real swing (never while it attacks / just after you defended it)
         if (!dog) { float hp[3], hd[3], bc[3] = {0, 0, 0}; const bool low = bodyLow(reg[i], p, hp, hd, g_hitFollowBody ? bc : nullptr);
           if (!low && bc[2] >= 12.0f) {   // 22 Nov: a standing enemy whose body is not over its root - the cylinder goes where the body is
+              // The root or joint mean may miss a twisted shoulder even
+              // when the head is upright. A first entry must still pass
+              // native defense, guard, and wind-up checks in judgeBlade.
+              if(T.firstUpper &&
+                 T.stroke && T.stroke==physicalPass.id && !physicalPass.rearmed &&
+                 clsOf(reg[i])==14){
+                  const death_fx::Memory m{safeCopy,nullptr};
+                  const auto model=(death_fx::Address)fp::modelOf(reg[i]);
+                  if(model){
+                      const auto bound=part_view::effectiveDefinition(m,model);
+                      const auto definition=bound?bound:m.pointer(model+0x28);
+                      static thread_local lean_contact::Table layout{};
+                      const auto root=melee::v3(p[0],p[1],p[2]);
+                      T.lean=lean_contact::sample(layout.get(definition),m,definition,model,root,g_cfg.unitsPerM);
+                  }
+              }
               const float su = g_cfg.unitsPerM * 0.01f, off = sqrtf(bc[0] * bc[0] + bc[1] * bc[1]);
               if (std::isfinite(off) && off >= 20.0f * su && off <= 100.0f * su) { T.a.x += bc[0]; T.a.y += bc[1]; T.b.x += bc[0]; T.b.y += bc[1]; nBodyShift++;
                   static u64 told = 0; const u64 tb = GetTickCount64(); if (tb - told > 2000) { told = tb; logf("katana: enemy %p's body is %.0f cm off its root (a lunge / lean) - its hit box is moved onto the body (%llu samples so far; sword_hit_follow_body 1)", (void *)reg[i], off / su, (unsigned long long)nBodyShift); } } }
@@ -17789,16 +19987,29 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
                 // at 25.9 health - 3 real swings at it, not one blade contact): a REAL swing (tip 4 m/s in the room) whose blade comes within 55 cm of a downed
                 // enemy's body lands one blow per swing, the melee core's contact test aside (the ground is hard to reach with a VR blade)
                 static u64 lowSwing[NR]; const u64 tq = GetTickCount64(), ls = g_lastSwingAt.load();
-                if (ls && tq - ls < 450 && lowSwing[i] != ls && qn < 8) { const float s9 = g_cfg.unitsPerM * 0.01f; float best = 1e9f;
+                // A sliding cut is not a downed foe. Do not let the
+                // 55 cm reach helper overrule the real blade test during
+                // the attack, or reuse a gesture interrupted by this foe.
+                const bool checkLow=!woodenLesson && !targetingLesson && !heavy &&
+                    !combat_style::classic() && g_cfg.xr==4 && adultBladeDefense(reg[i]) &&
+                    !g_flatRender.load() && !g_ghOn.load() && !g_mythStandoff.load() &&
+                    !g_mythNoHits.load() && !vrin::manualThird();
+                if ((!checkLow || (T.stroke && lastRecognizedPhysical.load()==T.stroke &&
+                    !gtr::phase(reg[i]) && !interruptedPass(i,tq,T.stroke,true))) &&
+                    !contactSamples.rhythm.active(now) && !contactSamples.rhythm.rejected(physicalStroke.load()) &&
+                    ls && tq - ls < 450 && lowSwing[i] != ls && qn < combat_style::requestLimit(bladeQueueSize)) { const float s9 = g_cfg.unitsPerM * 0.01f; float best = 1e9f;
                     for (int qq = 0; qq <= 6; qq++) { const float u = qq / 6.0f, bp[3] = {guardW[0] + (tipW[0] - guardW[0]) * u, guardW[1] + (tipW[1] - guardW[1]) * u, guardW[2] + (tipW[2] - guardW[2]) * u};
                         const float ab[3] = {hd[0] - hp[0], hd[1] - hp[1], hd[2] - hp[2]}, ap[3] = {bp[0] - hp[0], bp[1] - hp[1], bp[2] - hp[2]}; const float l2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
                         float tt = l2 > 1e-3f ? (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / l2 : 0.0f; tt = tt < 0 ? 0 : tt > 1 ? 1 : tt; const float d3[3] = {ap[0] - ab[0] * tt, ap[1] - ab[1] * tt, ap[2] - ab[2] * tt};
                         const float dd = sqrtf(d3[0] * d3[0] + d3[1] * d3[1] + d3[2] * d3[2]) / s9; if (dd < best) best = dd; }
-                    if (best < 55.0f) { lowSwing[i] = ls; Req &R = q[qn++]; R.intercept={}; R.physicalBegan=0; R.touchedAt=GetTickCount64(); R.i = i; R.gen = regGen[i]; R.stroke = T.stroke; noteBladeContact(T.stroke,now,i); R.mult = dmgMax; R.kill = 0; R.kind = (u8)strikeKind; R.hasC = false; nLowAssist++;
+                    if (best < 55.0f) { lowSwing[i] = ls; Req &R = q[qn++]; R.plate={}; R.intercept={}; R.window={}; R.physicalBegan=0; R.shieldSlot=0; R.touchedAt=GetTickCount64(); R.i = i; R.gen = regGen[i]; R.stroke = T.stroke; noteBladeContact(T.stroke,now,i); R.mult = dmgMax; R.kill = 0; R.kind = (u8)strikeKind; R.hasC = false; nLowAssist++;
                         logf("CRAWL: your swing passed %.0f cm from downed enemy %p's body - the blow lands (health %.1f)", best, (void *)reg[i], rdF(reg[i] + 0x1974)); } } }   /* 0.22.122 30 -> 45 cm: a body on the ground is hard to reach with a VR blade */
             static u64 lt2 = 0; const u64 tq = GetTickCount64(); if (tq - lt2 > 3000) { lt2 = tq; logf("CRAWL: enemy %p is low (hips %.0f %.0f %.0f, head %.0f %.0f %.0f) - the blade's target is its body on the ground (health %.1f, +0xE2 0x%02x)", (void *)reg[i], hp[0], hp[1], hp[2], hd[0], hd[1], hd[2], rdF(reg[i] + 0x1974), readable(reg[i] + 0xE2, 1) ? *(u8 *)(reg[i] + 0xE2) : 0); } } }
         idx[nt++] = i; { const int bi = nt - 1; bool sh = false;
-        if (nt < 16 && !dog && shieldCapsule(i, p, tg[nt - 1], tg[nt])) { idx[nt++] = i; sh = true; }   /* 23 Nov the shield arm of a guarding enemy (the owner's rule) */
+        if(nativeShields){
+            if(readShields && !dog && clsOf(reg[i])==14)readHeldShield(T,i);
+            if(T.shield.item)T.lean={};
+        }else if (nt < melee::shapeLimit && !dog && shieldCapsule(i, p, tg[nt - 1], tg[nt])) { idx[nt++] = i; sh = true; }
         reachNote(i, guardW, tipW, tg[bi], sh ? &tg[bi + 1] : nullptr); } }   /* 23 Nov 02:06 how far the sword hand is from its hit shapes (the telegraph's reach) */
     g_bA[0] = gd.x; g_bA[1] = gd.y; g_bA[2] = gd.z; g_bB[0] = tip.x; g_bB[1] = tip.y; g_bB[2] = tip.z; g_bAt = GetTickCount64();   // 0.22.145 for the hybrid parry
     if (pcMode == 3) {   // 0.22.146 enhanced_physical: the blade SWEPT from its last scan to now against each enemy weapon, held or moving; the crossing angle kept
@@ -17827,19 +20038,52 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
                     }
                 }else for (int k = 0; k <= 3; k++) { const float f = k / 3.0f; const melee::V3 G = pOk ? melee::add(pg, melee::mul(melee::sub(gd, pg), f)) : gd, T = pOk ? melee::add(pt, melee::mul(melee::sub(tip, pt), f)) : tip;
                     const float d2 = melee::segSeg(G, T, wa, wb, s1, s2); if (d2 < best) best = d2; }
-                if (best < clashCm * clashCm) { const melee::V3 u = melee::sub(tip, gd), v = melee::sub(wb, wa); const float lu = melee::len(u), lv = melee::len(v);
+                if (!contactSamples.rhythm.active(now) && best < clashCm * clashCm) { const melee::V3 u = melee::sub(tip, gd), v = melee::sub(wb, wa); const float lu = melee::len(u), lv = melee::len(v);
                     const float ang = woodenLesson?woodenAngle:acosf(fminf(1.0f, lu > 1e-3f && lv > 1e-3f ? fabsf(melee::dot(u, v)) / (lu * lv) : 1.0f)) * 57.2957795f;
                     const bool fresh = reg[j] != clashAtt || ts - clashAt > 400; clashAtt = reg[j]; clashAt = ts; clashAng = ang; clashSpd = fresh || fp::rigKind.load()==634 ? avg : fmaxf(clashSpd, avg);
+                    if(!woodenLesson && avg>=gtr::oz::minSpeed && ang>=defenseCrossDeg &&
+                       adultBladeDefense(reg[j],true)){
+                        const bool active=gtr::phase(reg[j])!=0;
+                        const auto pass=physicalStroke.load();
+                        const auto swing=gtr::attackOccurrence(reg[j]);
+                        AttackBookGuard lock;
+                        for(auto& a:observedAttacks.rows)if(a.actor==reg[j]){
+                            const auto& o=combat_style::classic()?a.liftOwner:a.owner;
+                            if(o.occurrence==swing && o.generation==regGen[j] && o.scene==fp::rigEpoch.load()){
+                                if(active && !combat_style::classic())a.crossed(ts,pass);
+                                if(o.world!=g_renderEpoch.load() || a.last>ts || (a.nextWindup && !combat_style::classic()))break;
+                                if(!active && combat_style::failedDefenseProtection && a.activeAt(ts) && ts-a.last<=65){
+                                    // A same-tick HP callback can follow native phase exit.
+                                    // Keep this out of the offensive and parry classifiers.
+                                    observedAttacks.closedSteel.note({a.actor,o.scene,swing,pass,ts,0,o.world,o.generation,
+                                        false,a.attack,a.first,o.component,o.instance});
+                                }
+                                if(!active || !a.activeAt(ts) || ts-a.last>65){
+                                    // Native damage can end polling just before impact.
+                                    // A matching injury receipt can still identify the
+                                    // ensuing crossing. Never reopen the attack.
+                                    if(combat_style::classic())break;
+                                    const auto* hurt=observedAttacks.contact.previous(a.actor,o.scene,o.world,
+                                        o.generation,swing,pass,ts);
+                                    if(!hurt || !hurt->blue || !hurt->identifies(a.actor,a.attack,a.first,o))break;
+                                }
+                                observedAttacks.contact.note({a.actor,o.scene,swing,pass,ts,0,o.world,o.generation,
+                                    false,a.attack,a.first,o.component,o.instance});
+                            }
+                            break;
+                        }
+                    }
                     if (fresh) { clashSwing = g_lastSwingAt.load(); nClashes++; const bool hard = avg >= clashParrySpd; 
                         weaponCrossPulse(j,1,hard?1.f:.7f,hard?90:60);
                         weaponCrossPulse(j,0,hard?.6f:.4f,hard?70:50);
-                        logf("STRIKE (enhanced): the blade met enemy %p's weapon at %.1f m/s, %.0f deg across%s", (void *)reg[j], avg, ang, ang < pcEnhCrossDeg ? " (too shallow - it slides)" : hard ? " - a swing into it" : " - held in its way"); } } }
+                        logf("STRIKE (enhanced): the blade met enemy %p's weapon at %.1f m/s, %.0f deg across%s | %s | pass %llu", (void *)reg[j], avg, ang, ang < pcEnhCrossDeg ? " (too shallow - it slides)" : hard ? " - a swing into it" : " - held in its way",
+                             enemyLabel(reg[j]),(unsigned long long)physicalStroke.load()); } } }
             if(!woodenLesson){pg = gd; pt = tip; pOk = true;} } }
     if(woodenDefenseOnly)return 0;
     if (pcMode != 3) {   // 0.18.71 the blade against the enemies' WEAPONS every frame (a clash need not touch the body capsule)
         static u64 lastScan = 0; const u64 ts = GetTickCount64();
         if (ts - lastScan >= 16) { lastScan = ts; float net = 0, path = 0, avg = 0; xtMotion(qpcMs(), 80.0f, net, path, avg);
-            if (avg >= 1.0f) for (int t = 0; t < nt; t++) { const int j = idx[t]; if (!reg[j] || clsOf(reg[j]) != 14 || (reg[j] == clashAtt && ts - clashAt < 300)) continue; melee::V3 wa, wb; float s1, s2;
+            if (!contactSamples.rhythm.active(now) && avg >= 1.0f) for (int t = 0; t < nt; t++) { const int j = idx[t]; if (!reg[j] || clsOf(reg[j]) != 14 || (reg[j] == clashAtt && ts - clashAt < 300)) continue; melee::V3 wa, wb; float s1, s2;
                 if (enemyBlade(reg[j], wa, wb) && melee::segSeg(gd, tip, wa, wb, s1, s2) < clashCm * clashCm) {
                     if(fp::rigKind.load()==634&&!gtr::phase(reg[j]))continue;
                     clashAtt = reg[j]; clashAt = ts; clashSpd = avg; nClashes++; weaponCrossPulse(j,1,.6f,50);
@@ -17852,7 +20096,7 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
     prologue_target_reach::extend(targetingLesson,true,g_cfg.unitsPerM*.01f,lessonGuard,lessonTip,extendedTip);
     const melee::V3 contactTip=melee::v3(extendedTip[0],extendedTip[1],extendedTip[2]);
     unhitTake(core, now);   // 22 Nov: touches request() swallowed
-    const u32 slow0 = core.tooSlow + core.tooShort; melee::Hit h[4]; const melee::V3 bodyNow = melee::v3(hp3[0], hp3[1], hp3[2]); if (guardOwner) *guardOwner=core.guardTarget(now,gd,contactTip,bodyNow,tg,nt,mcfg,guardLeadMs);
+    const u32 slow0 = core.tooSlow + core.tooShort; melee::Hit h[melee::shapeLimit]; const melee::V3 bodyNow = melee::v3(hp3[0], hp3[1], hp3[2]); if (guardOwner) *guardOwner=core.guardTarget(now,gd,contactTip,bodyNow,tg,nt,mcfg,guardLeadMs);
     const bool woodenThrust=woodenLesson && strikeKind==2 && chargedMotion!=0;
     auto contactRules=training_stroke::contactRules(prologue_target_reach::contactRules(targetingLesson,mcfg),woodenThrust);
     contactRules.rigidArc=!woodenLesson && !targetingLesson && !g_playFlat && fp::rigKind.load()==655 && !vrin::manualThird();
@@ -17870,33 +20114,106 @@ static int vrBlade(const float *guardW, const float *tipW, bool twoHands, int st
        !g_mythStandoff.load() && !g_ghOn.load()){
         const auto pass=physicalStroke.load();
         const auto evidence=strike_motion::measure(intent,now,pass);
-        if(!evidence.contact(acfg)){
+        if(!combat_style::classic() && pass && pass==physicalPass.id && !physicalPass.rearmed){
+            contactRules.cutFrom=strike_motion::cutStart(intent,now,pass,evidence,acfg);
+            if(contactRules.cutFrom)contactRules.cutPass=pass;
+        }
+        const bool missing=!evidence.contact(acfg);
+        const bool active=pass && pass==physicalPass.id && !physicalPass.rearmed;
+        const bool recognized=active && physicalPass.recognizedPass;
+        const bool early=!combat_style::classic() && !recognized;
+        // The normal open-body path already reviews recognized direct cuts.
+        // A shield wearer must also prove a clear path to the body.
+        const bool direct=recognized && contactRules.cutFrom==pass && contactRules.measuredPass==pass;
+        const auto from=active && (early || direct || (intent.motionAt && intent.motionAt!=pass)) ?
+            contactSamples.measuredApproach(intent,now,pass,acfg,recognized,contactRules.cutFrom) : 0;
+        if(missing || from){
+            const bool finish=!combat_style::classic() && recognized &&
+                strike_motion::impactFinish(intent,now,pass,acfg);
             const u64 at=GetTickCount64();
-            for(int j=0;j<nt;++j)
-                if(eg::guardedFollowUp(idx[j],at))tg[j].awaitMotion=true;
+            for(int j=0;j<nt;++j) {
+                auto& t=tg[j];
+                const bool wait=missing && !finish && eg::guardedFollowUp(idx[j],at);
+                // A pending guard needs an already recognized swing. Never
+                // spend a guard or schedule a hit from controller evidence.
+                // Preserve the full-onset proof for an already overlapping
+                // cut or an evicted blade endpoint. Never spend an owed guard.
+                if(from && contactRules.cutFrom==pass && t.stroke==pass &&
+                   !wait && t.review && t.owner<0 && !t.shieldPending && (direct || t.shield.item))
+                    t.directApproach=!eg::guardedFollowUp(idx[j],at);
+                if(from && t.stroke==pass && t.review && t.owner<0 && !t.shieldPending &&
+                   (wait ? !t.shield.item && recognized && intent.swingBeganAt==pass && t.reeval && t.reevalPass :
+                           !combat_style::classic() && (t.shield.item ? contactRules.cutFrom==pass : !direct))){
+                    melee::MotionRetry proof{};
+                    if(!wait || (t.review(t,proof,now,0.f)!=melee::MotionReview::Cancel && proof.at==now)){
+                        t.sampleFrom=from;
+                        t.sampleShield=t.shield.item;
+                    }
+                }
+                t.awaitMotion=wait;
+            }
         }
     }
     if(stageBlade(contactRules,tg,idx,nt,now,gd,contactTip,bodyNow,sv,guardW,tipVel,tipVelOk,
                   strikeKind,twoHands,chargedMotion,bl))return 0;
     if(contactRules.rigidArc)
         wounded_contact::scan(now,bodyNow,gd,tip,twoHands,contactRules,nullptr);
-    const int nh = core.step(now, gd, contactTip, tg, nt, contactRules, h, 4, sv, &bodyNow, chargedMotion);
+    const int nh = core.step(now, gd, contactTip, tg, nt, contactRules, h, combat_style::hitLimit(melee::shapeLimit), sv, &bodyNow, chargedMotion);
     return judgeBlade(h,nh,slow0,tg,idx,nt,now,gd,tip,guardW,tipVel,tipVelOk,strikeKind,twoHands,
                       targetingLesson,woodenThrust,chargedMotion,hitPos,hitSpeed,nullptr);
 }
 static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,const int* idx,int nt,
                       u64 now,melee::V3 gd,melee::V3 tip,const float* guardW,const float* tipVel,bool tipVelOk,
                       int strikeKind,bool twoHands,u64 targetingLesson,bool woodenThrust,u64 chargedMotion,
-                      float* hitPos,float* hitSpeed,const melee::Edge* edge) {
+                      float* hitPos,float* hitSpeed,const melee::Edge* edge,
+                      const melee::Core* samplePath,u64 sampleTime) {
     const bool heavy=strikeKind!=0;
     if (core.peakSpeed > secPeak) secPeak = core.peakSpeed; core.peakSpeed = 0;
     int res = core.tooSlow + core.tooShort != slow0 ? 2 : 0;
-    for (int k = 0; k < nh; k++) { int j = -1; for (int t = 0; t < nt; t++) if (tg[t].id == h[k].target) j = idx[t]; if (j < 0 || qn >= 8) continue; shieldNote(h[k].target, j);
-        bool checkBrush=false,checkBluePass=false;
+    for (int k = 0; k < nh; k++) { int j = -1; for (int t = 0; t < nt; t++) if (tg[t].id == h[k].target) j = idx[t]; if (j < 0 || qn >= combat_style::requestLimit(bladeQueueSize)) continue;
+        // Reject BEFORE shield feedback, contact ownership, counter bonuses,
+        // enemy guard telegraphs, wound finishing or any queued game damage.
+        // The next real stroke can score even inside this same capsule.
+        if(!targetingLesson && (contactSamples.rhythm.active(now) || contactSamples.rhythm.rejected(h[k].stroke))){
+            core.unhit(h[k].target,now,0);
+            ++core.waitingMotion;
+            static u64 lastRefusal=0;
+            if(!lastRefusal || now<lastRefusal || now-lastRefusal>=300){
+                lastRefusal=now;
+                logf("SWORD MOTION: refused contact on %s pass %llu, repeated sweep %u",
+                    enemyLabel(reg[j]),(unsigned long long)h[k].stroke,contactSamples.rhythm.reason);
+            }
+            continue;
+        }
+        shieldNote(h[k].target, j);
+        if(h[k].leanContact)logf("KATANA UPPER: pass %llu measured upper body, closing %.2f m/s | %s",
+            (unsigned long long)h[k].stroke,h[k].speed,enemyLabel(reg[j]));
+        const bool recovered=samplePath && sampleTime && h[k].recoveredTipSpeed>0.f;
+        const bool ownsStroke=h[k].stroke && physicalPass.id==h[k].stroke &&
+            physicalPass.recognizedPass && (!physicalPass.rearmed || recovered);
+        bool checkBrush=false,checkDefensePass=false;
+        float bladeGapCm=-1.f;
+        bool incomingMelee=false,liftOnPlate=false,counterCut=false,canLimit=false;
+        combat_contact::LateIntercept guardProbe{};
+        u64 previousOpeningAt=0,previousOccurrence=0;
         noteBladeContact(h[k].stroke,now,j);
-        const u64 touchTick=GetTickCount64();
-        if (!targetingLesson && (ordinaryParryProtected(j,touchTick,h[k].stroke,"contact") ||
-                                  dodgeProtected(touchTick))) {
+        const u64 touchTick=recovered?sampleTime:GetTickCount64();
+        if(!targetingLesson && !heavy && !h[k].shieldSlot &&
+           failedGuardCarry(j,touchTick,h[k].stroke,"contact")) {
+            core.rejectStroke(h[k].target,h[k].stroke,now);
+            const BladeDelivery refused(h[k].stroke,touchTick);
+            settleBlade(j);
+            ++nDeflectDrops;
+            continue;
+        }
+        const bool parryHeld=!targetingLesson && ordinaryParryProtected(j,touchTick,h[k].stroke,"contact");
+        if (parryHeld || (!targetingLesson && dodgeProtected(touchTick))) {
+            // .290: the only refusal here that left no trace (14 touches in the owner's two .289 duels).
+            if(!parryHeld) {
+                static u64 n=0;
+                if(n++<60)logf("STRIKE: touch on %p, pass %llu does no damage - within %d ms of your dodge (the dodge rule, unchanged)",
+                               (void*)reg[j],(unsigned long long)h[k].stroke,g_dodgeNoHitMs);
+            }
             core.rejectStroke(h[k].target,h[k].stroke,now);
             // Body and shield can both report this same pass. Consume only
             // this enemy/pass, leaving the next real cut immediately eligible.
@@ -17912,16 +20229,20 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
                  (void*)reg[j],(unsigned long long)h[k].stroke,enemyLabel(reg[j]));
             continue;
         }
+        const float atCm = edge ? h[k].railDistance+edge->rail :
+            melee::len(melee::sub(h[k].at, melee::v3(guardW[0], guardW[1], guardW[2])));
         {   // 0.18.71 (owner, session 25: "if I swung my blade in to interrupt the enemy attack, it counted as a hit - if the enemy is attacking and I
             // swing my sword to block their blade, it shouldn't deal damage to them"): when the blade meets the enemy's WEAPON (its sword from its
             // skeleton: the right hand along the forearm, parry_enemy_blade_cm) before its body, that is a clash - no blow; and that enemy's next
             // blow within parry_clash_ms (700) counts as PARRIED (no damage to you, the attacker staggers)
             melee::V3 wa, wb; float s1, s2; const bool wOk = clsOf(reg[j]) == 14 && enemyBlade(reg[j], wa, wb); const float wD = wOk ? sqrtf(melee::segSeg(gd, tip, wa, wb, s1, s2)) : -1.0f;
-            logf("STRIKE: enemy %p's weapon %s%.0f cm from the blade at the touch", (void *)reg[j], wOk ? "" : "NOT FOUND ", wD);
+            logf("STRIKE: enemy %p's weapon %s%.0f cm from the blade at the touch | pass %llu recognized %d, shield %d, closing %.2f, travel %.1f | %s",
+                (void*)reg[j],wOk?"":"NOT FOUND ",wD,(unsigned long long)h[k].stroke,
+                int(ownsStroke),h[k].shieldSlot,h[k].speed,h[k].travel,enemyLabel(reg[j]));
             // 0.18.76 (owner, sessions 25-26: "when I two-hand the sword and swing to deflect, it just hits them ... I want to swing into the enemy's
             // blade and deflect"): the enemy's own attack phase (the interaction it runs for each attack, flat session 28) - a touch while it is
             // STRIKING (or late in its wind-up, parry_deflect_windup_ms 300 after it began) is a deflect: no blow, its blow is parried
-            u64 wu = 0, wdef = 0; float wd0 = -1.0f; const int aph = gtr::phase(reg[j], &wu, &wd0, &wdef);
+            u64 wu = 0, wdef = 0, windupBegan = 0; float wd0 = -1.0f; const int aph = gtr::phase(reg[j], &wu, &wd0, &wdef, &windupBegan);
             /* 0.19.53 the wind-up / strike protection for MELEE attacks only - an attack whose definition has made a melee contact on Jin (gtr::learnMeleeDef);
                a bow shot or a bomb throw never does, at any distance (0.19.52 used the distance at the wind-up's start - owner: "what if a bowman is
                shooting me from close by") */
@@ -17933,7 +20254,8 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
                 (h[k].target==melee::bodyOwnerId(j,regGen[j]) || h[k].target==shieldId(j)) &&
                 clsOf(reg[j])==14 && !activityBody();
             checkBrush=defender && meleeWu && (aph==1 || aph==2);
-            checkBluePass=defender && pcMode==3 && ordinaryDamageGateEnabled() && gtr::icpt::on &&
+            if(wOk && g_cfg.unitsPerM>0)bladeGapCm=wD*100.f/g_cfg.unitsPerM;
+            checkDefensePass=defender && pcMode==3 && ordinaryDamageGateEnabled() && gtr::icpt::on &&
                 !g_flatRender.load() && !g_ghOn.load() && h[k].stroke && physicalPass.id==h[k].stroke;
             // 0.18.91 (owner: "some of my attacks still did nothing, especially noticeable when an enemy was throwing a firecracker at me"; log: 15
             // touches on enemies late in a wind-up / striking taken as deflects): with parry_engine = outcome the game itself decides your block /
@@ -17942,12 +20264,53 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
             // 0.22.33 (owner: "I couldn't hit enemies after I parried them"; log: the cut right after a perfect parry was a DEFLECT - "STRIKING with a melee
             // attack (1516 ms since its wind-up began)": the attack tracker still had the PARRIED attack running): an attack you parried is over - for
             // parry_open_ms (1500) after your parry that enemy's attack protects it no more, the cut lands
-            const u64 tpo = GetTickCount64(); bool parriedOpen = parryOpen(reg[j], parriedAtt.load(), parriedAt.load(), tpo, parriedOpenMs);
+            const u64 tpo = GetTickCount64(); bool parriedOpen = resolvedParryOpen(reg[j],tpo);
             // 0.22.135 (owner: "I kept doing damage to enemies during their combos when I was just trying to block"; u0.22.133: 14 cuts "attack was parried 0 ms ago -
             // no protection" - the next blow of the same combo): only the attack you parried is open - a wind-up begun after your parry is the combo's next blow
-            if (parriedOpen && aph && parriedAt.load() && wu + 50 < tpo - parriedAt.load()) { parriedOpen = false; static int nl = 0; if (nl++ < 30) logf("STRIKE: enemy %p began a NEW attack %llu ms after your parry (its combo) - protected again", (void *)reg[j], (unsigned long long)(tpo - parriedAt.load() - wu)); }
+            if (parriedOpen && !adultBladeDefense(reg[j]) && aph && parriedAt.load() && wu + 50 < tpo - parriedAt.load()) { parriedOpen = false; static int nl = 0; if (nl++ < 30) logf("STRIKE: enemy %p began a NEW attack %llu ms after your parry (its combo) - protected again", (void *)reg[j], (unsigned long long)(tpo - parriedAt.load() - wu)); }
+            // An actual counter remains under its existing authorization. A
+            // new enemy wind-up must not inherit a previous opening.
+            canLimit=defender && aph && g_cfg.xr==4 && !g_flatRender.load() && !g_ghOn.load() && h[k].stroke;
+            if(defender && (contactSamples.arcs.suppress(now) || canLimit)){
+                const auto &opening=parOf(reg[j]);
+                counterCut=ppCutOk(reg[j]) || parriedOpen || dodgeFlankOpen(reg[j],tpo) ||
+                    (gdg::parOpen(opening,reg[j],tpo,g_parOpenMs,g_parOpenHits) &&
+                     (!windupBegan || windupBegan<=opening.at));
+            }
+            const bool firstThreat=checkBrush && checkDefensePass && !parriedOpen && g_atkInvuln &&
+                parryOn && adultBladeDefense(reg[j]);
+            // Both styles recognize ambiguous carried guards. Do not import
+            // the Realism parry clock, grade or counter policy into Classic.
+            const bool classicThreat=combat_style::classic() && checkBrush && checkDefensePass &&
+                !parriedOpen && g_atkInvuln && parryOn && g_cfg.xr==4 && !physicalPass.rearmed &&
+                adultBladeDefense(reg[j],true) &&
+                !gdg::parOpen(parOf(reg[j]),reg[j],tpo,g_parOpenMs,g_parOpenHits);
+            const bool classicLift=classicThreat && !physicalPass.recognizedPass;
+            const auto focus=(firstThreat || classicThreat) ? guardFocus(reg[j],classicThreat) : guard_focus::Read::Unknown;
+            incomingMelee=firstThreat && !guard_focus::offTarget(focus);
+            if(incomingMelee){
+                // An unspent counter lets Jin bypass the opponent's guard. It
+                // does not turn an intercept of their NEXT blow into damage.
+                // Keep the immediate cut for the same blow, a stroke already
+                // underway when they started again, and untracked openings.
+                const auto &counter=parOf(reg[j]);
+                if(gdg::parOpen(counter,reg[j],tpo,g_parOpenMs,g_parOpenHits)){
+                    const auto onset=dodge_recovery::beganAt(h[k].stroke,now,touchTick);
+                    incomingMelee=counter.query && counter.occurrence && windupBegan>counter.at &&
+                        !physicalPass.rearmed && intent.motionAt && intent.motionAt<=now &&
+                        intent.lastNow<=now && now-intent.lastNow<=50 &&
+                        onset>=windupBegan && onset<=touchTick;
+                    if(incomingMelee){
+                        previousOpeningAt=counter.at;
+                        previousOccurrence=counter.occurrence;
+                    }
+                }
+            }
             const bool inAtk = pcMode == 0 && !parriedOpen && (parryEngine != 5 || touchDeflect || meleeWu) && (aph == 2 || (aph == 1 && deflectWindupMs > 0 && wu >= (u64)wuFrom));   /* 0.22.145 hybrid / physical: the weapon decides (below), not its attack's phase */
-            if (parriedOpen && (aph == 2 || aph == 1)) { nParriedOpen++; logf("STRIKE: enemy %p had a parry candidate %llu ms ago; guard and native confirmation checked separately", (void *)reg[j], (unsigned long long)(tpo - parriedAt.load())); }
+            if (parriedOpen && (aph == 2 || aph == 1)) {
+                nParriedOpen++;
+                logf("STRIKE: parried attack on %p is open, guard checked separately | %s",(void*)reg[j],enemyLabel(reg[j]));
+            }
             // 0.22.174 (owner: "enemies to be protected during combo attacks ... NOT windup - just during their combo, and RIGHT before their attack lands on me";
             // "make sure they are still invulnerable during combos/right before attack"): hybrid / enhanced_physical - the touch does NO damage while its melee
             // attack strikes, during a combo's next blow, or in the last parry_deflect_windup_lead_ms of a wind-up whose reach is learned. Nothing else: no
@@ -17961,7 +20324,9 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
             if (noCombo) { static u8 *told = nullptr; if (told != reg[j]) { told = reg[j]; u8 *df = readable(reg[j] + 0x28, 8) ? *(u8 **)(reg[j] + 0x28) : nullptr;
                 logf("STRIKE: enemy %p has %.0f full health - no mid-combo protection for it (enemy_combo_protect_off_health %.0f; its type id %016llx)", (void *)reg[j], rdF(reg[j] + 0x1970), comboOffHealth, df && !((u64)df & 7) && readable(df + 0x18, 8) ? (unsigned long long)*(const u64 *)(df + 0x18) : 0ull); } }
             u64 cDef = 0; const bool cmb = pcMode != 0 && g_atkInvuln && !noCombo && gtr::inCombo(reg[j], &cDef);   /* 0.22.197 owner: only combos are protected - also between its blows */
-            if (pcMode != 0 && g_atkInvuln && (aph || cmb)) { gdg::ProtIn pi; pi.phase = aph; pi.melee = (meleeWu || gtr::isMeleeDef(cDef)) && clsOf(reg[j]) == 14; pi.ppWindow = reg[j] == ppAtt.load() && ppFirst.load() && tpo - ppFirst.load() < (u64)ppOpenMs;   /* 0.22.197 the perfect-parried enemy: its own rules only */   /* 0.22.174 people only (owner: "not every attack that contacts me is melee (dogs, arrows, bombs)"): a dog's bite is never protected */ pi.combo = cmb; pi.counter = ppCutOk(reg[j]); pi.parriedOpen = parriedOpen;
+            if (pcMode != 0 && g_atkInvuln && (aph || cmb)) { gdg::ProtIn pi; pi.phase = aph; pi.melee = (meleeWu || gtr::isMeleeDef(cDef)) && clsOf(reg[j]) == 14; pi.ppWindow = combat_style::classic() ?
+                reg[j]==ppAtt.load() && ppFirst.load() && tpo-ppFirst.load()<(u64)ppOpenMs :
+                combat_policy::recent(tpo,ppFirst.load(),(u64)ppOpenMs) && perfectGuardAllowed(reg[j],tpo);   /* 0.22.197 the perfect-parried enemy: its own rules only */   /* 0.22.174 people only (owner: "not every attack that contacts me is melee (dogs, arrows, bombs)"): a dog's bite is never protected */ pi.combo = cmb; pi.counter = ppCutOk(reg[j]); pi.parriedOpen = parriedOpen;
                 pi.wuMs = wu; pi.reachMs = gtr::reachMs(wdef); pi.leadMs = gtr::wuLeadMs; pi.floorMs = deflectWindupMs;
                 pi.imminentOnly = noCombo; const u64 strikeAt = gtr::strikeStart(reg[j]);
                 pi.strikeAgeMs = strikeAt && tpo >= strikeAt ? tpo-strikeAt : ~u64(0); prot = gdg::protect(pi); }
@@ -17971,11 +20336,144 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
             else if (aph && !meleeWu) logf("STRIKE: enemy %p is %s with an attack not known as melee (definition %p%s) - the touch can cut", (void *)reg[j], aph == 2 ? "striking" : "winding up", (void *)wdef, wdef ? ", never in a melee contact on Jin: a bow / throw, or a melee attack not seen yet" : " unknown");
             else if (aph && parriedOpen) { /* logged above: the attack you parried */ }
             else if (aph && ppCutOk(reg[j])) logf("STRIKE: enemy %p is %s - your perfect-parry counter (its own rules)", (void *)reg[j], aph == 2 ? "striking" : "winding up");
-            else if (aph == 1) logf("STRIKE: enemy %p is winding up a melee attack (%llu ms in%s) - its first wind-up is open: the touch can cut", (void *)reg[j], (unsigned long long)wu, gtr::reachMs(wdef) ? "" : "; its reach not learned yet");
+            else if (aph == 1) logf("STRIKE: enemy %p is winding up a melee attack (%llu ms in%s) - checking the first wind-up against the tracked blade motion", (void *)reg[j], (unsigned long long)wu, gtr::reachMs(wdef) ? "" : "; its reach not learned yet");
             else if (aph) logf("STRIKE: enemy %p is striking with a melee attack - the touch can cut (parry_contact_mode timing / enemy_attack_invulnerable 0)", (void *)reg[j]);
             if (dodgeTouchDrop(reg[j], tpo)) { core.unhit(h[k].target, now, 150); continue; }   /* 23 Nov the owner's rule: no accidental hit on the enemy whose attack you are dodging */
             if (prot && dodgeFlankOpen(reg[j], tpo)) prot = gdg::P_NONE;   /* 22 Nov the owner's rule: a dodge, then a blow not from its front (flank_rule.h) */
-            if (prot) { nInvuln[prot]++; core.unhit(h[k].target, now, 150); continue; }   /* 22 Nov: the contact was not delivered - the pass is not used up (melee.h unhit) */
+            // A protected contact or a clash consumed no outgoing hit.
+            // Spend this pass on this actor only. Keep real receipts, shield
+            // ownership, dodges, lessons and perfect counters on their paths.
+            const bool stoppedCut=defender && !combat_style::classic() && (pcMode==1 || pcMode==3) && g_cfg.xr==4 &&
+                !g_flatRender.load() && !g_ghOn.load() && !h[k].shieldSlot &&
+                h[k].target==melee::bodyOwnerId(j,regGen[j]) && h[k].stroke &&
+                h[k].stroke==physicalPass.id && !physicalPass.rearmed;
+            if (prot) {
+                nInvuln[prot]++;
+                // Keep the active blow invulnerable. A swing stopped on
+                // its plate cannot continue through it as a later body hit.
+                if(h[k].shieldSlot && h[k].stroke){
+                    core.rejectStroke(h[k].target,h[k].stroke,now);
+                    if(!targetingLesson && !parriedOpen && wOk && bladeGapCm>=pcOffClashCm)
+                        protected_plate::offer(j,h[k],tg,nt,gd,now,touchTick);
+                }
+                else if(prot==gdg::P_COMBO && stoppedCut && !bladeClaimed(j,h[k].stroke))
+                    core.stopCut(h[k].target,h[k].stroke,now,150);
+                else core.unhit(h[k].target,now,150);
+                continue;
+            }
+            // A body may enter reach before either weapon touches or
+            // E_SWING is recognized. An upward guard motion is not a cut.
+            // Reserve only this actor/pass. Never inject a block or grade.
+            if((classicThreat || (firstThreat && (stoppedCut || (h[k].shieldSlot && g_cfg.xr==4 && !physicalPass.rearmed)))) &&
+               !guard_focus::offTarget(focus) &&
+               !ppCutOk(reg[j]) && !khotunDefFree(reg[j]) && !dodgeFlankOpen(reg[j],tpo) &&
+               gtr::adultGuardView(reg[j])) {
+                const auto lift=defensive_raise::measure(intent,now,h[k].stroke);
+                u64 key=0;
+                const int kind=gtr::kindOf(reg[j],&key);
+                combat_contact::EnemyAttack threat{};
+                {
+                    AttackBookGuard lock;
+                    for(const auto& row:observedAttacks.rows)if(row.actor==reg[j]){threat=row;break;}
+                }
+                // One record per eligible body / plate contact, never per render frame.
+                // Keep the onset and direction even when this is a deliberate cut.
+                const auto moving=dodge_recovery::beganAt(lift.from,now,touchTick);
+                // Less motion evidence than a completed lift needs a fresh
+                // attack explicitly targeting Jin and no counter in progress.
+                if(classicThreat)threat.owner=threat.liftOwner;
+                const bool starting=(classicLift || (!lift.raised && incomingMelee && !previousOpeningAt)) &&
+                    focus==guard_focus::Read::Hero && threat.owner.occurrence && threat.owner.generation &&
+                    h[k].target==melee::bodyOwnerId(j,regGen[j]) &&
+                    tip.z>gd.z+.18f*melee::len(melee::sub(tip,gd)) &&
+                    threat.last<=touchTick && touchTick-threat.last<=65 &&
+                    defensive_raise::startingGuard(lift,intent,physicalPass,atCm,h[k].speed,acfg.minTravelCm);
+                logf("GUARD MOTION: %s | pass %llu, start %llu, windup %llu, touch %llu, hand up %.1f across %.1f, tip up %.1f across %.1f, raise %d, gap %.1f cm, plate %d, hero target %d, "
+                     "kind %d key %016llx, observed %016llx occurrence %llu first %llu last %llu, sample age %llu ms, previous opening %llu, rising start %d, inner distance %.1f cm, translated %d, upright %.2f",
+                     enemyLabel(reg[j]),(unsigned long long)h[k].stroke,(unsigned long long)moving,
+                     (unsigned long long)windupBegan,(unsigned long long)touchTick,lift.gripUp,lift.handAcross,
+                     lift.tipUp,lift.tipAcross,int(lift.raised),bladeGapCm,h[k].shieldSlot,int(focus==guard_focus::Read::Hero),
+                     kind,(unsigned long long)key,(unsigned long long)threat.attack,
+                     (unsigned long long)threat.owner.occurrence,(unsigned long long)threat.first,
+                     (unsigned long long)threat.last,(unsigned long long)(now>=intent.lastNow?now-intent.lastNow:~u64(0)),
+                     (unsigned long long)previousOpeningAt,int(starting),atCm,int(lift.translated),
+                     (tip.z-gd.z)/fmaxf(1.f,melee::len(melee::sub(tip,gd))));
+                // Contact with a forearm can lead the steel by several poses.
+                // Only wait when the current tracked grip (not the point) is
+                // leading into a live, player-directed melee attack. The
+                // actual crossing/received hit must still prove the defense.
+                // A parry-only attack can pass through our damage capsule
+                // before either blade meets. Limit this extra look to the
+                // late stage of a still-live attack and a player-directed
+                // lift. A shipped or learned estimate can end before the
+                // pole arrives. That permits looking for same-pass proof,
+                // never a longer window for earning a block or a parry.
+                auto lateBlue=[&]{
+                    const auto duration=windupMsFor(key);
+                    return duration && threat.first && touchTick>=threat.first &&
+                        (touchTick-threat.first>=duration ||
+                         combat_policy::blowDue(touchTick,threat.first,duration,
+                             gtr::dueMs>0 ? (u64)gtr::dueMs : 0,(unsigned)(gtr::dueDiv<2 ? 2 : gtr::dueDiv)));
+                };
+                const bool diagonal=kind==1 && incomingMelee && !previousOpeningAt &&
+                    !starting && !lift.raised && ownsStroke && !h[k].shieldSlot &&
+                    h[k].target==melee::bodyOwnerId(j,regGen[j]) && focus==guard_focus::Read::Hero &&
+                    threat.owner.generation==regGen[j] && threat.owner.occurrence &&
+                    threat.last<=touchTick && touchTick-threat.last<=65 &&
+                    defensive_raise::softOnset(intent,g_lastSwingBeganAt.load(),acfg.minSpeed) &&
+                    defensive_raise::blueApproach(lift,intent,touchTick,moving,g_lastSwingAt.load(),
+                        bladeGapCm,h[k].speed,clashCm) && lateBlue();
+                const bool carry=diagonal || ((classicThreat || (incomingMelee && !previousOpeningAt)) &&
+                    !physicalPass.rearmed && !h[k].shieldSlot && focus==guard_focus::Read::Hero &&
+                    threat.owner.generation==regGen[j] && threat.owner.occurrence &&
+                    threat.last<=touchTick && touchTick-threat.last<=65 &&
+                    defensive_raise::carried(lift,intent,now,h[k].stroke,touchTick,
+                        dodge_recovery::beganAt(h[k].stroke,now,touchTick),ownsStroke?g_lastSwingAt.load():0,
+                        (tip.z-gd.z)/fmaxf(1.f,melee::len(melee::sub(tip,gd))),bladeGapCm));
+                const bool rising=!carry && !starting && !lift.raised && ownsStroke && !previousOpeningAt &&
+                    !h[k].shieldSlot && h[k].target==melee::bodyOwnerId(j,regGen[j]) &&
+                    focus==guard_focus::Read::Hero && threat.owner.occurrence &&
+                    threat.owner.generation==regGen[j] && threat.first<windupBegan &&
+                    (!threat.windup || threat.windup==windupBegan) &&
+                    threat.last<=touchTick && touchTick-threat.last<=65 &&
+                    intent.swingBeganAt && intent.swingBeganAt==g_lastSwingBeganAt.load() &&
+                    defensive_raise::rising(lift,intent,h[k].stroke,touchTick,
+                        dodge_recovery::beganAt(h[k].stroke,now,touchTick),g_lastSwingAt.load(),
+                        (tip.z-gd.z)/fmaxf(1.f,melee::len(melee::sub(tip,gd))),bladeGapCm);
+                if(((firstThreat && lift.raised) || starting || carry || rising) && (kind==0 || kind==1) && key && windupBegan && windupBegan<=touchTick){
+                    u8 *ai=readable(reg[j]+0x9c8,8)?*(u8**)(reg[j]+0x9c8):nullptr;
+                    u8 *live=ai && readable(ai+0x570,8)?*(u8**)(ai+0x570):nullptr;
+                    const bool current=threat.owner.component && ((!starting && !rising && !diagonal && !live) || live==threat.owner.component);
+                    if(current && defensive_raise::threat(threat,reg[j],key,
+                            adultAttackOwner(reg[j],(const u8*)threat.owner.component,classicThreat),focus,
+                            regBornAt[j],touchTick,windupBegan,moving)){
+                        // Keep a real plate impact and its feedback. An unused
+                        // allowance from an older parry cannot turn this lift
+                        // into HP damage or a step toward this new attack.
+                        if((carry || rising) && !starting && !(firstThreat && lift.raised)){
+                            guardProbe={reg[j],key,threat.first};
+                            guardProbe.source=threat.owner;
+                            guardProbe.movingPass=h[k].stroke;
+                            guardProbe.risingProbe=rising;
+                            guardProbe.guardProbe=guardProbe.requireCrossing=carry;
+                            guardProbe.blueProbe=diagonal;
+                            guardProbe.approachWait=diagonal ? combat_contact::LateIntercept::liftWaitMs :
+                                combat_contact::LateIntercept::waitMs;
+                        }else if(h[k].shieldSlot){
+                            liftOnPlate=true;
+                            logf("STRIKE: defensive lift on shield %d, no outgoing hit | %s | pass %llu, attack %016llx",
+                                 h[k].shieldSlot,enemyLabel(reg[j]),(unsigned long long)h[k].stroke,(unsigned long long)key);
+                        }else{
+                            stopLifting(j,h[k],tg,nt,threat,lift,starting,now,touchTick);
+                            ++nDeflectDrops;
+                            logf("STRIKE: defensive lift, no outgoing hit | %s | pass %llu, attack %016llx, phase %d at %llu ms, hand up %.1f across %.1f, tip up %.1f across %.1f, gap %.1f",
+                                 enemyLabel(reg[j]),(unsigned long long)h[k].stroke,(unsigned long long)key,
+                                 aph,(unsigned long long)wu,lift.gripUp,lift.handAcross,lift.tipUp,lift.tipAcross,bladeGapCm);
+                            continue;
+                        }
+                    }
+                }
+            }
             const bool sameStrokeClash = pcMode == 3 ? (reg[j] == clashAtt && GetTickCount64() - clashAt < 300 && clashAng >= pcEnhCrossDeg)   /* 0.22.149 300 ms, any swing (the swing clock can be stale) */   /* 0.22.146 enhanced: the stroke that met its weapon is stopped by it - a new swing cuts */
                                                     : (reg[j] == clashAtt && GetTickCount64() - clashAt < 300 && (parryEngine != 5 || touchDeflect || wOk));
             // 0.22.151 (owner: "SO many of my hits got dropped"; u0.22.150: 8 blows dropped as clashes, the weapon estimated 49-100 cm from the blade): in hybrid /
@@ -17990,10 +20488,20 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
             // follow-through rules, and the counter's own rule at delivery. A "perfect" the mod only offered opens nothing here. Adult Jin only.
             const bool counterOpen = clashAtTouch && !heavy && fp::rigKind.load() == 655 && ppCutOk(reg[j]) && perfectDamageMultiplier(reg[j], GetTickCount64()) > 1.0f;
             if (counterOpen) { static u64 nCounterOpen = 0; if (nCounterOpen++ < 40) logf("STRIKE: the blade is %.0f cm from enemy %p's weapon at the touch, but this stroke is your counter after a perfect parry the game confirmed - not a weapon clash, the cut goes on (%llu so far)", wD, (void *)reg[j], (unsigned long long)nCounterOpen); }
+            float fittedGap=-1.f;
+            if(wOk && edge){
+                float along=0,across=0;
+                fittedGap=sqrtf(melee::segSeg(edge->guard,edge->tip,wa,wb,along,across));
+            }
             const bool clashNow = clashAtTouch && !counterOpen;
             if ((clashNow&&(fp::rigKind.load()!=634||aph)) || inAtk) {
+                if(clashNow && stoppedCut && !bladeClaimed(j,h[k].stroke))
+                    core.stopCut(h[k].target,h[k].stroke,now,mcfg.cooldownMs>0 ? u64(mcfg.cooldownMs) : 0);
                 if (reg[j] != clashAtt || GetTickCount64() - clashAt >= 300) { float cn = 0, cp = 0, cv = 0; xtMotion(qpcMs(), 80.0f, cn, cp, cv); clashAtt = reg[j]; clashAt = GetTickCount64(); clashSpd = cv; nClashes++; weaponCrossPulse(j,1,.6f,50); }
-                logf("STRIKE: the blade met enemy %p's WEAPON (%.1f m/s) - a clash, no blow; its next attack within %d ms is parried", (void *)reg[j], h[k].speed, clashMs); continue; } }
+                logf("STRIKE: the blade met enemy %p's WEAPON (%.1f m/s) - a clash, no blow; pass %llu recognized %d, phase %d, weapon gap raw %.1f fitted %.1f (-1 unavailable) | %s",
+                     (void*)reg[j],h[k].speed,(unsigned long long)h[k].stroke,
+                     int(h[k].stroke && physicalPass.id==h[k].stroke && physicalPass.recognizedPass && !physicalPass.rearmed),
+                     aph,wD,fittedGap,enemyLabel(reg[j])); continue; } }
         // 0.19.49 (owner: "if I walked into an enemy the game thought I was swinging, which did damage. Same with when I snap rotated"; "enemies still
         // got hit when stumbling into me"): the blade's speed against the enemy also comes from Jin walking, turning (a snap turn swings the
         // whole blade through the world) or the enemy moving into it. A cut needs YOUR swing: the blade's tip moving sword_hit_hand_min_speed
@@ -18001,28 +20509,32 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
         const auto rejectSlow=[&](){
             const auto& hit=h[k];
             melee::MotionRetry retry{};
-            if(hit.endedInside && !hit.reviewedAt && hit.stroke && !heavy && !targetingLesson) {
+            if(!hit.shieldSlot && hit.endedInside && !hit.reviewedAt && hit.stroke && !heavy && !targetingLesson) {
                 for(int n=0;n<nt;++n) if(tg[n].id==hit.target && tg[n].review) {
                     tg[n].review(tg[n],retry,now,hit.speed);
                     break;
                 }
             }
-            core.rejectStroke(hit.target,hit.stroke,now,retry);
+            core.rejectStroke(hit.target,hit.stroke,now,retry,
+                !combat_style::classic() && !hit.shieldSlot && hit.endedInside && !heavy && !targetingLesson);
             if(retry.at) logf("STRIKE: checking continued motion on %p, pass %llu, tracked %.2f m/s, closing %.2f m/s",
                 (void*)reg[j],(unsigned long long)hit.stroke,retry.initial,hit.speed);
         };
-        float hv9 = -1.0f; { float hn9=0,hp9=0;
-            const float handWindow=woodenThrust && now>chargedMotion?fminf(150.f,float(now-chargedMotion)):150.f;
+        float hv9 = -1.0f;
+        if(recovered)hv9=h[k].recoveredTipSpeed;
+        else { float hn9=0,hp9=0;
+            const auto start=h[k].cutFrom ? h[k].cutFrom : (woodenThrust ? chargedMotion : 0);
+            const float handWindow=start && now>start ? fminf(150.f,float(now-start)) : 150.f;
             if(!xtMotion(edge ? now : qpcMs(),handWindow,hn9,hp9,hv9))hv9=-1.f; }
-        if(h[k].reviewedAt && (!std::isfinite(hv9) || hv9<0.f)) {
+        if((h[k].reviewedAt || h[k].cutFrom) && (!std::isfinite(hv9) || hv9<0.f)) {
+            logf("STRIKE: missing tracked motion on reviewed contact, pass %llu, enemy %p",
+                 (unsigned long long)h[k].stroke,(void*)reg[j]);
             core.rejectStroke(h[k].target,h[k].stroke,now);
             continue;
         }
         if(targetingLesson){if(!std::isfinite(hv9)||hv9<0.f)continue;h[k].speed=fminf(h[k].speed,hv9);}
-        const float atCm = edge ? h[k].railDistance+edge->rail :
-            melee::len(melee::sub(h[k].at, melee::v3(guardW[0], guardW[1], guardW[2])));
-        if (hv9 >= 0.0f && hitHandMin > 0.0f && hv9 < hitHandMin) { if (fp::rigKind.load()!=634) rejectSlow(); nHandDrops++; static u64 nHd = 0;
-              if (nHd++ % 5 == 0) logf("STRIKE: the blade met enemy %p at %.1f m/s, but your hand didn't swing it (its tip moved %.1f m/s in the room; a cut needs %.1f) - walking / turning / an enemy moving into the blade is no cut", (void *)reg[j], h[k].speed, hv9, hitHandMin);
+        if (hv9 >= 0.0f && hitHandMin > 0.0f && hv9 < hitHandMin) { if (fp::rigKind.load()!=634) rejectSlow(); nHandDrops++;
+              logf("STRIKE: the blade met enemy %p at %.1f m/s, but your hand didn't swing it (its tip moved %.1f m/s in the room; a cut needs %.1f) - walking / turning / an enemy moving into the blade is no cut", (void *)reg[j], h[k].speed, hv9, hitHandMin);
               continue; }
         /* 0.19.51 (owner, v60: "the game keeps doing damage when enemies stumble past me, especially to the right - they seem to get hit below the
            hilt. This stumble guard does not seem to be working at all"): (1) the blade's speed INTO the enemy has to come from your hand - your tip's
@@ -18051,27 +20563,44 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
         { const u64 tn = GetTickCount64(); const bool stum = ((reg[j] == defAtt && defAt && tn - defAt < (u64)stumbleMs) || (ctFor(reg[j]) && tn - ctFor(reg[j]) < (u64)stumbleMs)) && !ppCutOk(reg[j]);
           if (stum && hv9 >= 0.0f && hv9 < stumbleHandMin) { if (fp::rigKind.load()!=634) core.rejectStroke(h[k].target,h[k].stroke,now); nStumbleDrops++; logf("STRIKE: the blade met STUMBLING enemy %p (defended %llu ms ago) at %.1f m/s, %.0f cm from the guard - your hand moved %.1f m/s, under the %.1f a cut on a stumbling enemy needs", (void *)reg[j], (unsigned long long)(tn - (reg[j] == ctAtt ? ctAt : defAt)), h[k].speed, atCm, hv9, stumbleHandMin); continue; } }
         // Only ordinary adult light contacts against this incoming attacker.
-        // A blue attack can already have accepted this pass as an ordinary
+        // A normal or blue attack can already have accepted this pass as an ordinary
         // parry before its phase arrives. This is outgoing damage only.
         combat_contact::LateIntercept intercept{};
-        if (checkBrush || checkBluePass) {
+        if (checkBrush || checkDefensePass) {
             const u64 at=GetTickCount64();
             const CtRec *d=ctRec(reg[j]);
             const bool physical=d && !d->physicalClock && (pcMode==1 || pcMode==3);
             const bool perfect=ppCutOk(reg[j]);
             // A shield is a second shape for this actor, not evidence of
             // a parry by itself. Keep its original behavior for blocks and counters.
-            const bool shield=h[k].target==shieldId(j);
+            const bool shield=h[k].shieldSlot || h[k].target==shieldId(j);
             if(shield && (!physical || d->outcome!=10 || perfect || !ordinaryDamageGateEnabled()))checkBrush=false;
             const bool slow=checkBrush && hv9>=0.f && hv9<swingLungeMinSpeed && !perfect;
             u64 key=0;
-            const bool blue=checkBluePass && physical && !perfect && d->outcome==10 &&
-                d->queryBegan>=regBornAt[j] && gtr::kindOf(reg[j],&key)==1 && key==d->atk &&
-                !khotunDefFree(reg[j]);
+            const int type=checkDefensePass && physical && !perfect && d->outcome>=9 &&
+                d->queryBegan>=regBornAt[j] && !khotunDefFree(reg[j]) ?
+                gtr::kindOf(reg[j],&key) : -1;
+            const bool blue=type==1 && key && key==d->atk && d->outcome==10;
+            const bool measured=combat_style::classic() ? blue : (type==0 || type==1) && key && key==d->atk;
             bool brush=false,paired=false;
-            if (d && (slow || blue || (checkBrush && physical && d->outcome>=10)) && !dodgeFlankOpen(reg[j],at)) {
-                AttackBookGuard lock;
-                for (const auto &a:observedAttacks.rows) if (a.actor==reg[j]) {
+            if (d && (slow || measured || (checkBrush && physical && d->outcome>=10)) && !dodgeFlankOpen(reg[j],at)) {
+                // Read the foe's current attack outside the attack book lock.
+                // Blue fallback and unrecognized brushes must reject recycled
+                // proposals just like a measured intercept does.
+                combat_contact::EnemyAttack a{};
+                {
+                    AttackBookGuard lock;
+                    for(const auto &row:observedAttacks.rows)if(row.actor==reg[j]){a=row;break;}
+                }
+                bool currentOwner=true;
+                if(a.owner.component){
+                    u8 *ai=readable(reg[j]+0x9c8,8)?*(u8**)(reg[j]+0x9c8):nullptr;
+                    u8 *live=ai && readable(ai+0x570,8)?*(u8**)(ai+0x570):nullptr;
+                    currentOwner=(!live || live==a.owner.component) &&
+                        a.owner.accepts(adultAttackOwner(reg[j],(const u8*)a.owner.component)) &&
+                        a.first>=regBornAt[j];
+                }
+                if(a.actor==reg[j] && currentOwner) {
                     if (slow) {
                         const auto recognized=g_lastSwingAt.load();
                         brush=combat_contact::defensiveBrush(a,reg[j],d->atk,d->queryBegan,d->at,d->outcome,at,
@@ -18083,8 +20612,16 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
                     if (!brush && physical) {
                         const auto pending=combat_contact::LateIntercept::overlap(a,reg[j],d->atk,d->queryBegan,
                             d->at,touchTick,h[k].stroke);
-                        if (blue && gtr::icpt::leadMs>0 && pending.sameDefensivePass(a,physicalPass,h[k].stroke,
-                                g_lastSwingAt.load(),touchTick,(u64)gtr::icpt::leadMs)) {
+                        const bool current=measured && a.attack==key && a.first==d->queryBegan &&
+                            a.owner.component && a.owner.generation==regGen[j];
+                        // Match fast, slow and not-yet-recognized controller
+                        // motion without granting wind-up-wide invulnerability.
+                        const bool same=current && !physicalPass.rearmed && gtr::icpt::leadMs>0 &&
+                            a.interceptsLight(h[k].stroke,touchTick,(u64)gtr::icpt::leadMs,
+                                              physicalPass.recognizedPass,g_lastSwingAt.load());
+                        if (same || (blue && (!a.owner.component || current) && !a.defensePass && gtr::icpt::leadMs>0 &&
+                                pending.sameDefensivePass(a,physicalPass,h[k].stroke,
+                                    g_lastSwingAt.load(),touchTick,(u64)gtr::icpt::leadMs))) {
                             paired=true;
                         } else if (checkBrush && pending.actor) {
                             const bool alsoSlow=intercept.actor!=nullptr;
@@ -18092,17 +20629,99 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
                             intercept.alsoSlow=alsoSlow;
                         }
                     }
-                    break;
                 }
+            }
+            if(incomingMelee && !paired && !brush && !intercept.actor && !shield && !perfect &&
+               !dodgeFlankOpen(reg[j],at) && !khotunDefFree(reg[j]) && gtr::adultGuardView(reg[j])){
+                u64 incomingKey=0;
+                const int type=gtr::kindOf(reg[j],&incomingKey);
+                if((type==0 || type==1) && incomingKey){
+                    combat_contact::EnemyAttack incoming{};
+                    {
+                        AttackBookGuard lock;
+                        for(auto& a:observedAttacks.rows)if(a.actor==reg[j]){incoming=a;break;}
+                    }
+                    u8 *ai=readable(reg[j]+0x9c8,8)?*(u8**)(reg[j]+0x9c8):nullptr;
+                    u8 *live=ai && readable(ai+0x570,8)?*(u8**)(ai+0x570):nullptr;
+                    if(incoming.owner.component && (!live || live==incoming.owner.component) && incoming.first>=regBornAt[j] &&
+                       (!previousOpeningAt || (incoming.first>previousOpeningAt && incoming.owner.occurrence>previousOccurrence)) &&
+                       incoming.owner.accepts(adultAttackOwner(reg[j],(const u8*)incoming.owner.component))){
+                        bool heel=false;
+                        intercept=combat_contact::LateIntercept::approaching(incoming,reg[j],incomingKey,
+                            touchTick,physicalPass,h[k].stroke,g_lastSwingAt.load(),atCm,bladeGapCm,hv9,
+                            swingLungeMinSpeed,clashCm,heel);
+                        if(previousOpeningAt){
+                            // A slow brush or a speculative offer alone must
+                            // not consume a still-valid offensive counter.
+                            heel=false;
+                            intercept.requireCrossing=true;
+                        }
+                        if(intercept.approachWait)intercept.incomingFast=fastIncomingSteel(intercept);
+                        if(heel){
+                            core.rejectStroke(h[k].target,h[k].stroke,now);
+                            const BladeDelivery refused(h[k].stroke,touchTick);
+                            settleBlade(j);
+                            ++nDeflectDrops;
+                            logf("STRIKE: weak heel brush %.1f cm at %.2f m/s during live melee query %llu, pass %llu | %s",
+                                  atCm,hv9,(unsigned long long)incoming.first,
+                                  (unsigned long long)h[k].stroke,enemyLabel(reg[j]));
+                            continue;
+                        }
+                    }
+                }
+            }
+            // Classic's hand capsule is a second possible damage surface
+            // for this actor. Only a measured shield face has its own
+            // independent plate response and must bypass this check.
+            const bool bodyOrArm=!shield || (combat_style::classic() && !h[k].shieldSlot);
+            const bool currentOnset=!combat_style::classic() && ownsStroke && now>=intent.lastNow &&
+                now-intent.lastNow<=50 && !intent.charge && intent.swingBeganAt &&
+                intent.swingBeganAt==g_lastSwingBeganAt.load() && intent.recognizedSpeed>0.f;
+            if(checkDefensePass && bodyOrArm && !perfect && !brush && !paired &&
+               !physicalPass.rearmed && g_atkInvuln && parryOn && g_cfg.xr==4 &&
+               !dodgeFlankOpen(reg[j],at) && !khotunDefFree(reg[j]) &&
+               interruptedGuard(j,touchTick,h[k].stroke,now,
+                   physicalPass.recognizedPass?g_lastSwingAt.load():0,atCm,hv9,h[k].speed,
+                    bladeGapCm,clashCm,currentOnset && defensive_raise::softOnset(intent,g_lastSwingBeganAt.load(),acfg.minSpeed),
+                    currentOnset && intent.recognizedSpeed<=3.f,guardProbe,
+                    currentOnset && intent.motionAt && intent.swingBeganAt==h[k].stroke &&
+                    !intent.thrustStroke && !resolvedParryOpen(reg[j],at))){
+                logf("STRIKE: received melee hit during the same guard movement, pass %llu | %s",
+                    (unsigned long long)h[k].stroke,enemyLabel(reg[j]));
+                paired=true;
+            }
+            if(guardProbe.actor && bodyOrArm && !perfect && !paired && !brush){
+                if(guardProbe.risingProbe){
+                    // Realism already ran the approaching-steel check. Classic
+                    // does not use that solver, so check the same physical
+                    // reach locally without adopting its outcome or grading.
+                    if(combat_style::classic() && !intercept.actor && hv9>=swingLungeMinSpeed &&
+                       GetCurrentThreadId()==t_tick.load() &&
+                       guardProbe.overdue(touchTick,windupMsFor(guardProbe.attack),
+                           gtr::dueMs>0 ? (u64)gtr::dueMs : 0) &&
+                       clashCm>0.f && bladeGapCm<=clashCm+hv9*float(combat_contact::LateIntercept::waitMs)*.1f+
+                           (atCm<=38.f?clashCm:0.f)){
+                        intercept=guardProbe;
+                    }else if(intercept.movingPass==guardProbe.movingPass && !intercept.offensiveFirst &&
+                       intercept.first==guardProbe.first && intercept.attack==guardProbe.attack &&
+                       guardProbe.source.accepts(intercept.source)){
+                        intercept.risingProbe=true;
+                    }
+                }else if(!intercept.actor || (guardProbe.blueProbe && !intercept.offensiveFirst &&
+                    intercept.movingPass==guardProbe.movingPass && intercept.attack==guardProbe.attack &&
+                    intercept.first==guardProbe.first && intercept.source.accepts(guardProbe.source)))intercept=guardProbe;
+                else if(intercept.movingPass==guardProbe.movingPass &&
+                        intercept.first==guardProbe.first && intercept.source.accepts(guardProbe.source))
+                    intercept.guardProbe=true;
             }
             if (paired) {
                 core.rejectStroke(h[k].target,h[k].stroke,now);
                 const BladeDelivery refused(h[k].stroke,touchTick);
                 settleBlade(j);
                 ++nDeflectDrops;
-                logf("STRIKE: same blue defense pass %llu on %p, attack %016llx, query %llu, offer %llu. No outgoing light damage | %s",
-                    (unsigned long long)h[k].stroke,(void*)reg[j],(unsigned long long)d->atk,
-                    (unsigned long long)d->queryBegan,(unsigned long long)d->at,enemyLabel(reg[j]));
+                logf("STRIKE: same defense pass %llu on %p, attack %016llx, query %llu, offer %llu. No outgoing light damage | %s",
+                     (unsigned long long)h[k].stroke,(void*)reg[j],(unsigned long long)(d?d->atk:0),
+                     (unsigned long long)(d?d->queryBegan:0),(unsigned long long)(d?d->at:0),enemyLabel(reg[j]));
                 continue;
             }
             if (brush) {
@@ -18115,35 +20734,121 @@ static int judgeBlade(melee::Hit* h,int nh,u32 slow0,const melee::Target* tg,con
                 continue;
             }
         }
+        // The room-speed/share checks use accumulated tip path. A small
+        // oscillation or an older swing can leave that path fast while
+        // an enemy runs onto a held blade. Require the current controller
+        // segment, independent of guard openings or camera movement.
+        // The incoming defense and plate response have already had priority.
+        // strikeKind also reports heavy while the charge is still held.
+        // A released attack (including a paid thrust) keeps its own rules.
+        const bool heldCharge=strikeKind==1 && intent.charge==2 && !intent.releasedAt &&
+            intent.lastNow>=intent.heavyUntil;
+        if((!heavy || heldCharge) && !targetingLesson && !liftOnPlate &&
+           !g_playFlat && g_cfg.xr==4 && fp::rigKind.load()==655 && !vrin::manualThird() &&
+           !g_flatRender.load() && !g_mythStandoff.load() && !g_ghOn.load()) {
+            const auto pass=h[k].stroke;
+            const auto motion=strike_motion::measure(intent,now,pass,&acfg);
+            const bool live=pass && pass==physicalPass.id && !physicalPass.rearmed;
+            const bool recognized=live && !heldCharge && physicalPass.recognizedPass;
+            const bool station=!heavy && !ownStep && h[k].stationSpeed>0.f &&
+                h[k].stationSpeed>=acfg.rearmSpeed &&
+                (contactSamples.moving(intent,now,acfg) ||
+                 (recognized && h[k].repeatedPose && contactSamples.finishing(intent,now,pass,acfg)));
+            const bool driven=live && strike_motion::drivenContact(intent,now,pass,motion,acfg,
+                                                                     recognized,swingLungeMinSpeed);
+            // A slowing cut can outlast the fixed gesture ring. Only a
+            // continuous tracked approach ending on this contact qualifies.
+            const bool finish=!driven && !station && live && !heavy && !ownStep &&
+                contactSamples.trace.finishes(intent,now,pass,acfg,recognized,h[k].stationSpeed);
+            if(!station && !driven && !finish && !(recovered && ownsStroke && !ownStep)) {
+                // No receipt, cooldown or saved blow. Retry only via the
+                // normal in-contact rules and a newly measured approach.
+                core.unhit(h[k].target,now,0);
+                ++core.waitingMotion;
+                // Log the first refusal per enemy and pass. A long
+                // continuous overlap should not flood the game thread.
+                static u64 last[NR]{},reported[NR]{};
+                static u32 generation[NR]{};
+                if(!last[j] || now<last[j] || now-last[j]>=250 || reported[j]!=pass || generation[j]!=regGen[j]){
+                    last[j]=now;reported[j]=pass;generation[j]=regGen[j];
+                    logf("STRIKE: waiting for tracked movement on %s, pass %llu live %d recognized %d, room %.2f closing %.2f, current tip %.1f grip %.1f cm in %llu ms, end %.2f, station %.2f, distinct pose %d, held charge %d",
+                         enemyLabel(reg[j]),(unsigned long long)pass,int(live),int(recognized),hv9,h[k].speed,
+                         motion.tipCm,motion.gripCm,(unsigned long long)motion.elapsed,motion.endSpeed,
+                         h[k].stationSpeed,int(contactSamples.trace.fresh),int(heldCharge));
+                }
+                continue;
+            }
+            if(!heavy && !counterCut && contactSamples.arcs.refuseContact(now)) {
+                // No receipt or extra cooldown. Re-evaluate a new, committed
+                // cut even if the blade never left this same body capsule.
+                core.unhit(h[k].target,now,0);
+                ++core.waitingMotion;
+                static u64 noted[NR]{};
+                if(!noted[j] || now<noted[j] || now-noted[j]>=250){
+                    noted[j]=now;
+                    logf("STRIKE: compact reversals on %s, pass %llu, %u turns, current tip %.1f grip %.1f cm - no outgoing cut",
+                         enemyLabel(reg[j]),(unsigned long long)pass,contactSamples.arcs.reversals,motion.tipCm,motion.gripCm);
+                }
+                continue;
+            }
+        }
         const float u = fminf(1.0f, fmaxf(0.0f, (h[k].speed - mcfg.minSpeed) / fmaxf(0.1f, fullSpeed - mcfg.minSpeed)));
         // 0.18.72 (research: Bannerlord / B&S - the blade's sweet spot): a cut near the guard bites less than one with the outer blade
         const float bladeF = fminf(1.0f, fmaxf(0.0f, (edge ? h[k].railDistance : melee::len(melee::sub(h[k].at, gd))) / fmaxf(1.0f, melee::len(melee::sub(tip, gd)))));
-        { Req &R = q[qn++]; R.intercept=intercept;
-            R.physicalBegan=(h[k].stroke && physicalPass.id==h[k].stroke &&
-                physicalPass.recognizedPass && !physicalPass.rearmed)
-                ? dodge_recovery::beganAt(h[k].stroke,now,touchTick) : 0;
+        { Req &R = q[qn++]; R.intercept=intercept; R.shieldSlot=h[k].shieldSlot;
+            R.plate={};
+            if(h[k].clearedShield && !R.shieldSlot && h[k].stroke){
+                R.plate.slot=h[k].clearedShield;
+                R.plate.missedPlate=h[k].plateTime>1.f;
+                R.plate.exposed={reg[j],fp::rigEpoch.load(),h[k].stroke,touchTick,regGen[j]};
+            }
+            if((R.shieldSlot || R.plate.exposed.actor) && gtr::r6::bfxLogOn()){
+                static unsigned samples=0;
+                if(++samples<=64 || samples%64==0)
+                    logf("SHIELD ORDER: slot %d.%u pass %llu gear %d %s, interval body %.6f plate %.6f (2 absent)",
+                        j+1,regGen[j],(unsigned long long)h[k].stroke,R.shieldSlot?R.shieldSlot:R.plate.slot,
+                        R.shieldSlot?"plate":"body",h[k].bodyTime,h[k].plateTime);
+            }
+            R.window=canLimit && !counterCut && !R.shieldSlot && !strikeKind ?
+                cutWindow(j,touchTick) : windup_cut::Stamp{};
+        R.physicalBegan=recovered ? g_lastSwingBeganTick.load() :
+            ownsStroke ? dodge_recovery::beganAt(h[k].stroke,now,touchTick) : 0;
+            if(!combat_style::classic() && R.physicalBegan && !targetingLesson && !g_playFlat && fp::rigKind.load()==655 &&
+           (recovered || (intent.swingBeganAt && g_lastSwingBeganAt.load()==intent.swingBeganAt))){
+                const u64 began=g_lastSwingBeganTick.load(),seen=g_lastSwingAt.load();
+                if(began && began<=seen && seen<=touchTick){
+                    R.intercept.beganAtTouch=began;
+                    R.intercept.recognizedAtTouch=seen;
+                }
+            }
             R.touchedAt=touchTick; R.i = j; R.gen = regGen[j]; R.stroke = h[k].stroke; R.mult = (dmgMin + (dmgMax - dmgMin) * u) * (twoHands ? twoHandMult : 1.0f) * (0.8f + 0.25f * bladeF); R.kill = 0; R.kind = (u8)strikeKind;
           R.ctc[0] = h[k].at.x; R.ctc[1] = h[k].at.y; R.ctc[2] = h[k].at.z; R.ctc[3] = tipVel[0]; R.ctc[4] = tipVel[1]; R.ctc[5] = tipVel[2]; R.hasC = tipVelOk;
-          if (!targetingLesson && strikeKind!=2) {
+          if (R.shieldSlot || (!targetingLesson && strikeKind!=2)) {
               const melee::Target* shape=nullptr;
               for(int t=0;t<nt;++t)if(idx[t]==j && tg[t].id==h[k].target){shape=&tg[t];break;}
-              fragments::capture(j,R.gen,h[k],core,R.touchedAt,shape,mcfg.contactCm);
+              if(R.shieldSlot)R.plate=shape ? shield_impact::sample(h[k],shape->shield,gd,g_cfg.unitsPerM,
+                  fp::rigEpoch.load(),g_renderEpoch.load(),g_consumedLocalOrigin.load()) : shield_impact::Witness{};
+              if(R.shieldSlot)R.plate.defensiveLift=liftOnPlate;
+              if(!targetingLesson && strikeKind!=2)fragments::capture(j,R.gen,h[k],recovered?*samplePath:core,R.touchedAt,shape,mcfg.contactCm);
           }
         } secHits++;
         if (res != 1) { rdF3(reg[j], hitPos); *hitSpeed = h[k].speed; } res = 1;
         g_touchHand = hv9; g_touchHandAt = GetTickCount64();   // 0.22.148
-        const u64 recognizedAt=g_lastSwingAt.load(), reportAt=GetTickCount64();
+        const bool recognizedHere=ownsStroke && (recovered ||
+            (intent.swingBeganAt>=h[k].stroke && intent.swingBeganAt==g_lastSwingBeganAt.load()));
+        const u64 recognizedAt=recognizedHere ? g_lastSwingAt.load() : 0, reportAt=GetTickCount64();
         logf("STRIKE: the blade met enemy %p at %.1f m/s closing (%.0f cm travel), %.0f cm from the guard, your hand %.1f m/s - %s blow queued | rig %d kind %d, stroke recognized %lld ms ago | %s | pass %llu", (void *)reg[j], h[k].speed, h[k].travel, atCm, hv9, heavy ? "HEAVY" : "light",fp::rigKind.load(),strikeKind,
             recognizedAt && reportAt>=recognizedAt ? (long long)(reportAt-recognizedAt) : -1LL,enemyLabel(reg[j]),(unsigned long long)h[k].stroke); }
     // 0.19.48 (owner, v57: "I still missed an attack after a perfect parry - the lunge after perfect parry isn't working"; 4 of 19 RIPOSTE steps of
     // 115-154 cm had no blade contact at all - the swing was over before Jin arrived): the riposte swing toward the perfect-parried enemy LANDS - when
     // its blade has not met that enemy within 450 ms (350 without a step) and the step brought Jin within parry_riposte_assist_cm (170) of it, the
     // counter is struck as if the blade had met it (the perfect-parry rules: x2.5, no enemy guard)
+    if(!targetingLesson && contactSamples.rhythm.rejected(riposteStroke.load()))raAtt=nullptr;
     { u8 *ta = raAtt.load(); const u64 tn = GetTickCount64();
       if (ta) { if (ppCtrOn.load() == ta && ppCtrAt.load() >= raFrom.load()) raAtt = nullptr;   /* the blade met it - the counter already landed */
           else if (tn >= raDue.load()) { raAtt = nullptr; int j = -1; for (int i = 0; i < NR; i++) if (reg[i] == ta) j = i; float p[3], hp[3];
-              if (j >= 0 && alive(ta) && rdF3(ta, p) && rdF3(fp::heroPtr(), hp) && qn < 8) { const float s9 = g_cfg.unitsPerM * 0.01f, dx = p[0] - hp[0], dy = p[1] - hp[1], dist = sqrtf(dx * dx + dy * dy) / s9;
-                  if (dist <= ripAssistCm) { Req &R = q[qn++]; R.intercept={}; R.physicalBegan=0; R.touchedAt=GetTickCount64(); R.i = j; R.gen = regGen[j]; R.stroke = riposteStroke.load(); R.mult = dmgMax; R.kill = 0; R.kind = 0; R.hasC = false; nRipAssist++; res = 1;
+              if (j >= 0 && alive(ta) && rdF3(ta, p) && rdF3(fp::heroPtr(), hp) && qn < combat_style::requestLimit(bladeQueueSize)) { const float s9 = g_cfg.unitsPerM * 0.01f, dx = p[0] - hp[0], dy = p[1] - hp[1], dist = sqrtf(dx * dx + dy * dy) / s9;
+                  if (dist <= ripAssistCm) { Req &R = q[qn++]; R.plate={}; R.intercept={}; R.window={}; R.physicalBegan=0; R.shieldSlot=0; R.touchedAt=GetTickCount64(); R.i = j; R.gen = regGen[j]; R.stroke = riposteStroke.load(); R.mult = dmgMax; R.kill = 0; R.kind = 0; R.hasC = false; nRipAssist++; res = 1;
                       logf("STRIKE: riposte - your swing after the perfect parry lands on %p (the blade had not met it; %.0f cm away)", (void *)ta, dist); core.markStruck(j * 4096 + (int)(regGen[j] & 4095), qpcMs(), GetTickCount64()); }   /* 0.19.51 the same swing reaching it afterwards is not a second hit */
                   else { nRipAssistFar++; logf("STRIKE: riposte - the perfect-parried enemy %p is %.0f cm away after the step (more than parry_riposte_assist_cm %.0f) - missed", (void *)ta, dist, ripAssistCm); } } } } }
     return res;
@@ -18536,7 +21241,7 @@ static void poll() {   // hotkey thread, every 50 ms
 // 0.18.54 cbt_assist=1 (the OLD method, WITH Jin's attack animation, off by default, kept to compare): every blow presses the game's
 // attack button (light X / heavy Y) for cbt_assist_press_ms, then lands cbt_assist_delay_ms later while that attack plays; Jin's own
 // blows in the window are held back (the katana's blow replaces them).
-static int assistOn = 0, assistDelayMs = 200, assistPressMs = 90; struct Pend { int i = -1; float mult = 1; u8 kill = 0, kind = 0; bool countDelivery=false; u64 at = 0, stroke = 0, touched = 0; u32 generation = 0; const char *src = ""; combat_contact::DeferredTouch deferred{}; }; static Pend pend;
+static int assistOn = 0, assistDelayMs = 200, assistPressMs = 90; struct Pend { int i = -1; float mult = 1; u8 kill = 0, kind = 0; bool countDelivery=false; u64 at = 0, stroke = 0, touched = 0; u32 generation = 0; const char *src = ""; combat_contact::DeferredTouch deferred{}; windup_cut::Stamp window{}; }; static Pend pend;
 // 0.22.119 GAME GUARD (guard.h; owner 2026-11-03: "I only want the game's 'block' system to play when an enemy isn't attacking and AFTER our modded dodge
 // after parrying"; "only launch the light attack animation when enemies are around, and only read it in the conditions I gave you"). enemy_guard_mode 1:
 // a recognised swing toward an enemy around you (enemy_guard_range_cm / _deg) that is not attacking and that the game may judge presses the game's
@@ -18737,7 +21442,8 @@ static void chooseGuardAction(u8 *comp,const void *descriptor,u8 *ctx,u64 *atk,u
     if(!hasExcluded) originalChoose(comp,descriptor,ctx,atk,target,extra,out);
     else {
         // +0x30/+0x38 are the target kind/character read by native 0x8846B0.
-        const bool guard=en && (gtr::enemyGuardNow(en)==1 || (en==fbEn.load() && GetTickCount64()<fbUntil.load()));
+        const bool guard=en && (gtr::enemyGuardNow(en)==1 || (en==fbEn.load() && GetTickCount64()<fbUntil.load())) &&
+            !guard_focus::noRun(outgoingGuardFocus(en));
         combat_contact::Reaction allowed[64];
         const int n=combat_contact::nonlethalReactions(def->rows,def->count,guard,allowed,defenseOnly);
         // Only +8 of descriptor and +190/+198 of its definition are read by
@@ -18937,7 +21643,15 @@ static void onSwing(const float *hb, float headYaw, bool rising, u64 now, int st
     // physical contact, including the reaction, posture and repeat policy.
     // Asking the native player to attack at recognition time advances the
     // actor even on a miss. Leave that block armed for the actual contact.
+    // The adult telegraph can itself make the engine start a block.
+    // Keep the actual target. Skipping it in the search can instead
+    // authorize a different opponent standing behind the archer.
+    if(best>=0 && archerRole(reg[best]))return;
+    // Don't ask the game to turn a distracted enemy into a defender.
+    // Check this actor again on delivery in case it changes targets.
+    if(best>=0 && guard_focus::noRun(outgoingGuardFocus(reg[best])))return;
     if(best>=0 && timedLight(strikeKind)){
+        if(contactSamples.arcs.suppress(intent.lastNow) || contactSamples.rhythm.active(intent.lastNow))return;
         const auto pass=physicalStroke.load();
         // This function runs after the game tick in paired rendering.
         // Measure at the input sample, independent of render latency.
@@ -19115,7 +21829,7 @@ static bool nativeGuardWillPlay(u8 *enemy) {
     return planAt.load()>=tel.at && maySupplyClash(enemy,deliveringStroke,GetTickCount64());
 }
 // at your blade's contact
-struct HeldBlow { int i = -1; u8 *enemy = nullptr; u32 generation = 0; float mult = 1.0f; bool kill = false; int kind = 0; const char *src = ""; float ctc[6]; bool hasCtc = false; u64 contactAt = 0, stroke = 0, feedbackAt = 0; combat_contact::DeferredTouch deferred{}; };
+struct HeldBlow { int i = -1; u8 *enemy = nullptr; u32 generation = 0; float mult = 1.0f; bool kill = false; int kind = 0; const char *src = ""; float ctc[6]; bool hasCtc = false; u64 contactAt = 0, stroke = 0, feedbackAt = 0; combat_contact::DeferredTouch deferred{}; u64 scene = 0, physicalBegan = 0; windup_cut::Stamp window{}; };
 static HeldBlow held; static bool t_resume = false;
 static int judge(int i, int kind, u64 contactAt, bool *rewritten) {
     if(cancelledGuard(tel.at)){if(rewritten)*rewritten=false;return gdg::V_TODAY;}
@@ -19133,7 +21847,7 @@ static int judge(int i, int kind, u64 contactAt, bool *rewritten) {
     if (a.planCode == 10 || a.planCode == 11) a.guardUp = gtr::enemyGuardNow(en);
     // 0.22.174 (owner: "make the mod and game agree"): an enemy armed to block (the anti-stun-lock) - its telegraph went out whatever your recent defence, so its plan is
     // read for your blow too (the gate as at the press), waiting up to enemy_stunlock_plan_wait_ms for it
-    gdg::Cfg cc = cfg; if (en && en == fbEn.load() && now < fbUntil.load()) { a.gate = true; if (cc.waitMs < g_stunWaitMs) cc.waitMs = g_stunWaitMs; }
+    gdg::Cfg cc = cfg; if (en && en == fbEn.load() && now < fbUntil.load() && !guard_focus::noRun(outgoingGuardFocus(en))) { a.gate = true; if (cc.waitMs < g_stunWaitMs) cc.waitMs = g_stunWaitMs; }
     const int result = gdg::verdict(tel, a, cc, rewritten);
     // Once the two real hits landed, a stale HIT plan cannot bypass the next-block obligation.
     // Existing perfect-parry gate/exemptions remain authoritative.
@@ -19157,7 +21871,6 @@ static blade_clash::GuardKey plannedGuardKey(u64 now){
        actor!=gdw::helperEnemy.load()||stroke!=gdw::helperStroke.load()||press!=adultGuardPress.load())return {};
     return {actor,scene,stroke,0,generation};
 }
-static u32 windupMsFor(u64 atk);
 static bool blowDueRec(const CtRec *,u8 *,u64,u64 *,u32 *);
 namespace eg {
 static int evade = 1; static bool (*sideFn)(u8 *, const float *) = nullptr; static u64 evadeUntil[NR]; static std::atomic<u64> nEvaded{0}, nEvadeRefused{0};   /* 0.22.11 enemy_block_evade */
@@ -19239,6 +21952,24 @@ static void parryHitLanded(int i, u8 *en, u32 generation, u64 eventAt, u64 swing
     { static u64 lastAt = 0; static const void *lastEn = nullptr; u64 stamp = swingAt; if (en == lastEn && swingAt == parOf(en).lastHit && now - lastAt >= 200) stamp = swingAt + now;
       if (!gdg::parHit(parOf(en), en, stamp)) return; lastAt = now; lastEn = en; }
     nParOpenLands++;
+    // Preserve the counter receipt, but never owe an archer a block.
+    if(!g_playFlat){
+        if(archerRole(en))return;
+        const auto focus=outgoingGuardFocus(en);
+        if(guard_focus::noRun(focus)){
+            // .260 E003.6. Both granted cuts landed from behind. Spend the
+            // allowance, but never press a helper or turn a rear hit into
+            // a block. Only a later, otherwise eligible frontal blow can
+            // collect this receipt, inside the original parry window.
+            if(!combat_style::classic() && fp::rigKind.load()==655 && !vrin::manualThird() &&
+               focus==guard_focus::Read::Rear && parOf(en).hits>=g_parOpenHits){
+                parOf(en).guardDue=true;parOf(en).generation=generation;
+                logf("PARRY OPEN: %p confirmed rear counter %d/%d, next frontal guard eligible (event %llu)",
+                     (void*)en,parOf(en).hits,g_parOpenHits,(unsigned long long)eventAt);
+            }
+            return;
+        }
+    }
     if (parOf(en).hits >= g_parOpenHits) { parOf(en).guardDue = true; parOf(en).generation = generation; }
     // Count these hits toward the next block rather than resetting the count after EACH opening hit.
     if (gen[i] != generation) { gRun[i] = 0; guardUntil[i] = evadeUntil[i] = defSeen[i] = openSince[i] = brokenUntil[i] = 0; }
@@ -19258,13 +21989,17 @@ static bool guardedFollowUp(int i,u64 at) {
     if(!on || !g_stunBlock || !countOn || minN<=0 || maxN<=0 ||
        i<0 || i>=NR || !reg[i])return false;
     const auto &p=parOf(reg[i]);
-    if(p.en==reg[i] && p.generation==regGen[i] && p.guardDue &&
-       combat_policy::recent(at,p.at,(u64)g_parOpenMs))return true;
-    if(gen[i]!=regGen[i])return false;
-    if(stunBlockHitAt(i,at))return true;
-    if(guardMs<=0 || !guardUntil[i])return false;
-    if(guardUntil[i]>at)return guardUntil[i]-at<=(u64)guardMs;
-    return windowMs>guardMs && at-guardUntil[i]<(u64)(windowMs-guardMs);
+    bool owed=p.en==reg[i] && p.generation==regGen[i] && p.guardDue &&
+              combat_policy::recent(at,p.at,(u64)g_parOpenMs);
+    if(!owed && gen[i]==regGen[i]){
+        owed=stunBlockHitAt(i,at)!=0;
+        if(!owed && guardMs>0 && guardUntil[i])
+            owed=guardUntil[i]>at ? guardUntil[i]-at<=(u64)guardMs :
+                windowMs>guardMs && at-guardUntil[i]<(u64)(windowMs-guardMs);
+    }
+    // Most pose updates have no pending guard. Avoid actor/target probes
+    // in that case, even for many enemies inside a slow sword sweep.
+    return owed && !archerRole(reg[i]) && !guard_focus::noRun(outgoingGuardFocus(reg[i]));
 }
 // 30 Nov: the anti-stun-lock's block is still owed at time `at` - the hits in a row are counted and their window (enemy_block_window_ms) has not run out
 static u64 stunBlockHitAt(int i,u64 at) {
@@ -19387,6 +22122,10 @@ static int judge(int i, int kind, bool kill, bool countOnDelivery=false, bool he
 // for every target touched during a multi-target swing. Use the same actor,
 // generation and confirmed-hit count as the native block admission check.
 struct Flurry {
+    static unsigned openingHits(u32 random) {
+        const unsigned bucket=(unsigned)(((u64)random*100u)>>32);
+        return bucket<45 ? 0u : bucket<90 ? 1u : 2u;
+    }
     int i;
     u8 *enemy;
     u32 generation;
@@ -19410,9 +22149,27 @@ struct Flurry {
         u64 scene=0, attack=0, query=0, consumed=0, at=0, swing=0;
     };
     static PendingCounter &counter(int slot) {static PendingCounter rows[NR];return rows[slot];}
-    static void reconcile(int slot,u64 t){
+    static void reconcile(int slot,u64 t,const NativeTurn *committed=nullptr){
         u8 *en=reg[slot];
-        const auto *r=ctRec(en);
+        CtRec resolved{};
+        // A native 10 can be final before a new query replaces its slot,
+        // even when our motion predictor never offered a defense.
+        if(committed) {
+            const auto &n=*committed;
+            if(n.actor!=en || !n.attack || !n.first || n.at<n.first || n.at>t ||
+               n.scene!=fp::rigEpoch.load() || !n.generation || n.generation!=regGen[slot] ||
+               n.first<regBornAt[slot] || pcMode!=3)return;
+            if(n.outcome==11){
+                auto &prior=parOf(en);
+                if(prior.en==en && prior.query==n.first && prior.atk==n.attack &&
+                   (!prior.occurrence || !n.occurrence || prior.occurrence==n.occurrence))prior={};
+                return;
+            }
+            if(n.outcome!=10)return;
+            resolved={en,n.at,n.at,n.attack,true,10,n.occurrence};
+            resolved.queryBegan=n.first;
+        }
+        const auto *r=committed?&resolved:resolvedDefense(en,t,resolved);
         if(!r || (r->outcome!=11 && !(r->outcome==10 && deferredPlain(r))) || !r->queryBegan || r->physicalClock ||
            g_playFlat || fp::rigKind.load()!=655 || vrin::manualThird())return;
         auto &c=counter(slot);
@@ -19420,7 +22177,7 @@ struct Flurry {
            c.attack!=r->atk || c.query!=r->queryBegan)
             c={en,regGen[slot],fp::rigEpoch.load(),r->atk,r->queryBegan};
         if(c.consumed || !g_parOpenHits)return;
-        const u64 plain=confirmedPlainAt(en,t);
+        const u64 plain=committed?committed->at:confirmedPlainAt(en,t);
         if(!plain || plain<c.query || g_parOpenMs<=0 || t-plain>=(u64)g_parOpenMs)return;
         c.consumed=plain;
         const auto &old=parOf(en);
@@ -19432,6 +22189,7 @@ struct Flurry {
         auto &o=parOf(en);
         o={};
         gdg::parNote(o,en,r->atk,plain,r->occurrence);
+        o.query=c.query;o.scene=c.scene;o.generation=c.generation;
         if(c.at>=plain && c.at<=t && g_parOpenHits>0 && gdg::parHit(o,en,c.swing) && o.hits>=g_parOpenHits){
             o.guardDue=true;o.generation=c.generation;
         }
@@ -19452,11 +22210,65 @@ struct Flurry {
         guardUntil[slot]=0;
         gRun[slot]=0;
     }
+    // .260 E003.6. noteKind stamps *every* attack query as activity.
+    // A single empty sample while our next cut was already in flight
+    // cannot by itself interrupt a block. For an opening draw, also require
+    // this exact cut and world, no weapon intercept and no windup at contact.
+    static u64 emptyQuery(u8 *en,u32 generation,u64 at,u64 prior,u64 openingPass=0) {
+        const u64 recognized=g_lastSwingAt.load();
+        if(combat_style::classic() || fp::rigKind.load()!=655 || vrin::manualThird() ||
+           !recognized || recognized<=prior || recognized>=at || gtr::phase(en))return 0;
+        const auto edge=g_mode16At.load();
+        AttackBookGuard lock;
+        for(const auto &q:observedAttacks.rows)if(q.actor==en){
+            if(openingPass && (openingPass!=g_lastSwingBeganAt.load() || q.owner.world!=g_renderEpoch.load() ||
+               q.crossAt || q.interceptedAt || q.defensePass || q.laterPass))return 0;
+            if(!q.attack || !q.owner.component || q.owner.generation!=generation || !defenseOwnerCurrent(q) ||
+               q.first<=recognized || q.first!=q.last || q.first>at || at-q.first>63 ||
+               q.windup || q.nextWindup || q.lastDefense || q.learned || q.plain ||
+               q.nativeBlock || q.nativeParry || q.nativePerfect ||
+               (edge && edge<=at && q.activeAt(edge) && observedAttacks.unique(edge)==&q))return 0;
+            return q.first;
+        }
+        return 0;
+    }
     bool eligible=false, due=false, continuing=false, afterOpening=false, countOnly=false;
+    bool inAttack=false;
     u64 previousAt=0, pendingQuery=0;
-    Flurry(int slot,bool ordinary,u64 stroke=0) : i(slot), enemy(nullptr), generation(0), now(0) {
+    // Keep a single draw per actor and physical pass across retries. An AI
+    // timestamp without HP loss is not evidence of an open chain.
+    void chooseOpening(u64 stroke,bool freeContact){
+        struct Opening { u8 *actor; u32 gen; u64 scene, swing; unsigned budget; };
+        static Opening open[NR]{};
+        auto &o=open[i];
+        const u64 scene=fp::rigEpoch.load();
+        const bool owner=o.actor==enemy && o.gen==generation && o.scene==scene;
+        if(!combat_style::classic() &&
+           ((!cnt[i] && last[i]) || (last[i] && (now<last[i] || now-last[i]>(u64)windowMs)) ||
+            (o.actor==enemy && o.gen==generation && o.scene!=scene))){
+            cnt[i]=0;last[i]=0;
+            u8 *armed=enemy;fbEn.compare_exchange_strong(armed,nullptr);
+        }
+        if(cnt[i] || last[i])return;
+        if(!owner || o.swing!=stroke){
+            const u32 draw=rollU();
+            const auto budget=combat_style::classic()?unsigned((u64)draw*3u>>32):openingHits(draw);
+            o={enemy,generation,scene,stroke,budget};
+            static unsigned logged=0;
+            if(!combat_style::classic() && logged++<128)
+                logf("RUN-UP: slot %d.%u pass %llu opening %u (%s)",i+1,generation,
+                     (unsigned long long)stroke,budget,freeContact?"cannot guard this contact":"eligible");
+        }
+        // An exposed body or an attacking enemy must take this cut. Count
+        // a real HP loss as the first cut. Never bank a 50/50 fallback.
+        if(!freeContact && !o.budget){due=true;return;}
+        if(!combat_style::classic())need[i]=o.budget==2?2:1;
+    }
+    Flurry(int slot,bool ordinary,u64 stroke=0,bool exposed=false,bool woundUp=false) : i(slot), enemy(nullptr), generation(0), now(0) {
         if(!ordinary || g_playFlat || !on || !countOn || !g_stunBlock || minN<=0 || maxN<=0 || i<0 || i>=NR ||
            !reg[i] || clsOf(reg[i])!=14)return;
+        // Also covers queued assisted deliveries if the live role changed.
+        if(archerRole(reg[i]) || (!stroke && guard_focus::noRun(outgoingGuardFocus(reg[i]))))return;
         enemy=reg[i]; generation=regGen[i]; now=GetTickCount64();
         if(gen[i]!=generation || !need[i]){
             previous(i)={};
@@ -19467,6 +22279,27 @@ struct Flurry {
         if(now<evadeUntil[i] || now<brokenUntil[i] || perfectOpen(enemy,now) ||
            gdg::parOpen(parOf(enemy),enemy,now,g_parOpenMs,g_parOpenHits)){
             endRun(i); return;
+        }
+        const bool realism=!combat_style::classic() && stroke && fp::rigKind.load()==655 && !vrin::manualThird();
+        const bool weighted=realism && minN==1 && maxN==2;
+        // A windup established by the actual touch stays open even when
+        // native polling ends before delivery. A live windup also defeats
+        // an older plan, including one for a previously raised guard.
+        inAttack=realism && (woundUp || gtr::phase(enemy)!=0);
+        if(inAttack){
+            endRun(i);countOnly=gdw::mayJudge(i,now);
+            if(countOnly && weighted)chooseOpening(stroke,true);
+            return;
+        }
+        if(exposed){
+            // Body before a measured plate wins this contact. Keep counting
+            // only actual HP loss and never arm a helper for an exposed hit.
+            countOnly=gdw::mayJudge(i,now);
+            if(countOnly && weighted)chooseOpening(stroke,true);
+            else if(countOnly && minN==1 && maxN==2 && (!last[i] || now<last[i] || now-last[i]>(u64)windowMs)){
+                cnt[i]=0;last[i]=0;need[i]=openingHits(rollU())==2?2:1;
+            }
+            return;
         }
         const auto &b=previous(i);
         // One early query sets both the parry candidate and the attack
@@ -19480,29 +22313,50 @@ struct Flurry {
             now>=r->at && now-r->at<=150 && now-r->queryBegan<windupMsFor(r->atk) &&
             !attackProof(enemy,r->atk,r->queryBegan,g_mode16At.load()).impact &&
             !blowDueRec(r,enemy,now,nullptr,nullptr);
-        if(!pending && gdw::attackingNow(enemy)){
-            endRun(i); countOnly=gdw::mayJudge(i,now); return;
+        const bool attacking=!pending && gdw::attackingNow(enemy);
+        const u64 unanswered=attacking && b.actor==enemy && b.gen==generation && b.scene==fp::rigEpoch.load() &&
+            stroke && stroke!=b.stroke && guardMs>0 && guardUntil[i] && now>=b.at ?
+            emptyQuery(enemy,generation,now,b.at) : 0;
+        if(attacking && !unanswered){
+            // A query alone sets the 700 ms activity flag. Never dismiss
+            // a real windup. Require one empty poll *after* recognition
+            // on this cut and no earlier block to restore the opening draw.
+            const bool queryOnly=weighted && !b.actor && !guardUntil[i] &&
+                emptyQuery(enemy,generation,now,0,stroke);
+            if(!queryOnly){
+                endRun(i); countOnly=gdw::mayJudge(i,now);
+                if(countOnly && weighted)chooseOpening(stroke,true);
+                return;
+            }
         }
         if(b.actor){
             // The 700 ms raised pose can end while an enemy steps back.
-            // Recheck only at a new contact in this opponent's existing
-            // combo window. No guard from tracking, air swings or distance.
+            // After pressure expires, recheck a *live* raised guard on
+            // a lethal follow-up. A real block can still use the safe
+            // response without ordering a potentially lethal telegraph.
+            const bool expired=now>=b.at && now-b.at>=(u64)guardMs &&
+                (windowMs<=0 || now-b.at>=(u64)windowMs);
+            const bool raised=expired && !combat_style::classic() && gameGuard && windowMs>0 &&
+                stroke && stroke!=b.stroke && !attacking && gdw::mayJudge(i,now) &&
+                willDie(i) && gtr::enemyGuardNow(enemy)==1;
             if(guardMs<=0 || b.actor!=enemy || b.gen!=generation || b.scene!=fp::rigEpoch.load() ||
-               now<b.at || (now-b.at>=(u64)guardMs && (windowMs<=0 || now-b.at>=(u64)windowMs)) ||
+               now<b.at || (expired && !raised) ||
                !guardUntil[i] || evadeUntil[i]>b.at || brokenUntil[i]>b.at ||
                // Sub-point chip (442.52 -> 442.27 in E009.4) is not an
                // interruption. A native break still releases immediately.
                (par.en==enemy && par.at && par.at>=b.at) || rdF(enemy+0x1974)<=b.health-1.0f ||
-               brokeSince(i,enemy,generation,b.at,now) || (!pending && gtr::attacking(enemy,now-b.at))){
+               brokeSince(i,enemy,generation,b.at,now) || (!pending && !unanswered && gtr::attacking(enemy,now-b.at))){
                 endRun(i);
             } else if(stroke && stroke!=b.stroke){
                 previousAt=b.at;
-                pendingQuery=pending?r->queryBegan:0;
+                pendingQuery=pending?r->queryBegan:unanswered;
                 continuing=true;
             }
         }
-        if(pending && !continuing && gdw::attackingNow(enemy)){
-            endRun(i); countOnly=gdw::mayJudge(i,now); return;
+        if((pending || unanswered) && !continuing && gdw::attackingNow(enemy)){
+            endRun(i); countOnly=gdw::mayJudge(i,now);
+            if(countOnly && weighted)chooseOpening(stroke,true);
+            return;
         }
         if(!continuing && guardMs>0 && now<guardUntil[i] && guardUntil[i]-now<=(u64)guardMs &&
            !(par.en==enemy && par.at && par.at>=guardUntil[i]-(u64)guardMs)){
@@ -19518,17 +22372,12 @@ struct Flurry {
             eligible=due=afterOpening=true;return;
         }
         eligible=true;
-        // Default VR run-up only. Keep zero out of need[] (zero means an
-        // uninitialized slot). The other two equally likely outcomes use
-        // the existing 1..2 roll. Hold the decision across deferred contact.
-        if(minN==1 && maxN==2 && stroke && !cnt[i] && !last[i] && !willDie(i)){
-            struct Opening { u8 *actor; u32 gen; u64 scene, swing; bool block; };
-            static Opening open[NR]{};
-            auto &o=open[i];
-            const u64 scene=fp::rigEpoch.load();
-            if(o.actor!=enemy || o.gen!=generation || o.scene!=scene || o.swing!=stroke)
-                o={enemy,generation,scene,stroke,((u64)rollU()*3u>>32)==0};
-            if(o.block){due=true;return;}
+        // The ordinary VR opening is chosen at contact, before judging an
+        // AI plan. A deferred replay of that stroke must see the same roll.
+        // Keep need[] nonzero: zero is also the slot initialization sentinel.
+        if(minN==1 && maxN==2 && stroke && (!combat_style::classic() || (!cnt[i] && !last[i])) && !willDie(i)){
+            chooseOpening(stroke,false);
+            if(due)return;
         }
         due=stunBlockHitAt(i,now)!=0;
     }
@@ -19569,7 +22418,7 @@ struct Flurry {
         last[i]=now;
         if(++cnt[i]==1){
             static unsigned logged=0;
-            if(logged++<64)logf("ENEMY GUARD: %p slot %d.%u first confirmed hit, guard after %d", (void*)enemy,i,generation,need[i]);
+            if(logged++<64)logf("ENEMY GUARD: %p slot %d.%u first confirmed hit, guard after %d", (void*)enemy,i+1,generation,need[i]);
         }
         if(cnt[i]<need[i])return;
         // Never send a lethal helper swing. The contact itself can still
@@ -19703,22 +22552,94 @@ static bool windupOpenFor(int i, u64 now) { u64 e = 0; u32 D = 0; if (i < 0 || i
     if (n <= 80 || n % 20 == 0) logf("STRIKE: the touch on %p is NOT dropped for \"having defended\" - its blow has not reached you yet: %llu ms into a wind-up of about %u ms (the after-defence rule counts only in its last third; parry_windup_last_third 1; %llu so far)", (void *)reg[i], (unsigned long long)e, D, (unsigned long long)n);
     return true; }
 static bool adultDefenseBlocks(u8 *en, u64 now) {
+    blockedByReceipt={};
     if (khotunDefFree(en)) return false;
-    const CtRec *d = ctRec(en); if (!d) return false;
+    const int i=regIdx(en);
+    const bool saved=!combat_style::classic() && i>=0 && fp::rigKind.load()==655 && !g_playFlat &&
+        deliveringTouch<=now && releasedTouch.motionAt(en,deliveringStroke,deliveringTouch,fp::rigEpoch.load(),regGen[i]);
+    const u64 tickBegan=saved ? releasedTouch.began : g_lastSwingBeganTick.load();
+    const u64 tickSeen=saved ? releasedTouch.recognized : g_lastSwingAt.load();
+    // A new wind-up or a second opponent cannot erase the prior impact.
+    // Look up the defense that actually owned the original physical touch.
+    // Never let a later motion qualify that earlier touch as a new stroke.
+    if (!combat_style::classic() && pcMode==3 && g_realBlowOnly && g_parryImpact && g_windupThird &&
+        !g_playFlat && fp::rigKind.load()==655 && !vrin::manualThird() &&
+        !g_ghOn.load() && !g_mythStandoff.load() && !g_mythNoHits.load()) {
+        const u64 touch=deliveringTouch && deliveringTouch<=now ? deliveringTouch : now;
+        if(i>=0) {
+            combat_contact::DefenseHistory::Event receipt{};
+            {
+                AttackBookGuard lock;
+                if(releasedTouch.source.component && releasedTouch.generation==regGen[i] &&
+                   releasedTouch.first>=regBornAt[i] &&
+                   releasedTouch.matches(en,deliveringStroke,touch,fp::rigEpoch.load()) &&
+                   observedAttacks.committed.settledOffer(releasedTouch,now))return true;
+                receipt=observedAttacks.committed.latest(en,fp::rigEpoch.load(),
+                    regGen[i],regBornAt[i],touch);
+            }
+            if(receipt.at) {
+                const u64 start=tickBegan,seen=tickSeen;
+                const u64 began=start<=touch?start:0;
+                const u64 recognized=seen<=touch?seen:0;
+                if(combat_policy::adultDroppedTouch(touch,receipt.at,receipt.at,
+                    receipt.outcome,began,recognized,(u64)pcPostDefMs,(u64)ppInvulnMs,
+                    (u64)g_freshMs,false,began,receipt.at,false)) {
+                    blockedByReceipt=receipt;
+                    return true;
+                }
+            }
+        }
+    }
+    CtRec resolved{};
+    const CtRec *d=resolvedDefense(en,now,resolved);
+    if(!d)return false;
+    const u64 began=!combat_style::classic() && fp::rigKind.load()==655 ? tickBegan : g_lastSwingBeganAt.load();
     if (g_realBlowOnly && g_parryImpact && g_windupThird) {
+        // The queue already checked actual steel and committed receipts
+        // through the full probe. This earlier, released stroke cannot be
+        // reclassified by the later motion during request or final delivery.
+        if(i>=0 && releasedTouch.beforeDefense(en,deliveringStroke,deliveringTouch,fp::rigEpoch.load(),regGen[i],d->first))
+            return false;
+        // Receipt history already protected the original touch above.
+        // A different attack first queried after that touch cannot
+        // retrospectively claim this particular approach probe. Require
+        // two known distinct occurrences. Anonymous, simultaneous and
+        // same-blow receipts retain the normal protection.
+        if(!combat_style::classic() && releasedTouch.probedOccurrence && i>=0 && releasedTouch.generation==regGen[i] &&
+           releasedTouch.matches(en,deliveringStroke,deliveringTouch,fp::rigEpoch.load()) &&
+           d->occurrence && d->occurrence!=releasedTouch.probedOccurrence &&
+           d->queryBegan>deliveringTouch && d->first>deliveringTouch)return false;
         const u64 impact=recImpact(d,now);
+        // A Classic held block keeps the first proposal timestamp even
+        // when a later movement owns the game's committed reaction.
+        if(combat_style::classic() && releasedTouch.resolvedLift && d->outcome==9 && i>=0 &&
+           d->queryBegan==releasedTouch.first && d->atk==releasedTouch.attack &&
+           releasedTouch.beforeDefense(en,deliveringStroke,deliveringTouch,fp::rigEpoch.load(),regGen[i],impact)){
+            AttackBookGuard lock;
+            for(const auto &e:observedAttacks.liftResults.recent)
+                if(e.actor==en && e.at==impact && e.stroke && e.stroke!=deliveringStroke &&
+                   e.attack==d->atk && e.first==d->queryBegan && e.occurrence==releasedTouch.probedOccurrence &&
+                   e.scene==releasedTouch.epoch && e.generation==releasedTouch.generation)
+                    return false;
+        }
         // The optional guard plan or native assist may defer this same touch
         // a second time. Only the original early query can retain its clock.
-        if (!impact && d->outcome==10 && releasedTouch.early && releasedTouch.attack==d->atk &&
-            releasedTouch.first==d->queryBegan && releasedTouch.matches(en,deliveringStroke,deliveringTouch,fp::rigEpoch.load()))
-            return false;
+        if (!impact && releasedTouch.early &&
+            releasedTouch.matches(en,deliveringStroke,deliveringTouch,fp::rigEpoch.load())) {
+            const bool same= releasedTouch.attack==d->atk && releasedTouch.first==d->queryBegan;
+            // A query begun after this touch cannot retrospectively own it.
+            // A result actually taken by Jin always retains its protection.
+            if(same && d->outcome==10)return false;
+            if(!combat_style::classic() && d->first>deliveringTouch &&
+               (same || d->queryBegan>deliveringTouch))return false;
+        }
         return combat_policy::adultDroppedTouch(now,d->first,d->at,d->outcome,
-            g_lastSwingBeganAt.load(),g_lastSwingAt.load(),(u64)pcPostDefMs,(u64)ppInvulnMs,
-            (u64)g_freshMs,blowDueRec(d,en,now),g_lastSwingBeganTick.load(),impact,now>=d->at && now-d->at<150);
+            began,tickSeen,(u64)pcPostDefMs,(u64)ppInvulnMs,
+            (u64)g_freshMs,blowDueRec(d,en,now),tickBegan,impact,now>=d->at && now-d->at<150);
     }
     return combat_policy::adultDefendedTouch(now,d->first,d->at,d->outcome,
-        g_lastSwingBeganAt.load(),g_lastSwingAt.load(),(u64)pcPostDefMs,(u64)ppInvulnMs,
-        (u64)g_freshMs,windupOpenEnemy(en,now),g_lastSwingBeganTick.load());
+        began,tickSeen,(u64)pcPostDefMs,(u64)ppInvulnMs,
+        (u64)g_freshMs,windupOpenEnemy(en,now),tickBegan);
 }
 static bool noDefDropFor(int i) { return g_khotunNoDefDrop && i >= 0 && i < NR && reg[i] && comboOffHealth > 0.0f && fabsf(rdF(reg[i] + 0x1970) - comboOffHealth) < 0.5f; }
 // 22 Nov (flank_rule.h): the player dodged a moment ago and is not in front of this enemy - its attack does not protect it from this touch
@@ -19726,7 +22647,7 @@ static bool noDefDropFor(int i) { return g_khotunNoDefDrop && i >= 0 && i < NR &
 // BY ACCIDENT (IN THIS SPECIFIC CASE)"): the rule only concerns the enemies whose attack on Jin was under way when he dodged - marked here, on the
 // game thread, in the first dodge_mark_ms after the dodge press (gtr's list of the enemies' attacks on Jin). For those: no touch at all while the dodge
 // plays (dodge_no_hit_ms), then the side / behind opening. Everyone else is as before.
-static void guardSnapTick() { if (!g_shieldBox) return; u8 *hr = fp::heroPtr(); float jp[3]; const float s = g_cfg.unitsPerM * 0.01f; if (!hr || !rdF3(hr, jp) || !(s > 0.0f)) return; const u64 now = GetTickCount64();   // game thread: whose guard is UP (for the shield shape)
+static void guardSnapTick() { if (!g_shieldBox || (!combat_style::classic() && !g_playFlat && fp::rigKind.load()==655 && !vrin::manualThird() && !prologue_targeting_game::generation())) return; u8 *hr = fp::heroPtr(); float jp[3]; const float s = g_cfg.unitsPerM * 0.01f; if (!hr || !rdF3(hr, jp) || !(s > 0.0f)) return; const u64 now = GetTickCount64();   // game thread: whose guard is UP (for the shield shape)
     for (int i = 0; i < NR; i++) { u8 *e = reg[i]; float p[3]; if (!e || clsOf(e) != 14 || !alive(e) || !rdF3(e, p)) continue; const float dx = p[0] - jp[0], dy = p[1] - jp[1]; if (dx * dx + dy * dy > 450.0f * 450.0f * s * s) continue;
         if (gtr::enemyGuardNow(e) == 1) g_grdUpAt[i] = now; } }
 // 23 Nov 00:23 (owner: "make it so if an enemy is within the death range and they have their guard up, rather than a finisher the enemy takes damage normally
@@ -19762,8 +22683,49 @@ static bool dodgeFlankOpen(u8 *en, u64 now) { static u64 n = 0; if (!g_dodgeFlan
 static bool takeDodgeCounter(int slot,u64 touch,u64 began) {
     static u64 spentPress=0;
     if(!g_dodgeFlank || slot<0 || slot>=NR || !reg[slot] || clsOf(reg[slot])!=14 ||
-       g_jinMode.load()!=1 || !touch || !began || touch>GetTickCount64())return false;
+       !touch || !began || began>touch || touch>GetTickCount64())return false;
     const auto d=playerDodgeCycle();
+    const u64 button=g_dodgeAt.load();
+    const int mode=g_jinMode.load();
+    // Slow-time evasion can use a reaction action instead of launching
+    // sidestep/roll. In the duel, 11 arrived without a sword proposal
+    // 63 ms after dodge. Jin was still in mode 16 at the +906 ms cut.
+    // This is a guard opening only. A real dodge cycle always owns its
+    // original cooldown, recovery and interruption checks.
+    if(button && d.press!=button && !combat_style::classic() && !g_playFlat &&
+       fp::rigKind.load()==655 && !vrin::manualThird() && pcMode==3 &&
+       (mode==16 || mode==1) && dgMark[slot]==button && dgGen[slot]==regGen[slot] &&
+       spentPress!=button && began>=button && touch-button>=(u64)g_dodgeNoHitMs &&
+       touch-began<=300 &&
+       touch-button<(u64)g_dodgeFlankMs && g_dodgeHealthLossAt.load()<button &&
+       g_jinHurtAt.load()<button && g_jinDownAt.load()<button){
+        const u64 edge=g_mode16At.load();
+        if(!edge || edge>began || (edge<button ? button-edge : edge-button)>125)return false;
+        auto *const en=reg[slot];
+        u64 confirmed=0;
+        {
+            AttackBookGuard lock;
+            for(const auto &a:observedAttacks.rows)if(a.actor==en){
+                const u64 at=a.nativePerfect;
+                if(a.first && a.first<=button && a.attack && a.owner.component &&
+                   a.owner.occurrence && a.owner.instance && a.owner.generation==regGen[slot] &&
+                   a.owner.world==g_renderEpoch.load() && defenseOwnerCurrent(a) &&
+                   !a.nativeBlock && !a.nativeParry && !a.lastDefense && !a.crossAt &&
+                   at>=button && at-button<=250 && at<=began && began-at>=300 && a.activeAt(at) &&
+                   a.last<=touch && touch-at<dodge_recovery::counterMs)confirmed=at;
+                break;
+            }
+        }
+        if(!confirmed)return false;
+        spentPress=button;
+        if(eg::perfectOpen(en,touch) || gdg::parOpen(parOf(en),en,touch,g_parOpenMs,g_parOpenHits) ||
+           (eg::gen[slot]==regGen[slot] && touch<eg::evadeUntil[slot]))return false;
+        logf("DODGE COUNTER: enemy %p slot %d.%u, unoffered reaction +%llu ms, new stroke +%llu ms, touch +%llu ms; one guard opening",
+             (void*)en,slot,regGen[slot],(unsigned long long)(confirmed-button),
+             (unsigned long long)(began-button),(unsigned long long)(touch-button));
+        return true;
+    }
+    if(mode!=1)return false;
     if(!d.press || spentPress==d.press || dgMark[slot]!=d.press || dgGen[slot]!=regGen[slot] ||
        !d.opening(g_dodgeAt.load(),touch,began,g_jinHurtAt.load(),g_jinDownAt.load(),
                   (u64)g_dodgeNoHitMs,(u64)g_dodgeFlankMs) ||
@@ -19802,7 +22764,8 @@ static void unhitAskFor(int i,u64 stroke=0) {
     if (i<0 || i>=NR) return;
     auto queue=[&](int shape) {
         const u32 index=g_unhitW.load();
-        g_unhitId[index & 7]=shape; g_unhitStroke[index & 7]=stroke; g_unhitW=index+1;
+        const u32 slot=index & (combat_style::retryLimit(unhitCapacity)-1);
+        g_unhitId[slot]=shape; g_unhitStroke[slot]=stroke; g_unhitW=index+1;
     };
     queue(i*4096+(int)(regGen[i]&4095));
     if (g_shieldBox) queue(shieldId(i));
@@ -19836,13 +22799,12 @@ static void guardImpact(u8 *en,u64 touched,float gain,bool visual,const float *p
 }
 static void deflectFeedback(u8 *en, const float *ctc, u64 tn) { static u64 fbAt = 0, n = 0; if (!g_deflectFeedback || g_playFlat || !en || !blade_clash::recent(GetTickCount64(),tn,blade_clash::maxContactAge) || (fbAt && (tn<=fbAt || tn-fbAt<250))) return; fbAt=tn;
     const auto fx=gtr::r6::contactFx(tn,"the dropped sword contact");
-    const bool pending=fx.made && ksnd::queueSilentClash(en,tn,ctc);
     guardImpact(en,tn,eg::rumble,false,ctc);
     if (++n<=20 || n%20==0)
         logf("STRIKE: dropped touch on %p, %s, %s, block rumble (%llu)",(void*)en,
-             fx.made?"mod clash":fx.visible?"existing native clash":"no clash",pending?"checking for native audio":"no added sound",(unsigned long long)n);
+             fx.made?"mod clash":fx.visible?"existing native clash":"no clash","native audio only",(unsigned long long)n);
 }
-static void request(int i, float mult, bool kill, int kind, const char *src, const float *ctc = nullptr, u64 stroke=0, u64 touchedAt=0, u64 physicalBegan=0) {
+static void request(int i, float mult, bool kill, int kind, const char *src, const float *ctc = nullptr, u64 stroke=0, u64 touchedAt=0, u64 physicalBegan=0, int shieldSlot=0, const shield_impact::Witness *plate=nullptr, windup_cut::Stamp window={}) {
     BladeDelivery delivery(stroke,touchedAt);
     if (bladeClaimed(i,stroke)) return;
     const auto trainingRoute=trainingNative::contactRoute(kill,src);
@@ -19868,6 +22830,12 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
     if (!trainingPhysical && g_ghOn.load() && src && !strcmp(src, "katana") && i >= 0 && i < NR && reg[i]) { u8 *en = reg[i]; const float h0 = rdF(en + 0x1974);
         u8 *gcp = g_ghComp.load(); int gc0 = gcp ? gtr::r6::ghRd(gcp, 0x90) : -1; if (gc0 < 0) gc0 = -1;   /* 0.22.65 the count before the blow */
         const bool ok = strike(i, mult, true, kind, "katana (Ghost Stance: lethal, unblockable)", ctc); if (ok && h0 > 0.0f && rdF(en + 0x1974) <= 0.0f) ghostKilled(en, gc0); return; }
+    if(!trainingPhysical && !kill && !kind && !shieldSlot && src && !strcmp(src,"katana") &&
+       failedGuardCarry(i,touchedAt,stroke,"request")) {
+        settleBlade(i);
+        ++nDeflectDrops;
+        return;
+    }
     if (!trainingPhysical && src && !strcmp(src,"katana") && ordinaryParryProtected(i,touchedAt,stroke,"request")) {
         // A low-target assist, delayed contact or held guard plan can be
         // delivered without revisiting judgeBlade. Do not spend a counter.
@@ -19875,7 +22843,7 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
         ++nDeflectDrops;
         return;
     }
-    if (!trainingPhysical && touchedAt && src && !strcmp(src,"katana") && perfectFollowThrough(reg[i],touchedAt)) {
+    if (!trainingPhysical && touchedAt && src && !strcmp(src,"katana") && perfectFollowThrough(reg[i],touchedAt,stroke)) {
         ++nDeflectDrops;
         logf("STRIKE: queued perfect parry follow-through on %p; no counter or ordinary hit",(void*)reg[i]);
         return;
@@ -19886,8 +22854,23 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
     // 0.19.20 (owner: "I want to parry the enemy without dealing damage to them if they hit my sword when they stumble during their parry
     // animation"): for parry_stumble_no_damage_ms (1500) after you blocked / parried an enemy's blow, its touch on your blade is NOT a cut unless
     // you really swung (a recognised swing in the last 300 ms) - and never within 350 ms of the defence (the parry's own contact)
-    if (!strcmp(src, "katana") && reg[i] && reg[i] == ppAtt.load() && ppFirst.load() && GetTickCount64() - ppFirst.load() < (u64)ppInvulnMs) { nDeflectDrops++; logf("STRIKE: the touch on %p dropped - %llu ms after your perfect parry (parry_perfect_invulnerable_ms %d)", (void *)reg[i], (unsigned long long)(GetTickCount64() - ppFirst.load()), ppInvulnMs); return; }
-    const bool ppCut = !strcmp(src, "katana") && reg[i] && ppCutOk(reg[i]);
+    const u64 perfectStart=ppFirst.load();
+    const bool predatesPerfect=!trainingPhysical && i>=0 && i<NR && reg[i]==ppAtt.load() &&
+        releasedTouch.beforeDefense(reg[i],stroke,touchedAt,fp::rigEpoch.load(),regGen[i],perfectStart);
+    if (!strcmp(src,"katana") && reg[i] && reg[i]==ppAtt.load() && perfectStart &&
+        !predatesPerfect && (combat_style::classic() || trainingPhysical || !touchedAt || touchedAt>=perfectStart) &&
+        GetTickCount64()-perfectStart<(u64)ppInvulnMs) {
+        nDeflectDrops++; logf("STRIKE: the touch on %p dropped - %llu ms after your perfect parry (parry_perfect_invulnerable_ms %d)",
+            (void *)reg[i],(unsigned long long)(GetTickCount64()-perfectStart),ppInvulnMs);return;
+    }
+    const bool ownMotion=!combat_style::classic() && !trainingPhysical && stroke && touchedAt && i>=0 && i<NR &&
+        fp::rigKind.load()==655 && !g_playFlat && touchedAt<=GetTickCount64() &&
+        releasedTouch.motionAt(reg[i],stroke,touchedAt,fp::rigEpoch.load(),regGen[i]);
+    const bool ppCut = !predatesPerfect && !strcmp(src, "katana") && reg[i] &&
+        (ownMotion ? reg[i]==ppAtt.load() &&
+            combat_contact::perfectCounterTiming(touchedAt,ppFirst.load(),releasedTouch.began,
+                releasedTouch.recognized,(u64)ppOpenMs,(u64)ppInvulnMs) &&
+            perfectGuardAllowed(reg[i],touchedAt) : ppCutOk(reg[i]));
     // 0.22.149 (owner: "Make it so you cant damage the enemy for a relatively short amount of time RIGHT after a parry, no matter the speed ... my post-parry attacks are
     // dropped like entire seconds after I parry them"): hybrid / enhanced_physical - for parry_post_defence_ms (300) from the FIRST contact of the attack you blocked /
     // parried, no blow of yours damages that enemy, at any speed; after it nothing is dropped for having defended (the stumbling / defended guards are timing-mode only).
@@ -19905,9 +22888,17 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
         // requests, and training_defense_clock_test holds the adult gate to them); a swallowed touch is no longer silent: deflectFeedback()
         // Query-time wind-up estimates cannot authorize the original defensive
         // stroke. Use this enemy's record, even if another enemy defended later.
-        const CtRec *d = ctRec(reg[i]);
+        CtRec resolved{};
+        const CtRec *d=resolvedDefense(reg[i],tn,resolved);
         if (adultDefenseBlocks(reg[i],tn)) {
-            nDeflectDrops++; { const u64 sb = g_lastSwingBeganTick.load(), sr = g_lastSwingAt.load(), df = d ? d->first : 0;
+            nDeflectDrops++;
+            if(blockedByReceipt.actor==reg[i] && blockedByReceipt.at) {
+                const auto &r=blockedByReceipt;
+                logf("STRIKE: the touch on %p dropped - committed defense %d at %llu, touch %llu, query %llu, attack %016llx, instance %u, generation %u, pass %llu",
+                     (void*)reg[i],r.outcome,(unsigned long long)r.at,(unsigned long long)feedbackAt,
+                     (unsigned long long)r.first,(unsigned long long)r.attack,r.instance,r.generation,
+                     (unsigned long long)stroke);
+            } else { const u64 sb = g_lastSwingBeganTick.load(), sr = g_lastSwingAt.load(), df = d ? d->first : 0;
               const u64 hitAt = d && g_realBlowOnly && g_parryImpact && g_windupThird && d->outcome != 11 ? recImpact(d, tn) : 0;
               if (d && g_realBlowOnly && g_parryImpact && g_windupThird && d->outcome != 11 && !hitAt) { u64 e = 0; u32 D = 0; blowDueRec(d, reg[i], tn, &e, &D);
                   logf("STRIKE: the touch on %p dropped - his blow is about to land: %llu ms after the game first asked about his attack, in the protected end of a wind-up of about %u ms (its last quarter and the 0.2 s around the blow, by the clock alone; enemy_blow_due_div / _ms), the game still asking (%llu ms ago); no blow has reached your blade yet (parry_from_real_blow 1)", (void*)reg[i], (unsigned long long)e, D, (unsigned long long)(tn - d->at)); }
@@ -19943,9 +22934,9 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
        and the perfect-parried enemy is never dropped by it; the stroke ends at a swing begun 150 ms after the contact (the parry rules' own number) */
     if (!ppCut && !strcmp(src, "katana") && !(reg[i] == ppAtt.load() && GetTickCount64() - ppAt.load() < (u64)ppOpenMs)) { const u64 tn = GetTickCount64(); u64 ld = ctAt; if (defAt > ld) ld = defAt;
         if (false && defStrokeDrop(tn, ld, g_lastSwingAt.load(), parryStrokeMs, 150)) {   /* 0.22.133 OFF (owner: "I TRIED TO ATTACK AN ENEMY AFTER THEY FINISHED STUMBLING BUT IT WAS THROWN AWAY") - back to 0.22.116e */ const u64 n = ++nDefStrokeDrops; if (n <= 30 || n % 10 == 0) logf("STRIKE: the touch on %p dropped - your blade was still in its block / parry stroke (the last defended contact %llu ms ago, no new swing since)", (void *)reg[i], (unsigned long long)(tn - ld)); return; } }
-    // A held ordinary offer cannot acquire a *later* bonus counter.
+    // Neither an earlier plate hit nor a held ordinary offer may acquire a later counter.
     // Unrelated perfect strikes use the same clocks they always did.
-    const bool replayed=ppCut && releasedTouch.matches(reg[i],stroke,feedbackAt,fp::rigEpoch.load());
+    const bool replayed=ppCut && (shieldSlot || releasedTouch.matches(reg[i],stroke,feedbackAt,fp::rigEpoch.load()));
     if (ppCut && !trainingPhysical && perfectGuardAllowed(reg[i],replayed?feedbackAt:GetTickCount64())) {   /* 0.19.33 the riposte (ppCutOk) */ nPpCounters++; ppCtrOn = reg[i]; ppCtrAt = GetTickCount64(); vrin::pulse(1, 1.0f, 110); vrin::pulse(0, 0.7f, 90);
         const float damageMult=perfectDamageMultiplier(reg[i],replayed?feedbackAt:GetTickCount64());
         logf("STRIKE: perfect-parry COUNTER on %p (x%.1f, the enemy guard skipped)", (void *)reg[i], damageMult); strike(i, mult * damageMult, kill, kind, "katana (perfect-parry counter)", ctc); return; }
@@ -19958,19 +22949,100 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
         u8 *en = reg[i]; const int gg = gtr::enemyGuardNow(en); (gg == 1 ? gtr::nGgUp : gg == 0 ? gtr::nGgDown : gtr::nGgUnk)++; const u64 nt = gtr::nGgUp.load() + gtr::nGgDown.load() + gtr::nGgUnk.load();
         if (nt <= 40 || nt % 10 == 0) logf("GAME GUARD: your blow on %p - the game's guard check says its guard is %s (+0x197C %.1f +0x1980 %.1f) | so far up %llu, down %llu, unknown %llu %s", (void *)en, gtr::guardTxt(gg), readable(en + 0x197C, 8) ? *(float *)(en + 0x197C) : -1.0f, readable(en + 0x197C, 8) ? *(float *)(en + 0x1980) : -1.0f, (unsigned long long)gtr::nGgUp.load(), (unsigned long long)gtr::nGgDown.load(), (unsigned long long)gtr::nGgUnk.load(), eg::gameGuard ? "- it decides the block (enemy_guard_game 1)" : "- diagnostic only (enemy_guard_game 0)"); }
     // The physical swing has passed the combat and defense gates above.
-    // A shield's stale guard animation must not reblock a proven opening.
-    const bool openGuard=!g_playFlat && guardApplies(src,false) && eg::brokenFor(i,GetTickCount64());
+    // A posture break opens the body. Only a verified plate actually in
+    // the blade's way can block while the enemy is staggered.
+    const bool archer=!g_playFlat && guardApplies(src,false) && reg[i] && clsOf(reg[i])==14 &&
+        fp::rigKind.load()!=634 && archerRole(reg[i]);
+    const auto focus=!archer && !g_playFlat && !kill && guardApplies(src,false) && reg[i] && clsOf(reg[i])==14 ?
+        outgoingGuardFocus(reg[i]) : guard_focus::Read::Unknown;
+    // A guard tag, a delayed telegraph or a repeat block cannot move a
+    // measured plate in front of a body the blade already reached. Never
+    // infer this from the actor's class, guard animation or a missing plate.
+    const bool bodyFirst=!shieldSlot && plate && !kill && !g_playFlat && !combat_style::classic() &&
+        fp::rigKind.load()==655 && !vrin::manualThird() && guardApplies(src,false) &&
+        clsOf(reg[i])==14 && plate->clears(currentGuardKey(reg[i],feedbackAt));
+    // .260 E002.5. A measured miss (plate time 2) is not a later plate
+    // crossing. Only ordinary run-up cuts permit a separate weapon guard.
+    // Keep heavy, thrust and disabled-guard handling unchanged.
+    const bool runCut=bodyFirst && !kind && eg::on && eg::countOn && g_stunBlock &&
+        eg::minN>0 && eg::maxN>0 && !archer && !guard_focus::noRun(focus);
+    const bool skipRun=guard_focus::noRun(focus) || (bodyFirst && !(runCut && plate->missedPlate));
+    const bool countBody=skipRun && runCut;
+    if(skipRun){
+        // Discard this actor's forced response, never another's. Preserve
+        // actual dodges, physical shield impacts and confirmed counter hits.
+        u8 *armed=reg[i];fbEn.compare_exchange_strong(armed,nullptr);
+        eg::Flurry::endRun(i);
+        if(eg::gen[i]==regGen[i]){
+            eg::gRun[i]=0;eg::guardUntil[i]=0;
+            if(!countBody){eg::cnt[i]=0;eg::last[i]=0;}
+        }
+        eg::noEmuNow=true;
+        static unsigned skipped=0;
+        if(++skipped<=24 || skipped%64==0)
+            logf("ENEMY GUARD: slot %d.%u stroke %llu, no forced block (%s)",i+1,regGen[i],
+                (unsigned long long)stroke,bodyFirst?"body before shield":guard_focus::offTarget(focus)?"attacking NPC":
+                focus==guard_focus::Read::DefendingOther?"defending NPC attack":"rear");
+    }
+    if(archer){
+        // Don't leak a forced reaction through an older plan, repeated
+        // guard, or a previous occupant of this weak actor slot.
+        u8 *armed=reg[i];fbEn.compare_exchange_strong(armed,nullptr);
+        gdw::t_resume=false;
+        if(eg::gen[i]==regGen[i]){
+            eg::cnt[i]=eg::gRun[i]=0;eg::last[i]=eg::guardUntil[i]=0;
+        }
+        static unsigned trace=0;
+        if(++trace<=10 || trace%64==0)
+            logf("ENEMY GUARD: archer slot %d.%u, no VR guard on stroke %llu",i+1,regGen[i],(unsigned long long)stroke);
+    }
+    const bool brokenGuard=!g_playFlat && guardApplies(src,false) && eg::brokenFor(i,GetTickCount64());
+    const bool openGuard=archer || brokenGuard;
     if(openGuard)eg::Flurry::endRun(i);
-    else if(!kill && guardApplies(src,false) && reg[i] && clsOf(reg[i])==14)
+    if((!openGuard || shieldSlot) && !kill && guardApplies(src,false) && reg[i] && clsOf(reg[i])==14)
         eg::Flurry::reconcile(i,GetTickCount64());
+    if(skipRun){
+        // A delayed ordinary receipt can account for the last allowed hit
+        // here. Keep that hit, but never arm a guard on an exposed body.
+        auto &o=parOf(reg[i]);
+        if(o.en==reg[i] && o.generation==regGen[i])o.guardDue=false;
+    }
+    // A held plate was the first surface on this actor's measured pass.
+    // The defense gates and confirmed perfect counter above retain priority.
+    // Use the touch clock so a deferred offer cannot gain a later opening.
+    const bool shieldContact=shieldSlot && !kill && !g_playFlat &&
+        fp::rigKind.load()==655 && !vrin::manualThird() && guardApplies(src,false) &&
+        reg[i] && clsOf(reg[i])==14;
+    const bool shieldOpening=shieldContact && !(plate && plate->defensiveLift) && (eg::perfectOpen(reg[i],feedbackAt) ||
+        receiptOpensPlate(reg[i],feedbackAt,eg::ppNoGuardMs) ||
+        gdg::parOpen(parOf(reg[i]),reg[i],feedbackAt,g_parOpenMs,g_parOpenHits));
+    const bool physicalShield=shieldContact && !shieldOpening;
     // A clean evasion opens one physical contact only. It never installs
     // a parry, a guard break, extra damage, or a synthetic strike.
-    const bool dodgeCounter=!kill && !ppCut && stroke && physicalBegan && guardApplies(src,false) &&
-        takeDodgeCounter(i,feedbackAt,physicalBegan) && !openGuard;
-    const eg::Flurry flurry(i,!openGuard && !kill && !kind && guardApplies(src,false),stroke);
-    if (!openGuard && gdw::cfg.mode >= gdg::M_GAME && !g_playFlat && gdw::ready && guardApplies(src, false) && reg[i] && clsOf(reg[i]) == 14) {   // 0.22.119 the game's own decision (gdw)
+    const bool dodgeCounter=!shieldContact && !kill && !ppCut && stroke && physicalBegan && guardApplies(src,false) &&
+        takeDodgeCounter(i,feedbackAt,physicalBegan) && !brokenGuard;
+    if(shieldSlot || dodgeCounter || ppCut || kind || kill || !stroke || openGuard ||
+       guard_focus::offTarget(focus) || !window.matches(reg[i],fp::rigEpoch.load(),regGen[i],feedbackAt))
+        window={};
+    if(window.actor && windupReceipts[i].spent(window)){
+        // A fresh cut during the same committed attack is stopped. Do not
+        // order a new guard animation that could cancel that attack.
+        settleBlade(i);
+        guardImpact(reg[i],feedbackAt,eg::rumble,true,ctc);
+        logf("WINDUP CUT: %s attack %llu already paid, stopped pass %llu",
+            enemyLabel(reg[i]),(unsigned long long)window.occurrence,(unsigned long long)stroke);
+        return;
+    }
+    const windup_cut::Delivery cutDelivery(window);
+    const eg::Flurry flurry(i,(!skipRun || countBody) && !openGuard && !kill && !kind && guardApplies(src,false),stroke,countBody,window.actor!=nullptr);
+    if (!openGuard && !shieldContact && gdw::cfg.mode >= gdg::M_GAME && !g_playFlat && gdw::ready && guardApplies(src, false) && reg[i] && clsOf(reg[i]) == 14) {   // 0.22.119 the game's own decision (gdw)
         const bool resume = gdw::t_resume; gdw::t_resume = false; const u64 tn = GetTickCount64(), cAt = resume ? gdw::held.contactAt : tn; u8 *en = reg[i];
         bool rw = false; int v = gdw::judge(i, kind, cAt, &rw);
+        // Neither a pending plan nor a block for a different direction
+        // protects an exposed body. A native dodge still wins.
+        if((skipRun || flurry.inAttack) && (v==gdg::V_HOLD || v==gdg::V_BLOCK)){
+            v=gdg::V_TODAY;rw=false;
+        }
         if(dodgeCounter && (v==gdg::V_BLOCK || v==gdg::V_HOLD)){
             v=gdg::V_TODAY; rw=false;
         }
@@ -19990,20 +23062,32 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
         if(flurry.due && v==gdg::V_HOLD)v=gdg::V_TODAY;
         if (v == gdg::V_HOLD) {
             if (!resume && gdw::held.i < 0) { gdw::HeldBlow &h = gdw::held; h.i = i; h.enemy = reg[i]; h.generation = regGen[i]; h.mult = mult; h.kill = kill; h.kind = kind; h.src = src; h.hasCtc = ctc != nullptr; if (ctc) memcpy(h.ctc, ctc, sizeof h.ctc); h.contactAt = cAt; h.stroke=stroke; h.feedbackAt=feedbackAt;
-                h.deferred=releasedTouch.forPass(reg[i],stroke,feedbackAt,fp::rigEpoch.load()); gdw::nHold++; return; }
-            if (gdw::held.i == i) return;   // already held: its plan decides it
+                h.window=window; h.scene=fp::rigEpoch.load(); h.physicalBegan=combat_style::classic()?0:physicalBegan;
+                h.deferred=releasedTouch.forPass(reg[i],stroke,feedbackAt,h.scene); gdw::nHold++; return; }
+            // Coalesce duplicates of this very contact only. A second
+            // physical stroke can arrive while the sole native plan slot
+            // is occupied (long waits, delayed defense, or a new actor).
+            // Keep the old request intact. Use the ordinary live guard
+            // path below for the new stroke, as for a second opponent.
+            const auto &held=gdw::held;
+            if (combat_style::classic() && held.i==i)return;
+            if (held.i == i && held.enemy == en && held.generation==regGen[i] &&
+                held.scene==fp::rigEpoch.load() && (!stroke || !held.stroke || held.stroke==stroke)) return;
+            if(held.i==i && stroke)
+                logf("GUARD: separate stroke %llu on %p slot %d.%u while %llu awaits a plan, checking current guard",
+                    (unsigned long long)stroke,(void*)en,i+1,regGen[i],(unsigned long long)held.stroke);
             v = gdg::V_TODAY; }
         if (v == gdg::V_TODAY && gdw::tel.at && tn - gdw::tel.at < (u64)gdw::cfg.windowMs && gdw::tel.target == i && gdw::planAt.load() < gdw::tel.at) { const u64 n = ++gdw::nNoPlan; if (n <= 20 || n % 20 == 0) logf("GUARD: your blow on %p - the game made no plan for the telegraph within %d ms (enemy_guard_wait_ms): today's guard decides", (void *)en, gdw::cfg.waitMs); }
         if (rw) { gdw::nRewritten++; logf("GUARD: the game planned an enemy PARRY (%d) of Jin's attack on %p - enemies never parry Jin: %s", gdw::planCode.load(), (void *)en, v == gdg::V_BLOCK ? "a block (its guard is up)" : "a hit"); }
         const bool breakingPlan=(v==gdg::V_BLOCK && kind && eg::heavyBreaks) ||
-            (v==gdg::V_HIT && gdw::planCode.load()==1);
+            (!skipRun && v==gdg::V_HIT && gdw::planCode.load()==1);
         if (v == gdg::V_BLOCK && kind && eg::heavyBreaks) { gdw::nHeavyBreak++; logf("GUARD: the game planned a block on %p - your HEAVY blow breaks it (enemy_block_heavy_breaks)", (void *)en); v = gdg::V_HIT; }
-        const bool fbArmed = en == fbEn.load() && tn < fbUntil.load();   // 0.22.174 the anti-stun-lock's block follows this plan
+        const bool fbArmed = !skipRun && en == fbEn.load() && tn < fbUntil.load();   // 0.22.174 the anti-stun-lock's block follows this plan
         if (v == gdg::V_BLOCK && parOf(en).en == en) parOf(en).guardDue = false;
         if (v==gdg::V_BLOCK) flurry.blocked(stroke); else if(v==gdg::V_MISS) flurry.reset();
         if (fbArmed && v == gdg::V_BLOCK) { nFbPlanBlock++; fbEn = nullptr; logf("STUN-LOCK BLOCK: the game planned Blocked for the telegraph at %p - your blow is blocked with the game's own block (one effect)", (void *)en); }
         if (!breakingPlan && v == gdg::V_HIT && (flurry.due ||
-            (fbArmed && !flurry.eligible && eg::on && eg::countOn && !kind && !kill &&
+            (fbArmed && !flurry.eligible && !flurry.inAttack && eg::on && eg::countOn && !kind && !kill &&
              !gdw::attackingNow(en) && !eg::perfectOpen(en, tn) && !willDie(i)))) {
             nFbPlanHit++; v = gdg::V_TODAY;
             logf("STUN-LOCK BLOCK: %p exhausted its flurry allowance; HIT plan cannot bypass the pending native block", (void *)en);
@@ -20021,7 +23105,7 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
                 eg::confirmedBreak(i,en,tn);
             if (breakingPlan) { if(delivered && reg[i]==en && rdF(en+0x1974)<before-.01f)flurry.reset(); }
             else if(flurry.eligible || flurry.countOnly) flurry.delivered(delivered,before);
-            else if (!g_stunBlock && !breakingPlan && delivered && reg[i]==en && rdF(en + 0x1974) < before - 0.01f && eg::on && eg::countOn && !eg::perfectOpen(en, tn) &&
+            else if (!skipRun && !g_stunBlock && !breakingPlan && delivered && reg[i]==en && rdF(en + 0x1974) < before - 0.01f && eg::on && eg::countOn && !eg::perfectOpen(en, tn) &&
                 !gdg::parOpen(parOf(en), en, tn, g_parOpenMs, g_parOpenHits) && !(parOf(en).en == en && parOf(en).guardDue)) {
                 if (eg::gen[i] != regGen[i] || !eg::need[i]) { eg::gen[i]=regGen[i]; eg::cnt[i]=eg::gRun[i]=0; eg::need[i]=eg::roll(); eg::last[i]=eg::guardUntil[i]=eg::evadeUntil[i]=eg::defSeen[i]=eg::openSince[i]=eg::brokenUntil[i]=0; }
                 if (eg::last[i] && tn-eg::last[i]>(u64)eg::windowMs) eg::cnt[i]=0;
@@ -20030,25 +23114,41 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
             return; }
         gdw::nToday++; eg::noGuardNow = !gdw::mayJudge(i, tn); eg::noEmuNow = true;   /* 0.22.136 (owner: "spearman often don't seem to be guarding when they are supposed to"): the game's own guard state (its guard UP) blocks again; only the emulated guard stays off */   /* 0.22.135 (owner: "when one enemy comes to attack me but Im attacking another one, I cant seem to do any damage" / "my real attacks kept getting thrown away"; u0.22.133: 10 blows BLOCKED by the old guard - "holds the game's guard up" - when no telegraph could be pressed, the enemy you faced attacking): in enemy_guard_mode 1 only the game's own decision blocks - no decision, the blow lands (the anti-stun-lock roll stays) */
     }
-    if (!openGuard && !flurry.due && guardApplies(src, false) && sidestep::judge(i)) { flurry.reset(); settleBlade(i); return; }   // 0.19.85 the enemy sidesteps it (the game's own sidestep once it is known - see sidestep)
-    if (!openGuard && !dodgeCounter && guardApplies(src, g_playFlat) && (flurry.due || !dyingGuardOpen(i))) {   // 0.18.93 the enemy may guard it (0.22.41: the katana only)   /* 23 Nov not within the death range (the owner's rule) */
+    if (!brokenGuard && !shieldContact && !flurry.due && guardApplies(src, false) && sidestep::judge(i)) { flurry.reset(); settleBlade(i); return; }   // 0.19.85 the enemy sidesteps it (the game's own sidestep once it is known - see sidestep)
+    // .251 E036.2 and E011.3: the fallback replayed a raised guard on a
+    // rear body hit. Suppress both the animation tag and the own-guard bit
+    // after plan selection, retaining eg::judge's in-progress evade test.
+    if(skipRun)eg::noGuardNow=true;
+    if (physicalShield || (!openGuard && !shieldOpening && !dodgeCounter && guardApplies(src, g_playFlat) && (flurry.due || !dyingGuardOpen(i)))) {
         const bool repeat=flurry.continuing && stroke;
-        const int g = flurry.due && !repeat ? 4 : eg::judge(i,kind,kill,flurry.eligible,repeat);
-        if(flurry.due && g==4){
+        const int g = physicalShield || (flurry.due && !repeat) ? 4 :
+            flurry.inAttack ? 0 : eg::judge(i,kind,kill,skipRun || flurry.eligible,repeat);
+        if(physicalShield){
+            ++eg::nGuarded;
+            logf("SHIELD: %p slot %d struck first, blocked kind %d, stroke %llu, generation %u",
+                 (void*)reg[i],shieldSlot,kind,(unsigned long long)stroke,regGen[i]);
+        }else if(flurry.due && g==4){
             if(!repeat)++eg::nGuarded;
             if(flurry.continuing)logf("ENEMY GUARD: %p repeated block on stroke %llu, %llu ms after prior block, generation %u (pending query %llu)",(void*)reg[i],(unsigned long long)stroke,(unsigned long long)(flurry.now-flurry.previousAt),regGen[i],(unsigned long long)flurry.pendingQuery);
             else if(flurry.afterOpening)logf("ENEMY GUARD: %p guards after spent counter allowance, generation %u",(void*)reg[i],regGen[i]);
             else logf("ENEMY GUARD: %p guards after %d confirmed hits, actor generation %u",(void*)reg[i],eg::cnt[i],regGen[i]);
         }
-        if(g && g!=3)flurry.blocked(stroke,g==4 && (repeat || !flurry.due));
+        if(g && g!=3)flurry.blocked(stroke,!physicalShield && g==4 && (repeat || !flurry.due));
         else if((g==3 || (repeat && !g)) && flurry.eligible)flurry.reset();
         if (g == 3) { settleBlade(i); return; }   // 0.22.11 the enemy rolled away: the blow misses
-        if(g)guardImpact(reg[i],feedbackAt,eg::rumble,true,ctc,gdw::nativeGuardWillPlay(reg[i]));
+        const bool nativeBlock=g && gdw::nativeGuardWillPlay(reg[i]);
+        if(g)guardImpact(reg[i],feedbackAt,eg::rumble,true,ctc,nativeBlock);
         const bool visualOwner=g && gtr::r6::requestBlockResponse(i,currentGuardKey(reg[i],feedbackAt),eg::gameAnim!=0);
+        // Check native receipts after the existing block record, before
+        // returning. Never infer that an accepted animation also played FX.
+        const gtr::r6::ShieldFeedback plateFeedback{
+            physicalShield ? currentGuardKey(reg[i],feedbackAt) : blade_clash::GuardKey{},
+            physicalShield ? plate : nullptr,shieldSlot};
+        if(physicalShield && nativeBlock){settleBlade(i);return;}
         const gtr::r6::GuardEffectScope presentation(g?currentGuardKey(reg[i],feedbackAt):blade_clash::GuardKey{});
         if (g == 4) {   // 0.22.28 the game's own guard: the game's block record if one was captured, else the enemy's own block reaction + the block's clang
             static bool b4t = false; if (!recs[4].ok && !b4t) { b4t = true; recLoad(4); }
-            if (egRecOn && recs[4].ok && !(flurry.due && willDie(i))) { egSend = true; egRecBlock = true; strike(i, mult, false, kind, "katana (the game's guard - the game's block record)", ctc); egRecBlock = false; egSend = false;
+            if (!brokenGuard && egRecOn && recs[4].ok && !((physicalShield || flurry.due) && willDie(i))) { egSend = true; egRecBlock = true; strike(i, mult, false, kind, "katana (the game's guard - the game's block record)", ctc); egRecBlock = false; egSend = false;
                 if(!visualOwner && !gtr::r6::gameBlockFx(reg[i],eg::gameAnim!=0,ctc,feedbackAt))ksnd::gsnd::play(ctc);
                 settleBlade(i); return; }
             // 0.22.45 (owner: "the guard animation worked on the double bladed enemies in flat, so why did they t pose ... the spearmen rolled WHENEVER i attacked"):
@@ -20071,6 +23171,7 @@ static void request(int i, float mult, bool kill, int kind, const char *src, con
     }
     if (pend.i >= 0) { refuse("cbt_assist: a blow is already waiting for Jin's attack"); return; }
     const u64 now = GetTickCount64(); vrin::forcePress(kind ? vrin::XB_Y : vrin::XB_X, (u32)assistPressMs);
+    pend.window=window;
     pend.deferred=releasedTouch.forPass(reg[i],stroke,feedbackAt,fp::rigEpoch.load());
     pend.countDelivery=flurry.eligible || flurry.countOnly;
     pend.i = i; pend.generation=regGen[i]; pend.stroke=stroke; pend.touched=feedbackAt; pend.mult = mult; pend.kill = kill ? 1 : 0; pend.kind = (u8)kind; pend.at = now + (u64)assistDelayMs; pend.src = src;
@@ -20083,6 +23184,7 @@ static void assistTick() {
     // Only a replayed ordinary contact carries an original rig identity.
     if (p.deferred.actor && !p.deferred.matches(reg[p.i],p.stroke,p.touched,fp::rigEpoch.load())) return;
     BladeDelivery delivery(p.stroke,p.touched);
+    const windup_cut::Delivery cutDelivery(p.window);
     const combat_contact::DeferredScope replay(releasedTouch,p.deferred);
     eg::Flurry flurry(p.i,p.countDelivery);
     const float before=flurry.enemy ? rdF(reg[p.i]+0x1974) : 0.f;
@@ -20092,35 +23194,82 @@ static void assistTick() {
 }
 static void gdwHeldTick() {   // 0.22.119 a blow held for the game's plan (enemy_guard_wait_ms): decided as soon as the plan comes, or by today's guard after the wait
     gdw::sample(); if (gdw::held.i < 0) return; const gdw::HeldBlow h = gdw::held; if (h.i < 0 || h.i >= NR || reg[h.i] != h.enemy || regGen[h.i] != h.generation || !alive(h.enemy)) { gdw::held.i = -1; return; }
-    if (h.deferred.actor && !h.deferred.matches(h.enemy,h.stroke,h.feedbackAt,fp::rigEpoch.load())) {
+    if ((!combat_style::classic() && h.scene!=fp::rigEpoch.load()) ||
+        (h.deferred.actor && !h.deferred.matches(h.enemy,h.stroke,h.feedbackAt,fp::rigEpoch.load()))) {
         gdw::held.i = -1;
         return;
     }
     const BladeDelivery heldStroke(h.stroke);
-    bool rw = false; if (gdw::judge(h.i, h.kind, h.contactAt, &rw) == gdg::V_HOLD) return;
+    bool rw = false; if (!archerRole(h.enemy) && !guard_focus::noRun(outgoingGuardFocus(h.enemy)) && gdw::judge(h.i, h.kind, h.contactAt, &rw) == gdg::V_HOLD) return;
     const combat_contact::DeferredScope replay(releasedTouch,h.deferred);
-    gdw::held.i = -1; gdw::t_resume = true; request(h.i, h.mult, h.kill, h.kind, h.src, h.hasCtc ? h.ctc : nullptr, h.stroke,h.feedbackAt); gdw::t_resume = false; }
+    gdw::held.i = -1; gdw::t_resume = true; request(h.i, h.mult, h.kill, h.kind, h.src, h.hasCtc ? h.ctc : nullptr, h.stroke,h.feedbackAt,h.physicalBegan,0,nullptr,h.window); gdw::t_resume = false; }
 // The normal attack path never waits. For an ambiguous, overdue intercept,
 // keep only this measured touch until the game's defense can settle. Never
 // inject input, synthesize a parry, or extend the learned wind-up window.
 struct InterceptQueue {
     struct Entry { Req hit; u64 epoch; };
-    Entry entries[8]{};
+    Entry entries[bladeQueueSize]{};
     unsigned count=0;
     using Decision=combat_contact::LateIntercept::Decision;
     static Decision decision(const Req &hit,u64 now){
         AttackBookGuard lock;
+        if(hit.intercept.needsExactPass() && (hit.intercept.source.scene!=fp::rigEpoch.load() ||
+           hit.intercept.source.world!=g_renderEpoch.load()))return Decision::Deliver;
+        if(hit.intercept.guardProbe && hit.intercept.source.scene==fp::rigEpoch.load() &&
+           hit.intercept.source.world==g_renderEpoch.load() &&
+           observedAttacks.contact.intercepted(hit.intercept,hit.touchedAt,now))return Decision::Defended;
+        if(hit.intercept.needsExactPass()){
+            // Both styles must prove *this* motion. The ordinary turn,
+            // proposed outcome and timestamps alone do not name a stroke.
+            const auto &q=hit.intercept;
+            if(!q.requireSteel && observedAttacks.liftResults.intercepted(q,hit.touchedAt,now))return Decision::Defended;
+            // The next callback can still carry this same timestamp.
+            // Let the last eligible tick finish. The proof limit stays inclusive.
+            if(now<hit.touchedAt || now-hit.touchedAt>q.proofLimit())return Decision::Deliver;
+            for(const auto &a:observedAttacks.rows)if(a.actor==q.actor){
+                const auto &owner=combat_style::classic()?a.liftOwner:a.owner;
+                if(a.attack==q.attack && a.first==q.first && !a.nextWindup && q.source.accepts(owner))
+                    return Decision::Pending;
+                break;
+            }
+            return Decision::Deliver;
+        }
         // The next attack may already own the live query when a slow
         // game tick drains this entry. The receipt keeps the original ID.
-        if(hit.intercept.ordinaryOffer) {
+        if(hit.intercept.ordinaryOffer || hit.intercept.movingPass) {
+            // Native block results do not request a camera turn. Consult
+            // the receipt of this exact occurrence even after query turnover.
+            if(hit.intercept.movingPass) {
+                for(const auto &r:observedAttacks.committed.events)
+                    if(r.actor==hit.intercept.actor && r.scene==fp::rigEpoch.load() &&
+                       r.generation==hit.gen && r.first && r.first==hit.intercept.first &&
+                       r.attack==hit.intercept.attack && r.at>=hit.touchedAt && r.at<=now &&
+                       r.at-hit.touchedAt<=hit.intercept.proofLimit() &&
+                       (!hit.intercept.source.component ||
+                         (r.component==hit.intercept.source.component &&
+                          r.instance==hit.intercept.source.instance &&
+                          ((!hit.intercept.risingProbe && (!r.occurrence || !hit.intercept.source.occurrence)) ||
+                           r.occurrence==hit.intercept.source.occurrence))))
+                        return Decision::Defended;
+            }
             for(const auto &r:nativeTurns) if(r.actor==hit.intercept.actor && r.scene==fp::rigEpoch.load() &&
-                r.attack==hit.intercept.attack && r.first==hit.intercept.first &&
+                (combat_style::classic() || r.generation==hit.gen) && r.attack==hit.intercept.attack && r.first==hit.intercept.first &&
+                (!hit.intercept.source.component ||
+                    (r.component==hit.intercept.source.component && r.instance==hit.intercept.source.instance &&
+                     ((!hit.intercept.risingProbe && (!r.occurrence || !hit.intercept.source.occurrence)) ||
+                      r.occurrence==hit.intercept.source.occurrence))) &&
                 r.at>=hit.touchedAt && r.at<=now &&
-                r.at-hit.touchedAt<=combat_contact::LateIntercept::waitMs)
-                return r.outcome==10 ? Decision::Defended : Decision::Deliver;
+                r.at-hit.touchedAt<=hit.intercept.proofLimit())
+                return r.outcome==10 || (hit.intercept.movingPass && (r.outcome==9 || r.outcome==11)) ?
+                       Decision::Defended : Decision::Deliver;
         }
-        for(const auto &a:observedAttacks.rows)
-            if(a.actor==hit.intercept.actor)return hit.intercept.decide(&a,hit.touchedAt,now);
+        for(const auto &a:observedAttacks.rows)if(a.actor==hit.intercept.actor){
+            if(hit.intercept.guardProbe && combat_style::classic()){
+                auto view=a;view.owner=a.liftOwner;
+                return hit.intercept.decide(&view,hit.touchedAt,now);
+            }
+            return hit.intercept.decide(&a,hit.touchedAt,now);
+        }
         return Decision::Deliver;
     }
     static bool continuedOrdinary(const Req &hit,u64 now) {
@@ -20146,9 +23295,23 @@ struct InterceptQueue {
         settleBlade(hit.i);
         unhitAskFor(hit.i,hit.stroke);
         logf("STRIKE: %s on %p, attack %016llx, query %llu, pass %llu; canceled overlapping light touch",
-             renewed?"ordinary parry still offered in the protected interval":"native defense confirmed",
+             renewed?"ordinary parry still offered in the protected interval":
+                    hit.intercept.blueProbe?"blue lift with same-pass proof":
+                    hit.intercept.movingPass?"same-pass moving intercept":"native defense confirmed",
              hit.intercept.actor,(unsigned long long)hit.intercept.attack,(unsigned long long)hit.intercept.first,
              (unsigned long long)hit.stroke);
+    }
+    static void deliver(const Req &h,u64 epoch,u64 now){
+        logf("STRIKE: no matching defense for %p, pass %llu; returning light touch to normal judgment after %llu ms",
+             h.intercept.actor,(unsigned long long)h.stroke,(unsigned long long)(now-h.touchedAt));
+        const combat_contact::DeferredScope replay(releasedTouch,
+            {(h.intercept.ordinaryOffer || h.intercept.movingPass || h.intercept.recognizedAtTouch)
+                ? h.intercept.actor : nullptr,h.intercept.attack,
+              h.intercept.first,h.stroke,h.touchedAt,epoch,h.intercept.early,
+              h.intercept.beganAtTouch,h.intercept.recognizedAtTouch,h.gen,
+              h.intercept.ordinaryOffer?h.intercept.source:combat_contact::AttackOwner{},
+              h.intercept.approachWait?h.intercept.source.occurrence:0,h.intercept.needsExactPass()});
+        request(h.i,h.mult,false,0,"katana",h.hasC ? h.ctc : nullptr,h.stroke,h.touchedAt,h.physicalBegan,h.shieldSlot,h.surface(),h.window);
     }
     bool hold(const Req &input,u64 now){
         if(!input.stroke || (!count && !input.intercept.actor))return false;
@@ -20168,7 +23331,30 @@ struct InterceptQueue {
            hit.touchedAt<regBornAt[hit.i] || hit.intercept.first<regBornAt[hit.i])return false;
         const u32 windup=windupMsFor(hit.intercept.attack);
         const u64 grace=gtr::dueMs>0 ? (u64)gtr::dueMs : 0;
-        if(hit.intercept.overdue(hit.touchedAt,windup,grace)) {
+        if(hit.intercept.movingPass){
+            if(hit.intercept.movingPass!=hit.stroke || hit.kind || hit.kill || hit.shieldSlot)return false;
+            const unsigned div=(unsigned)(gtr::dueDiv<2 ? 2 : gtr::dueDiv);
+            hit.intercept.early=!combat_policy::blowDue(hit.touchedAt,hit.intercept.first,windup,grace,div);
+            if(hit.intercept.risingProbe){
+                // A pre-windup poll can expire before the incoming sword
+                // arrives. Do not revive it or grant an invulnerability
+                // window. Keep only this actual rising light touch pending.
+                if(hit.intercept.overdue(hit.touchedAt,windup,grace)){
+                    hit.intercept.guardProbe=hit.intercept.requireCrossing=true;
+                    hit.intercept.approachWait=combat_contact::LateIntercept::liftWaitMs;
+                }else{
+                    if(combat_style::classic())return false;
+                    hit.intercept.risingProbe=false;
+                }
+            }
+            // A learned first-query clock can predate the committed windup.
+            // A measured approach or a live carried guard may wait outside
+            // that estimate, but neither one on its own proves an intercept.
+            if(hit.intercept.approachWait && hit.intercept.early && !hit.intercept.guardProbe &&
+               !combat_policy::blowDue(hit.touchedAt+95,hit.intercept.first,windup,grace,div) &&
+               !(hit.intercept.incomingFast && hit.touchedAt>=hit.intercept.first &&
+                 hit.touchedAt-hit.intercept.first<windup))return false;
+        } else if(hit.intercept.overdue(hit.touchedAt,windup,grace)) {
             // Preserve all prior block/parry outcomes of the slow, late path.
             if(hit.intercept.alsoSlow)hit.intercept.ordinaryOffer=false;
         } else {
@@ -20184,21 +23370,35 @@ struct InterceptQueue {
         const auto state=decision(hit,now);
         if(state==Decision::Defended){reject(hit);return true;}
         if(state==Decision::Deliver && continuedOrdinary(hit,now)){reject(hit,true);return true;}
-        if(state!=Decision::Pending || count>=8)return false;
+        // A slow game tick may already exceed the decision interval. Apply the
+        // same original-touch rule without waiting or enqueuing for another tick.
+        if((!combat_style::classic() || hit.intercept.risingProbe) &&
+           state==Decision::Deliver && (hit.intercept.early || hit.intercept.approachWait ||
+           (hit.intercept.ordinaryOffer && hit.intercept.source.component)) && now>=hit.touchedAt &&
+           now-hit.touchedAt<=150 && alive(reg[hit.i])){
+            deliver(hit,fp::rigEpoch.load(),now);
+            return true;
+        }
+        if(state!=Decision::Pending || count>=unsigned(combat_style::requestLimit(bladeQueueSize)))return false;
         entries[count++]={hit,fp::rigEpoch.load()};
-        logf("STRIKE: awaiting %s on %p, attack %016llx, query %llu, pass %llu, touch %llu (wind-up %u ms)",
-             hit.intercept.ordinaryOffer?"ordinary parry":"late defense",hit.intercept.actor,
+        logf("STRIKE: awaiting %s on %p, attack %016llx, query %llu, pass %llu, touch %llu (wind-up %u ms, proof limit %llu ms, fast incoming %d, crossing or receipt required %d, guard probe %d, rising %d, occurrence %llu instance %u generation %u)",
+             hit.intercept.blueProbe?"blue lift":hit.intercept.movingPass?"moving intercept":hit.intercept.ordinaryOffer?"ordinary parry":"late defense",hit.intercept.actor,
              (unsigned long long)hit.intercept.attack,(unsigned long long)hit.intercept.first,
-             (unsigned long long)hit.stroke,(unsigned long long)hit.touchedAt,windup);
+             (unsigned long long)hit.stroke,(unsigned long long)hit.touchedAt,windup,
+             (unsigned long long)hit.intercept.proofLimit(),int(hit.intercept.incomingFast),int(hit.intercept.requireCrossing),int(hit.intercept.guardProbe),
+             int(hit.intercept.risingProbe),(unsigned long long)hit.intercept.source.occurrence,
+             hit.intercept.source.instance,hit.gen);
         return true;
     }
     // A low target can be queued before its real blade touch. Prefer
     // that touch for the *same* pass only, preserving all other ordering.
     static void preferContact(Req *batch,int n){
-        for(int k=1;k<n;++k) if(batch[k].intercept.actor && batch[k].stroke) {
+        for(int k=1;k<n;++k) if((batch[k].intercept.actor || batch[k].surface()) && batch[k].stroke) {
             const auto &h=batch[k];
             for(int j=0;j<k;++j) if(batch[j].i==h.i && batch[j].gen==h.gen &&
-                batch[j].stroke==h.stroke && !batch[j].intercept.actor && !batch[j].kind && !batch[j].kill) {
+                batch[j].stroke==h.stroke && !batch[j].intercept.actor && !batch[j].surface() &&
+                (!h.surface() || !batch[j].hasC) &&
+                !batch[j].kill && (!batch[j].kind || (h.surface() && h.kind==batch[j].kind))) {
                 std::swap(batch[j],batch[k]);
                 break;
             }
@@ -20207,26 +23407,33 @@ struct InterceptQueue {
     void drain(u64 now){
         if(!count)return;
         if(g_playFlat || g_flatRender.load() || fp::rigKind.load()!=655 || vrin::manualThird() ||
-           g_ghOn.load() || g_mythStandoff.load() || g_mythNoHits.load() || activityBody()){count=0;return;}
+           g_ghOn.load() || g_mythStandoff.load() || g_mythNoHits.load() || activityBody()){
+            logf("STRIKE: retired %u pending intercept(s) on activity or view change",unsigned(count));
+            count=0;return;
+        }
         for(unsigned k=0;k<count;){
             const auto entry=entries[k];
             const auto &h=entry.hit;
             const int i=h.i;
-            const bool valid=entry.epoch==fp::rigEpoch.load() && i>=0 && i<NR &&
-                regGen[i]==h.gen && reg[i]==h.intercept.actor && alive(reg[i]) &&
-                now>=h.touchedAt && now-h.touchedAt<=150;
+            // Keep the deadline strict. A missing poll during a long frame
+            // must be distinguishable from a confirmed block or damage.
+            const char* stale=entry.epoch!=fp::rigEpoch.load() ? "rig changed" :
+                i<0 || i>=NR || regGen[i]!=h.gen || reg[i]!=h.intercept.actor ? "target changed" :
+                !alive(reg[i]) ? "target dead" : now<h.touchedAt ? "clock reversed" :
+                now-h.touchedAt>150 ? "150 ms deadline" : nullptr;
+            const bool valid=!stale;
             const auto state=valid ? decision(h,now) : Decision::Deliver;
             if(state==Decision::Pending){++k;continue;}
             entries[k]=entries[--count];
-            if(!valid)continue;
+            if(!valid){
+                logf("STRIKE: expired intercept E%03d.%u pass %llu touch %llu age %llu ms | %s",
+                    i+1,unsigned(h.gen),(unsigned long long)h.stroke,(unsigned long long)h.touchedAt,
+                    (unsigned long long)(now>=h.touchedAt ? now-h.touchedAt : 0),stale);
+                continue;
+            }
             if(state==Decision::Defended){reject(h);continue;}
             if(continuedOrdinary(h,now)){reject(h,true);continue;}
-            logf("STRIKE: no matching defense for %p, pass %llu; returning light touch to normal judgment after %llu ms",
-                 h.intercept.actor,(unsigned long long)h.stroke,(unsigned long long)(now-h.touchedAt));
-            const combat_contact::DeferredScope replay(releasedTouch,
-                {h.intercept.ordinaryOffer ? h.intercept.actor : nullptr,h.intercept.attack,
-                 h.intercept.first,h.stroke,h.touchedAt,entry.epoch,h.intercept.early});
-            request(i,h.mult,false,0,"katana",h.hasC ? h.ctc : nullptr,h.stroke,h.touchedAt,h.physicalBegan);
+            deliver(h,entry.epoch,now);
         }
     }
 };
@@ -20253,20 +23460,46 @@ static void readCommittedDefense(u8 *att,u64 now) {
     if(!res || !readable(res+0x28,4))return;
     const int taken=*(int *)(res+0x28);
     if(taken<9 || taken>11)return;
-    struct Seen { u8 *actor=nullptr,*component=nullptr,*result=nullptr; u32 instance=0; int taken=0; };
+    struct Seen { u8 *actor=nullptr,*component=nullptr,*result=nullptr; u32 instance=0; int taken=0; u64 scene=0; u32 generation=0; };
     static Seen seen[32]; static unsigned next=0;
-    for(const auto &s:seen)if(s.actor==att && s.component==comp && s.result==res && s.instance==instance && s.taken==taken)return;
-    seen[next++%32]={att,comp,res,instance,taken};
+    const int slot=regIdx(att);
+    const u32 gen=slot>=0?regGen[slot]:0;
+    const u64 scene=fp::rigEpoch.load();
+    for(const auto &s:seen)if(s.actor==att && s.component==comp && s.result==res && s.instance==instance &&
+        s.taken==taken && s.scene==scene && (!gen || !s.generation || gen==s.generation))return;
+    seen[next++%32]={att,comp,res,instance,taken,scene,gen};
     nativeDefenseEvidence(att,taken,now,"matched attack instance");
 }
 static void publishNativeParryTurn() {
     if(!nativeTurnPending.exchange(false))return;
-    AttackBookGuard lock;
+    NativeTurn pending[sizeof(nativeTurns)/sizeof(nativeTurns[0])];
+    unsigned ready=0;
+    {
+        AttackBookGuard lock;
+        const u64 scene=fp::rigEpoch.load();
+        for(auto &r:nativeTurns) {
+            if(!r.pending)continue;
+            r.pending=false;
+            if(r.scene!=scene)continue;
+            pending[ready++]=r;
+        }
+    }
+    // Counter openings belong to each opponent, even when a simultaneous
+    // second parry suppresses auto-turn. Do not hold the attack lock here.
     u8 *enemy=nullptr; u64 at=0, first=0; unsigned count=0; bool meleeContact=false;
-    for(auto &r:nativeTurns) {
-        if(!r.pending)continue;
-        r.pending=false; const int taken=r.outcome;
+    for(unsigned k=0;k<ready;++k) {
+        const auto &r=pending[k];
+        const int taken=r.outcome;
         auto *actor=r.actor;
+        const int slot=regIdx(actor);
+        if(r.generation && (slot<0 || r.generation!=regGen[slot] || r.at<regBornAt[slot]))continue;
+        if(!combat_style::classic() && (taken==10 || taken==11) && r.generation && slot>=0) {
+            bool newer=false;
+            for(unsigned j=0;j<ready;++j)if(j!=k && pending[j].actor==actor &&
+                pending[j].generation==r.generation && (pending[j].at>r.at ||
+                (pending[j].at==r.at && pending[j].outcome==11)))newer=true;
+            if(!newer || taken==11)eg::Flurry::reconcile(slot,GetTickCount64(),&r);
+        }
         if(taken==11) {
             if (ripOn && !g_playFlat) {
                 ripAt=r.at; ripAtt=actor; swingLastSL=0;
@@ -20553,15 +23786,17 @@ static void tick() {   // game thread, after the game's tick
     swd::finishBladeContact();
     deliverSceneryContacts();
     ksnd::liveSwingTick();
-    static Req pq[8]; static u64 pqDue[8],pqAt[8]; static int pqn=0;
+    ksnd::bowSoundTick();   // bow_vr_audio; before the third-person return, so it lets go there too
+    static Req pq[bladeQueueSize]; static u64 pqDue[bladeQueueSize],pqAt[bladeQueueSize]; static int pqn=0;
     static InterceptQueue intercepts;
     static bool nativePad=false;
     if(vrin::manualThird()){
         if(!nativePad){
-            trainingNative::cancel();qn=pqn=0;intercepts.count=0;wounded_contact::clear();mythSpend=0;swd::pauseContext();
+            trainingNative::cancel();qn=pqn=0;intercepts.count=0;protected_plate::clear();wounded_contact::clear();mythSpend=0;swd::pauseContext();
             fragments::clear();
             AttackBookGuard guard;
             for(auto &turn:nativeTurns)turn={};
+            observedAttacks.committed={};
             nativeTurnPending=false;
         }
         nativePad=true;return;
@@ -20616,11 +23851,11 @@ static void tick() {   // game thread, after the game's tick
                                          pcfg.mode == 2 ? "motion" : pcfg.mode == 1 ? "velocity" : parryBladeMode ? "blade" : "timing", parryEngine == 5 ? ", engine outcome" : parryEngine == 4 ? ", engine signal" : parryEngine == 3 ? ", engine guard" : parryEngine == 2 ? ", engine hybrid" : parryEngine == 1 ? ", engine mod" : ", engine game", (unsigned long long)cp[3], (unsigned long long)cp[4]);
                                     logf("   PARRY/total: repeat contacts of a defended swing swallowed %llu, attackers staggered %llu | hybrid: guarded by the game %llu, health put back %llu | guard engine: guard held %llu times, parry presses %llu, blocked by the game %llu, parried by the game %llu | signal engine: guarded by the game %llu | outcome engine: contacts on Jin %u, ours %u -> blocked %u, parried %u, not taken %u, unblockable %u", (unsigned long long)nSwallowed, (unsigned long long)nStaggers, (unsigned long long)nHybGuarded, (unsigned long long)nHybRestored, (unsigned long long)nGaHold, (unsigned long long)nGaFresh, (unsigned long long)nGaGameGuard, (unsigned long long)nGaGameParry, (unsigned long long)nSigGuard, gtr::nCt.load(), gtr::nInj.load(), gtr::nInjBlock.load(), gtr::nInjParry.load(), gtr::nInjMiss.load(), gtr::nNoCode.load());
                                     logf("   PARRY/total: kept through the attack (latched contacts) %llu, cuts dropped after a contact defence %llu, a later contact's parry kind kept to the first %llu, combo strokes started fresh after a defended blow %llu, touches on another enemy by a defending stroke dropped %llu", (unsigned long long)nLatched, (unsigned long long)nCtDrops, (unsigned long long)gtr::nPcFrozen.load(), (unsigned long long)gtr::icpt::nRearmed.load(), (unsigned long long)nStrokeOther);   /* 0.19.28 */
-                                    logf("   WEAPON/total: clashes %llu | enemy weapon found %llu (two-handed %llu), not found: no skeleton %llu, no joints %llu, hand not its own %llu, bad forearm %llu, no position %llu | katana touches dropped as deflects %llu", (unsigned long long)nClashes, (unsigned long long)ebWhy[0], (unsigned long long)ebSpear,
+                                    logf("   WEAPON/total: clashes %llu | enemy weapon found %llu (mounted pole or two-handed %llu), not found: no skeleton %llu, no joints %llu, hand not its own %llu, bad forearm %llu, no position %llu | katana touches dropped as deflects %llu", (unsigned long long)nClashes, (unsigned long long)ebWhy[0], (unsigned long long)ebSpear,
                                          (unsigned long long)ebWhy[1], (unsigned long long)ebWhy[2], (unsigned long long)ebWhy[3], (unsigned long long)ebWhy[4], (unsigned long long)ebWhy[5], (unsigned long long)nDeflectDrops);
                                     logf("   ATTACKGUARD/total (0.22.174): touches that did no damage while the enemy attacked - its strike %llu, its combo %llu, right before it lands %llu (enemy_attack_invulnerable %d) | blows that landed on an attacking enemy whose guard was up %llu | after a plain parry: blows let through %llu | the anti-stun-lock: skipped on enemies one blow from death %llu, the game's plan blocked %llu, was a hit %llu, not read %llu", (unsigned long long)nInvuln[1].load(), (unsigned long long)nInvuln[2].load(), (unsigned long long)nInvuln[3].load(), g_atkInvuln, (unsigned long long)nAtkNoGuard.load(), (unsigned long long)nParOpenLands.load(), (unsigned long long)nDieSkip.load(), (unsigned long long)nFbPlanBlock.load(), (unsigned long long)nFbPlanHit.load(), (unsigned long long)nFbNoPlan.load()); } } }
     tq2 = afwt::us(); cbtt::add(3, tq2 - tq); tq = tq2;
-    hapx::poll(GetTickCount64()); stepTick(); vitalsTick(); tq2 = afwt::us(); cbtt::add(4, tq2 - tq); tq = tq2;
+    hapx::poll(GetTickCount64()); stepTick(); vitalsTick(); display_tail::tick(); tq2 = afwt::us(); cbtt::add(4, tq2 - tq); tq = tq2;
     ksnd::learnTick(); ksnd::auditionTick(); if (resScan) rscan::tick(); dsc::tick(); uw::tick();   /* 0.22.238 */ tq2 = afwt::us(); cbtt::add(5, tq2 - tq); tq = tq2;
     swingTick(); assistTick(); gdwHeldTick(); dodgeSnapTick(); guardSnapTick(); parryTick(); ksnd::hitDiagTick(); swingReport(); parryImpactTick(); ctStateTick(); tq2 = afwt::us(); cbtt::add(6, tq2 - tq); tq = tq2;
     {   // 0.22.264 who the blade can see: once every 5 s while anyone is kept
@@ -20647,7 +23882,7 @@ static void tick() {   // game thread, after the game's tick
     if (hk == 5) { if (dbw::armed) dbw::req = 2; else { const int i = nearest(600.0f); if (i < 0 || !g_playFlat) logf("DBW: %s", g_playFlat ? "no hostile enemy within 6 m" : "flat play only"); else { dbw::obj = reg[i]; dbw::wi = 0; dbw::ri = 0; dbw::req = 1; } } }
     if (hk == 3) { int n = 0; for (int i = 0; i < NR; i++) if (reg[i]) { float p[3] = {0, 0, 0}; rdF3(reg[i], p); n++; logf("STRIKE registry %d: %p class %d %s (attitude to Jin %d, Jin's to it %d) health %.1f at %.0f %.0f %.0f", i, (void *)reg[i], clsOf(reg[i]), hostile(i) ? "HOSTILE" : "-", attitude(reg[i], fp::heroPtr()), attitude(fp::heroPtr(), reg[i]), rdF(reg[i] + 0x1974), p[0], p[1], p[2]); }
         logf("STRIKE registry: %d characters; templates light %s heavy %s; HandleHit on the game thread %llu, off it %llu", n, tplOk[0] ? (tplLive[0] ? "live" : "from ini") : "none", tplOk[1] ? (tplLive[1] ? "live" : "from ini") : "none", (unsigned long long)nOnTick.load(), (unsigned long long)nOffTick.load()); }
-    else if (hk == 1 || hk == 2 || hk == 9) { loudRefuse = true; const int i = nearest(600.0f); if (i < 0) refuse("no hostile enemy within 6 m"); else if (qn < 8) q[qn++] = {i, 1.0f, (u8)(hk == 2), (u8)(hk == 9 ? 1 : 0), {}, false, regGen[i]}; }
+    else if (hk == 1 || hk == 2 || hk == 9) { loudRefuse = true; const int i = nearest(600.0f); if (i < 0) refuse("no hostile enemy within 6 m"); else if (qn < combat_style::requestLimit(bladeQueueSize)) q[qn++] = {i, 1.0f, (u8)(hk == 2), (u8)(hk == 9 ? 1 : 0), {}, false, regGen[i]}; }
     else if (hk == 7) { if (!g_playFlat) logf("SWING TEST: flat play only"); else { swingArmed = 1; logf("SWING TEST armed: press the game's attack (left mouse / pad X) near an enemy - the katana's blow lands %d ms into your swing, your own blow held back", swingDelayMs); } }
     else if (hk == 20) { const int i = nearest(1500.0f); if (i < 0) logf("RIGDUMP: no enemy within 15 m"); else { static u8 *done[16]; static int nd = 0; bool seen = false; for (int k = 0; k < nd; k++) if (done[k] == reg[i]) seen = true;
             if (seen) logf("RIGDUMP: enemy %p already dumped - go near another one", (void *)reg[i]); else { if (nd < 16) done[nd++] = reg[i]; rigDump(reg[i], "enemy"); static bool jin = false; if (!jin) { jin = true; rigDump(fp::heroPtr(), "jin"); } melee::V3 a, b; const bool ok = enemyBlade(reg[i], a, b); logf("RIGDUMP: the mod's weapon finder on it: %s", ok ? "FOUND" : "not found"); } } }
@@ -20662,6 +23897,10 @@ static void tick() {   // game thread, after the game's tick
           if(regGen[q[k].i]!=q[k].gen) continue;
           if(intercepts.hold(q[k],tq)) continue;
           u8 *en = reg[q[k].i];
+          const auto &m=q[k].intercept;
+          const combat_contact::DeferredScope original(releasedTouch,
+              {m.recognizedAtTouch?en:nullptr,0,0,q[k].stroke,q[k].touchedAt,fp::rigEpoch.load(),false,
+               m.beganAtTouch,m.recognizedAtTouch,q[k].gen});
           // 0.18.99 (owner: "when I parry the enemy takes damage too ... when I move my sword to intercept their strike they shouldn't take damage -
           // there needs to be some small post parry no damage"; session 39: a parry at 735210234, its attack's contacts went on to 735211187, and
           // the blade's touch at 735211234 cut it): no cut on an enemy whose blow you just defended while its attack is still sweeping through
@@ -20677,7 +23916,7 @@ static void tick() {   // game thread, after the game's tick
           // 0.19.29 (owner: "sometimes after a perfect parry I swing my sword, but the attack and rumble feels delayed"): the perfect-parried enemy
           // is open - its cut is not held back waiting for its (parried) attack to end
           const bool ppOpen = en && en == ppAtt.load() && tq - ppAt.load() < (u64)ppOpenMs;
-          if (pcMode == 0 && pqn < 8 && strikeHoldMs > 0 && en && !ppOpen && gtr::attacking(en, 1500)) {   /* 0.22.145 hybrid / physical: no waiting to see whether the touch was a deflect */ pq[pqn] = q[k]; pqDue[pqn] = tq + (u64)strikeHoldMs; pqAt[pqn] = tq; pqn++; } else request(q[k].i, q[k].mult, q[k].kill != 0, q[k].kind, "katana", q[k].hasC ? q[k].ctc : nullptr, q[k].stroke,q[k].touchedAt,q[k].physicalBegan); }
+          if (pcMode == 0 && pqn < combat_style::requestLimit(bladeQueueSize) && strikeHoldMs > 0 && en && !ppOpen && gtr::attacking(en, 1500)) {   /* 0.22.145 hybrid / physical: no waiting to see whether the touch was a deflect */ pq[pqn] = q[k]; pqDue[pqn] = tq + (u64)strikeHoldMs; pqAt[pqn] = tq; pqn++; } else request(q[k].i, q[k].mult, q[k].kill != 0, q[k].kind, "katana", q[k].hasC ? q[k].ctc : nullptr, q[k].stroke,q[k].touchedAt,q[k].physicalBegan,q[k].shieldSlot,q[k].surface(),q[k].window); }
       for (int k = 0; k < pqn;) { if (tq < pqDue[k]) { k++; continue; } const Req R = pq[k]; u8 *en = reg[R.i];
           // 0.19.16 (owner: "sometimes enemies would still get hit when I was trying to parry"): a touch while that enemy attacks you waits until
           // its attack is over (at most parry_hold_max_ms, 600) - defended or not, a touch made while you were meeting its attack is not a cut
@@ -20686,8 +23925,12 @@ static void tick() {   // game thread, after the game's tick
           else if (regGen[R.i] != R.gen) { /* 0.18.72 (review): the slot was reused while the blow waited */ }
           else if (en && deflectDrop(pqAt[k], en, ctTab, 8, g_lastSwingAt.load()) == 2) { nDeflectDrops++; nStrokeOther++; logf("STRIKE: the blade's touch on %p dropped - your blade was blocking / parrying another enemy's attack at that moment (the same stroke)", (void *)en); }
           else if (en && ((en == defAtt && defAt + 300 >= pqAt[k]) || deflectDrop(pqAt[k], en, ctTab, 8, g_lastSwingAt.load()) == 1)) {   /* 0.19.18 (owner: "I would still do damage when I went to parry, more with spearmen / blue attacks"): defended any time from 300 ms before the touch until now (a spear thrust is long) */ nDeflectDrops++; logf("STRIKE: the blade's touch on %p dropped - its attack was blocked / parried right after (a deflect, not a cut)", (void *)en); }
-          else request(R.i, R.mult, R.kill != 0, R.kind, "katana", R.hasC ? R.ctc : nullptr, R.stroke,R.touchedAt,R.physicalBegan);
+          else request(R.i, R.mult, R.kill != 0, R.kind, "katana", R.hasC ? R.ctc : nullptr, R.stroke,R.touchedAt,R.physicalBegan,R.shieldSlot,R.surface(),R.window);
           pq[k] = pq[--pqn]; pqDue[k] = pqDue[pqn]; pqAt[k] = pqAt[pqn]; } }
+    if(!combat_style::classic())protected_plate::drain(qn || pqn || intercepts.count || gdw::held.i>=0 || pend.i>=0);
+    // A pose writer that held the spark slot during the hit may have
+    // finished by the end of this batch. Never wait or evict a live effect.
+    if(gtr::r6::deferredShield.batch)gtr::r6::finishShieldFeedback(GetTickCount64(),true);
     qn = 0; loudRefuse = false;
     wounded_contact::drain();
     fragments::drain(core,physicalStroke.load());
@@ -20702,6 +23945,10 @@ static void tick() {   // game thread, after the game's tick
         if (secSwings && (core.stillInside || core.backTooSoon || core.noHistory || core.notOut || core.otherTarget || (!core.evaluated && core.nearMissCm < 1e8f)))
             logf("   SWINGS/s: %u recognised | not judged: the blade had not left the enemy since its last touch %u samples, back in within %d ms of leaving %u, the blade's history had just restarted %u | judged, no blow: not clear of the enemy since the last touch %u, another enemy first %u | the closest the blade's path came to an untouched enemy's box: %s%.0f cm",
                  secSwings, core.stillInside, mcfg.rearmMs, core.backTooSoon, core.noHistory, core.notOut, core.otherTarget, core.nearMissCm < 1e8f ? "" : "none in reach, ", core.nearMissCm < 1e8f ? core.nearMissCm : 0.0f);
+        if(core.waitingMotion || core.resumedCuts)
+            logf("   MOTION/s: contact samples awaiting fresh motion %u, measured short-window candidates %u (%u before recognition)",
+                core.waitingMotion,core.resumedCuts,core.lateCuts);
+        core.waitingMotion=core.resumedCuts=core.lateCuts=0;
         core.stillInside = core.backTooSoon = core.noHistory = core.notOut = core.otherTarget = 0; core.nearMissCm = 1e9f;
         sec = now; secHits = 0; secPeak = 0; secSwings = secCharges = secHeavy = secLunges = 0; intent.restarts = 0; core.evaluated = core.tooSlow = core.tooShort = core.cooling = core.sameStroke = core.refusedStroke = core.contacts = secTurnSwings = 0; }
 }
@@ -20744,7 +23991,7 @@ static void installStrike(bool hooksOk) {
     def(L"sword_heavy_charge_ms", L"450"); def(L"sword_heavy_charge_move_cm", L"35"); def(L"sword_swing_rearm_speed", L"0.8");
     def(L"sword_lunge", L"1"); def(L"sword_lunge_cm", L"35"); def(L"sword_lunge_heavy_cm", L"60"); def(L"sword_lunge_speed_mod", L"0.5"); def(L"sword_lunge_cooldown_ms", L"600"); def(L"sword_lunge_stop_cm", L"70"); def(L"sword_lunge_stick_speed", L"4.5");
     def(L"sword_swing_rumble", L"0.35"); def(L"sword_swing_rumble_heavy", L"0.7"); def(L"sword_weight", L"1.0"); def(L"sword_weight_sag_deg", L"3"); def(L"sword_weight_two_hand", L"0.33"); def(L"sword_two_hand_damage", L"1.0"); def(L"cbt_msg_state", L"1"); def(L"cbt_deliver", L"1");
-    hitOn = (int)f(L"sword_hit", 1) ? 1 : 0; mcfg.minSpeed = f(L"sword_hit_min_speed", 1.8f); mcfg.minTravelCm = f(L"sword_hit_min_travel_cm", 14.0f); mcfg.contactCm = f(L"sword_hit_contact_cm", 6.0f); mcfg.sweepMs = (int)f(L"sword_hit_sweep", 1) ? 1 : 0; g_deflectFeedback = (int)f(L"sword_deflect_feedback", 1) ? 1 : 0; g_hitFollowBody = (int)f(L"sword_hit_follow_body", 1) ? 1 : 0; g_blockLearnVr = (int)f(L"enemy_block_learn_vr", 1) ? 1 : 0; comboOffHealth = fmaxf(0.0f, f(L"enemy_combo_protect_off_health", 2000.0f)); g_khotunNoDefDrop = (int)f(L"khotun_no_parry_drop", 1) ? 1 : 0; trainingNative::attackRate = fmaxf(1.0f, fminf(4.0f, f(L"training_attack_rate", 2.0f))); trainingNative::retryOn = (int)f(L"training_attack_retry", 1) ? 1 : 0; g_windupThird = (int)f(L"parry_windup_last_third", 1) ? 1 : 0; g_realBlowOnly = (int)f(L"parry_from_real_blow", 1) ? 1 : 0; g_blowTimesSave = (int)f(L"parry_blow_times_save", 1) ? 1 : 0; g_blowTimesSeed = (int)f(L"parry_blow_times_builtin", 1) ? 1 : 0; g_stepLetGo = (int)f(L"sword_lunge_let_go", 1) ? 1 : 0; g_stepLetGoMs = (int)fmaxf(0.0f, fminf(2000.0f, f(L"sword_lunge_let_go_ms", 400.0f))); g_stepLetGoDrop = fmaxf(0.0f, fminf(1.0f, f(L"sword_lunge_let_go_drop", 0.15f))); g_impactPerEnemy = (int)f(L"enemy_impact_per_enemy", 1) ? 1 : 0; gtr::g_latchViewDeg = fmaxf(0.0f, fminf(180.0f, f(L"parry_latch_view_deg", 90.0f)));   /* 30 Nov 13:57: read only, no def() */   /* 29 Nov (read only) */ g_freshMs = (int)fmaxf(300.0f, fminf(5000.0f, f(L"parry_fresh_window_ms", 500.0f)));   /* 27 Nov (read only) */ g_windupDefaultMs = (int)fmaxf(300.0f, fminf(3000.0f, f(L"parry_windup_default_ms", 900.0f))); g_telBladeReach = (int)f(L"enemy_guard_tel_blade_reach", 1) ? 1 : 0; g_telReachExtraCm = fmaxf(0.0f, fminf(200.0f, f(L"enemy_guard_tel_reach_extra_cm", 80.0f)));   /* 23 Nov (read only) */ g_dodgeFlank = (int)f(L"dodge_flank", 1) ? 1 : 0; g_dodgeFlankMs = (int)fmaxf(0.0f, fminf(20000.0f, f(L"dodge_flank_ms", 3000.0f))); g_dodgeFlankDeg = fmaxf(0.0f, fminf(180.0f, f(L"dodge_flank_deg", 60.0f))); g_dodgeNoHitMs = (int)fmaxf(0.0f, fminf(3000.0f, f(L"dodge_no_hit_ms", 700.0f))); g_dodgeMarkMs = (int)fmaxf(50.0f, fminf(2000.0f, f(L"dodge_mark_ms", 400.0f))); g_shieldBox = (int)f(L"sword_hit_shield", 1) ? 1 : 0; g_shieldR = fmaxf(5.0f, fminf(60.0f, f(L"sword_hit_shield_r_cm", 24.0f))); g_shieldHalf = fmaxf(5.0f, fminf(80.0f, f(L"sword_hit_shield_half_cm", 30.0f))); g_dyingGuardOpen = (int)f(L"enemy_guard_dying_open", 1) ? 1 : 0;   /* 22 Nov: the whole blade's path between two samples is tested (melee.h); 0 = the tip's path only, as before */
+    hitOn = (int)f(L"sword_hit", 1) ? 1 : 0; mcfg.minSpeed = f(L"sword_hit_min_speed", 1.8f); mcfg.minTravelCm = f(L"sword_hit_min_travel_cm", 14.0f); mcfg.contactCm = f(L"sword_hit_contact_cm", 6.0f); mcfg.sweepMs = (int)f(L"sword_hit_sweep", 1) ? 1 : 0; g_deflectFeedback = (int)f(L"sword_deflect_feedback", 1) ? 1 : 0; g_hitFollowBody = (int)f(L"sword_hit_follow_body", 1) ? 1 : 0; g_blockLearnVr = (int)f(L"enemy_block_learn_vr", 1) ? 1 : 0; comboOffHealth = fmaxf(0.0f, f(L"enemy_combo_protect_off_health", 2000.0f)); g_khotunNoDefDrop = (int)f(L"khotun_no_parry_drop", 1) ? 1 : 0; trainingNative::attackRate = fmaxf(1.0f, fminf(4.0f, f(L"training_attack_rate", 2.0f))); trainingNative::retryOn = (int)f(L"training_attack_retry", 1) ? 1 : 0; g_windupThird = (int)f(L"parry_windup_last_third", 1) ? 1 : 0; g_realBlowOnly = (int)f(L"parry_from_real_blow", 1) ? 1 : 0; g_blowTimesSave = (int)f(L"parry_blow_times_save", 1) ? 1 : 0; g_blowTimesSeed = (int)f(L"parry_blow_times_builtin", 1) ? 1 : 0; g_stepLetGo = (int)f(L"sword_lunge_let_go", 1) ? 1 : 0; g_stepLetGoMs = (int)fmaxf(0.0f, fminf(2000.0f, f(L"sword_lunge_let_go_ms", 400.0f))); g_stepLetGoDrop = fmaxf(0.0f, fminf(1.0f, f(L"sword_lunge_let_go_drop", 0.15f))); g_impactPerEnemy = (int)f(L"enemy_impact_per_enemy", 1) ? 1 : 0; gtr::g_latchViewDeg = fmaxf(0.0f, fminf(180.0f, f(L"parry_latch_view_deg", 90.0f)));   /* 30 Nov 13:57: read only, no def() */   /* 29 Nov (read only) */ g_freshMs = (int)fmaxf(300.0f, fminf(5000.0f, f(L"parry_fresh_window_ms", 500.0f)));   /* 27 Nov (read only) */ g_windupDefaultMs = (int)fmaxf(300.0f, fminf(3000.0f, f(L"parry_windup_default_ms", 900.0f))); g_telBladeReach = (int)f(L"enemy_guard_tel_blade_reach", 1) ? 1 : 0; g_telReachExtraCm = fmaxf(0.0f, fminf(200.0f, f(L"enemy_guard_tel_reach_extra_cm", 80.0f)));   /* 23 Nov (read only) */ g_dodgeFlank = (int)f(L"dodge_flank", 1) ? 1 : 0; g_dodgeFlankMs = (int)fmaxf(0.0f, fminf(20000.0f, f(L"dodge_flank_ms", 3000.0f))); g_dodgeFlankDeg = fmaxf(0.0f, fminf(180.0f, f(L"dodge_flank_deg", 60.0f))); g_dodgeNoHitMs = (int)fmaxf(0.0f, fminf(3000.0f, f(L"dodge_no_hit_ms", 400.0f))); g_dodgeMarkMs = (int)fmaxf(50.0f, fminf(2000.0f, f(L"dodge_mark_ms", 400.0f))); g_shieldBox = (int)f(L"sword_hit_shield", 1) ? 1 : 0; g_shieldR = fmaxf(5.0f, fminf(60.0f, f(L"sword_hit_shield_r_cm", 24.0f))); g_shieldHalf = fmaxf(5.0f, fminf(80.0f, f(L"sword_hit_shield_half_cm", 30.0f))); g_dyingGuardOpen = (int)f(L"enemy_guard_dying_open", 1) ? 1 : 0;   /* 22 Nov: the whole blade's path between two samples is tested (melee.h); 0 = the tip's path only, as before */
     mcfg.cooldownMs = (int)f(L"sword_hit_cooldown_ms", 220.0f); mcfg.rearmMs = (int)f(L"sword_hit_rearm_ms", 40.0f); mcfg.sameTargetMs = (int)fmaxf(0.0f, f(L"sword_hit_same_target_ms", 450.0f)); bladeCutCm = f(L"sword_hit_blade_cm", 70.0f);
     dmgMin = f(L"sword_hit_damage_slow", 0.75f); dmgMax = f(L"sword_hit_damage_fast", 1.10f); fullSpeed = f(L"sword_hit_fast_speed", 8.0f); rumble = f(L"sword_hit_rumble", 0.9f); rumbleMs = (int)f(L"sword_hit_rumble_ms", 70.0f); hitAny = (int)f(L"sword_hit_any", 0) ? 1 : 0;
     acfg.minSpeed = mcfg.minSpeed; acfg.minTravelCm = mcfg.minTravelCm; acfg.rearmSpeed = f(L"sword_swing_rearm_speed", 0.8f); acfg.turnCm = fmaxf(0.0f, fminf(100.0f, f(L"sword_swing_turn_cm", 10.0f)));   /* 30 Nov 14:39 read only, no def(): a stroke in a new direction is a new stroke (attack.h) */ acfg.fullSpeed = fullSpeed;
@@ -20878,7 +24125,7 @@ static void installStrike(bool hooksOk) {
         hitHandShare = fmaxf(0.0f, fminf(1.0f, f(L"sword_hit_hand_share", 0.35f))); stumbleHandMin = fmaxf(0.0f, fminf(10.0f, f(L"sword_hit_stumble_hand_speed", 3.0f)));
         mcfg.bladeSkipCm = fmaxf(0.0f, fminf(40.0f, f(L"sword_hit_skip_cm", 15.0f))); mcfg.exitCm = fmaxf(0.0f, fminf(60.0f, f(L"sword_hit_exit_cm", 4.0f))); ppInvulnMs = (int)fmaxf(0.0f, fminf(1000.0f, f(L"parry_perfect_invulnerable_ms", 200.0f))); ppReachCm = fmaxf(0.0f, fminf(150.0f, f(L"parry_perfect_reach_cm", 30.0f)));
         g_bowKeepMove = (int)f(L"bow_gesture_keep_moving", 1.0f) ? 1 : 0;
-        ripOn = (int)f(L"parry_riposte", 1.0f) ? 1 : 0; ripWindowMs = (int)fmaxf(200.0f, fminf(5000.0f, f(L"parry_riposte_window_ms", 1500.0f))); ripStrikeCm = fmaxf(50.0f, fminf(300.0f, f(L"parry_riposte_strike_cm", 80.0f))); ripAssistCm = fmaxf(0.0f, fminf(400.0f, f(L"parry_riposte_assist_cm", 0.0f))); lungeRiseCm = f(L"sword_lunge_rise_cm", 18.0f); parFaceFarMelee = (int)f(L"parry_face_turn_far_melee", 1.0f) ? 1 : 0; parFaceFarMeleeCm = fmaxf(250.0f, fminf(1500.0f, f(L"parry_face_turn_far_melee_cm", 600.0f))); lungeWindupOn = (int)f(L"sword_lunge_windup", 1.0f) ? 1 : 0; lungeWindupRiseCm = fmaxf(0.0f, fminf(100.0f, f(L"sword_lunge_windup_rise_cm", 9.0f))); lungeWindupTowardCm = fmaxf(-100.0f, fminf(100.0f, f(L"sword_lunge_windup_toward_cm", -5.0f)));   /* 0.22.234 */ if (GetPrivateProfileIntW(L"gotvr", L"lunge_rise_v", 0, ini) < 1) { if (lungeRiseCm == 8.0f) { lungeRiseCm = 18.0f; WritePrivateProfileStringW(L"gotvr", L"sword_lunge_rise_cm", L"18", ini); } }   /* 0.19.33 (v52: cuts rose 12-13 cm and lost their lunge; parry raises were 21-63 cm; owner: the face-turn "a little faster") */ sfx::flashOn = (int)f(L"parry_flash", 0.0f) ? 1 : 0; chipDmg = fmaxf(0.0f, fminf(300.0f, f(L"block_chip_damage", 0.0f))); if (GetPrivateProfileIntW(L"gotvr", L"chip_v", 0, ini) < 1) { if (chipDmg == 10.0f) { chipDmg = 0.0f; WritePrivateProfileStringW(L"gotvr", L"block_chip_damage", L"0", ini); } WritePrivateProfileStringW(L"gotvr", L"chip_v", L"1", ini); }   /* 0.19.47 (owner: chip damage off by default - the guard break instead) */ grd::on = (int)f(L"guard_break", 1.0f) ? 1 : 0; grd::maxBlocks = (int)fmaxf(1.0f, fminf(20.0f, f(L"guard_break_blocks", 2.0f))); grd::windowMs = (u64)fmaxf(500.0f, fminf(20000.0f, f(L"guard_break_window_ms", 3000.0f))); grd::vignette = (int)f(L"guard_vignette", 1.0f) ? 1 : 0; logf("GUARD BREAK: %s (%d blocks within %llu ms of each other, then the next block goes through; vignette %s); block chip damage %.0f", grd::on ? "on" : "off", grd::maxBlocks, (unsigned long long)grd::windowMs, grd::vignette ? "on" : "off", chipDmg); parFaceOn = (int)f(L"parry_face_turn", 1.0f) ? 1 : 0; parFaceDegS = fmaxf(20.0f, fminf(400.0f, f(L"parry_face_turn_deg_s", 140.0f))); parFacePastDeg = fmaxf(0.0f, fminf(30.0f, f(L"parry_face_turn_past_deg", 4.0f))); parFaceWinMs = (int)fmaxf(300.0f, fminf(5000.0f, f(L"parry_face_turn_window_ms", 1500.0f))); parFaceFollowMs = (int)fmaxf(0.0f, fminf((float)parFaceWinMs, f(L"parry_face_turn_follow_ms", 900.0f))); parFaceMinMs = (int)fmaxf(0.0f, fminf(3000.0f, f(L"parry_face_turn_min_ms", 1000.0f)));   /* 0.19.78 */ if (GetPrivateProfileIntW(L"gotvr", L"parry_face_v", 0, ini) < 1) { if (parFaceDegS == 220.0f || parFaceDegS == 120.0f) { parFaceDegS = 140.0f; WritePrivateProfileStringW(L"gotvr", L"parry_face_turn_deg_s", L"140", ini); } WritePrivateProfileStringW(L"gotvr", L"parry_face_v", L"1", ini); } if (GetPrivateProfileIntW(L"gotvr", L"lunge_rise_v", 0, ini) < 1) { if (parFaceDegS == 120.0f) { parFaceDegS = 220.0f; WritePrivateProfileStringW(L"gotvr", L"parry_face_turn_deg_s", L"220", ini); } WritePrivateProfileStringW(L"gotvr", L"lunge_rise_v", L"1", ini); } if (GetPrivateProfileIntW(L"gotvr", L"parry_riposte_v", 0, ini) < 1) { if (ripStrikeCm == 110.0f) { ripStrikeCm = 80.0f; WritePrivateProfileStringW(L"gotvr", L"parry_riposte_strike_cm", L"80", ini); } WritePrivateProfileStringW(L"gotvr", L"parry_riposte_v", L"1", ini); }   /* 0.19.29 (owner: "I perfect parried a spearman and I was too far away so I missed my strike, but I never lunged"; v49: 4 ripostes skipped at 99-117 cm "already in reach") */
+        ripOn = (int)f(L"parry_riposte", 1.0f) ? 1 : 0; ripWindowMs = (int)fmaxf(200.0f, fminf(5000.0f, f(L"parry_riposte_window_ms", 1500.0f))); ripStrikeCm = fmaxf(50.0f, fminf(300.0f, f(L"parry_riposte_strike_cm", 80.0f))); ripAssistCm = fmaxf(0.0f, fminf(400.0f, f(L"parry_riposte_assist_cm", 0.0f))); lungeRiseCm = f(L"sword_lunge_rise_cm", 18.0f); parFaceFarMelee = (int)f(L"parry_face_turn_far_melee", 1.0f) ? 1 : 0; parFaceFarMeleeCm = fmaxf(250.0f, fminf(1500.0f, f(L"parry_face_turn_far_melee_cm", 600.0f))); lungeWindupOn = (int)f(L"sword_lunge_windup", 1.0f) ? 1 : 0; lungeWindupRiseCm = fmaxf(0.0f, fminf(100.0f, f(L"sword_lunge_windup_rise_cm", 9.0f))); lungeWindupTowardCm = fmaxf(-100.0f, fminf(100.0f, f(L"sword_lunge_windup_toward_cm", -5.0f)));   /* 0.22.234 */ if (GetPrivateProfileIntW(L"gotvr", L"lunge_rise_v", 0, ini) < 1) { if (lungeRiseCm == 8.0f) { lungeRiseCm = 18.0f; WritePrivateProfileStringW(L"gotvr", L"sword_lunge_rise_cm", L"18", ini); } }   /* 0.19.33 (v52: cuts rose 12-13 cm and lost their lunge; parry raises were 21-63 cm; owner: the face-turn "a little faster") */ sfx::flashOn = (int)f(L"parry_flash", 0.0f) ? 1 : 0; chipDmg = fmaxf(0.0f, fminf(300.0f, f(L"block_chip_damage", 0.0f))); if (GetPrivateProfileIntW(L"gotvr", L"chip_v", 0, ini) < 1) { if (chipDmg == 10.0f) { chipDmg = 0.0f; WritePrivateProfileStringW(L"gotvr", L"block_chip_damage", L"0", ini); } WritePrivateProfileStringW(L"gotvr", L"chip_v", L"1", ini); }   /* 0.19.47 (owner: chip damage off by default - the guard break instead) */ grd::on = (int)f(L"guard_break", 1.0f) ? 1 : 0; grd::maxBlocks = (int)fmaxf(1.0f, fminf(20.0f, f(L"guard_break_blocks", 2.0f))); grd::windowMs = (u64)fmaxf(500.0f, fminf(20000.0f, f(L"guard_break_window_ms", 3000.0f))); grd::vignette = (int)f(L"guard_vignette", 1.0f) ? 1 : 0; if (!combat_style::classic()) logf("GUARD BREAK: adult Realism has no consecutive block limit. Block chip damage %.0f", chipDmg); else logf("GUARD BREAK: %s (%d blocks within %llu ms of each other, then the next block goes through; vignette %s); block chip damage %.0f", grd::on ? "on" : "off", grd::maxBlocks, (unsigned long long)grd::windowMs, grd::vignette ? "on" : "off", chipDmg); parFaceOn = (int)f(L"parry_face_turn", 1.0f) ? 1 : 0; parFaceDegS = fmaxf(20.0f, fminf(400.0f, f(L"parry_face_turn_deg_s", 140.0f))); parFacePastDeg = fmaxf(0.0f, fminf(30.0f, f(L"parry_face_turn_past_deg", 4.0f))); parFaceWinMs = (int)fmaxf(300.0f, fminf(5000.0f, f(L"parry_face_turn_window_ms", 1500.0f))); parFaceFollowMs = (int)fmaxf(0.0f, fminf((float)parFaceWinMs, f(L"parry_face_turn_follow_ms", 900.0f))); parFaceMinMs = (int)fmaxf(0.0f, fminf(3000.0f, f(L"parry_face_turn_min_ms", 1000.0f)));   /* 0.19.78 */ if (GetPrivateProfileIntW(L"gotvr", L"parry_face_v", 0, ini) < 1) { if (parFaceDegS == 220.0f || parFaceDegS == 120.0f) { parFaceDegS = 140.0f; WritePrivateProfileStringW(L"gotvr", L"parry_face_turn_deg_s", L"140", ini); } WritePrivateProfileStringW(L"gotvr", L"parry_face_v", L"1", ini); } if (GetPrivateProfileIntW(L"gotvr", L"lunge_rise_v", 0, ini) < 1) { if (parFaceDegS == 120.0f) { parFaceDegS = 220.0f; WritePrivateProfileStringW(L"gotvr", L"parry_face_turn_deg_s", L"220", ini); } WritePrivateProfileStringW(L"gotvr", L"lunge_rise_v", L"1", ini); } if (GetPrivateProfileIntW(L"gotvr", L"parry_riposte_v", 0, ini) < 1) { if (ripStrikeCm == 110.0f) { ripStrikeCm = 80.0f; WritePrivateProfileStringW(L"gotvr", L"parry_riposte_strike_cm", L"80", ini); } WritePrivateProfileStringW(L"gotvr", L"parry_riposte_v", L"1", ini); }   /* 0.19.29 (owner: "I perfect parried a spearman and I was too far away so I missed my strike, but I never lunged"; v49: 4 ripostes skipped at 99-117 cm "already in reach") */
         ripMaxCm = fmaxf(0.0f, fminf(400.0f, f(L"parry_riposte_max_cm", 220.0f))); ripDeg = fmaxf(5.0f, fminf(90.0f, f(L"parry_riposte_deg", 45.0f)));
         def(L"enemy_block_game", L"0"); def(L"enemy_block_own_guard", L"0");
         // 0.19.84 (owner: "turn off the mod's guard at all times and replace it with the game's when appropriate, except where I told you we need it - wind-ups,
@@ -20914,7 +24161,10 @@ static void installStrike(bool hooksOk) {
         eg::windowMs = (int)fmaxf(100.0f, fminf(10000.0f, f(L"enemy_block_window_ms", 2000.0f))); eg::guardMs = (int)fmaxf(0.0f, fminf(5000.0f, f(L"enemy_block_guard_ms", 700.0f)));
         eg::heavyBreaks = (int)f(L"enemy_block_heavy_breaks", 1.0f) ? 1 : 0; eg::openMs = (int)fmaxf(0.0f, fminf(5000.0f, f(L"enemy_block_open_ms", 1500.0f))); eg::viaGame = (int)f(L"enemy_block_game", 0.0f) ? 1 : 0;
         eg::vol = fmaxf(0.0f, fminf(1.0f, f(L"enemy_block_sound_volume", 0.6f))); eg::rumble = parryRumble;
-        logf("enemy guard: %s - an enemy guards your blow after %d-%d in a row (each within %d ms), guard up %d ms, heavy breaks it %s, open %d ms after your block / parry, clang %.2f%s (enemy_block_*)",
+        if(!combat_style::classic() && !g_playFlat && g_stunBlock && eg::on && eg::countOn && eg::minN==1 && eg::maxN==2)
+            logf("enemy guard: VR opening 0/1/2 free hits (45/45/10 percent), window %d ms, guard up %d ms, heavy breaks it %s",
+                 eg::windowMs, eg::guardMs, eg::heavyBreaks?"yes":"no");
+        else logf("enemy guard: %s - an enemy guards your blow after %d-%d in a row (each within %d ms), guard up %d ms, heavy breaks it %s, open %d ms after your block / parry, clang %.2f%s (enemy_block_*)",
              eg::on ? "ON" : "off", eg::minN < eg::maxN ? eg::minN : eg::maxN, eg::minN < eg::maxN ? eg::maxN : eg::minN, eg::windowMs, eg::guardMs, eg::heavyBreaks ? "yes" : "no", eg::openMs, eg::vol, eg::viaGame ? ", sent to the game marked guarded (experimental)" : ""); }
     dsc::on = (int)f(L"draw_scan", 1) ? 1 : 0; def(L"draw_tag_id", L"0xcb"); { wchar_t w[16]; GetPrivateProfileStringW(L"gotvr", L"draw_tag_id", L"0xcb", w, 16, ini); dsc::tagId = (int)wcstol(w, nullptr, 0); } { if (GetPrivateProfileIntW(L"gotvr", L"draw_watch_v", 0, ini) < 1) { WritePrivateProfileStringW(L"gotvr", L"draw_watch_fields", L"", ini); WritePrivateProfileStringW(L"gotvr", L"draw_watch_v", L"1", ini); }   /* 0.19.1 the model node candidates go first */ wchar_t w[200]; GetPrivateProfileStringW(L"gotvr", L"draw_watch_fields", L"", w, 200, ini);   // 0.18.95 heroOffset:objectOffset (or heroOffset alone)
         dsc::nFix = 0; for (wchar_t *p = w; *p && dsc::nFix < 4;) { wchar_t *e; const long ho = wcstol(p, &e, 0); if (e == p) break; long oo = -1; if (*e == L':') { wchar_t *e2; oo = wcstol(e + 1, &e2, 0); e = e2; }
@@ -20931,6 +24181,12 @@ static void installStrike(bool hooksOk) {
     pPool = (FnPool)(g_base + RVA_MSGPOOL); pCtor = (FnCtor)(g_base + RVA_MSGCTOR); pTags = (FnTags)(g_base + RVA_MSGTAGS); pSetH = (FnSetH)(g_base + RVA_SETHANDLE); strikeOk = true;
     if (at) pAtt = (FnAtt)(g_base + RVA_ATTITUDE);
     if (dl) pDeliver = (FnDeliver)(g_base + RVA_DELIVER);
+    if(!g_playFlat){
+        if(checkSig(windupResponseSig)){
+            const MH_STATUS st=MH_CreateHook(g_base+windupResponseSig.rva,(void*)windup_response::handler,(void**)&windup_response::original);
+            logf("WINDUP CUT: NPC reaction hook -> %s",MH_StatusToString(st));
+        }else logf("WINDUP CUT: NPC response signature mismatch, preserving native reactions");
+    }
     {   static const Sig s9{"hit delivery (inner)", RVA_DELIVER1, "48 89 5C 24 10 57 48 81 EC 30 01 00 00 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 84 24 00 01 00 00 C7 41 28 03 00 00 00"};
         if (g_playFlat && checkSig(s9)) { const MH_STATUS st = MH_CreateHook(g_base + RVA_DELIVER1, (void *)hDeliver1, (void **)&oDeliver1); logf("combat diagnostics: delivery diff hook -> %s (flat play)", MH_StatusToString(st)); }
         static const Sig s10{"hit processing", RVA_HITPROC, "48 89 7C 24 18 41 56 48 83 EC 20 48 8B 41 48 4C 8B C2 48 8B F9 48 85 C0 0F 84"}, s11{"script event", RVA_EVENT, "48 89 6C 24 18 48 89 74 24 20 57 41 54 41 55 41 56 41 57 48 83 EC 40 33 FF 48 8B E9 48 8B 49 20"};
@@ -21262,8 +24518,9 @@ static std::atomic<u64> jObj[32]; static std::atomic<int> jJoint[32]; static std
 // on an old object is not proof that its listener and switches still exist.
 static std::atomic<u64> jSeen[32]{};
 static std::atomic<u8*> jOwner[32]{};
-static void noteJin(u64 id, int joint, u8 *owner) {
-    if (!id || id >= (u64)-32) return;
+static std::atomic<u64> jParked[32]{};
+static int noteJin(u64 id, int joint, u8 *owner) {
+    if (!id || id >= (u64)-32) return -1;
     const u64 now = GetTickCount64();
     int slot=-1; u64 oldest=~0ull;
     for (int i=0;i<32;++i) {
@@ -21272,12 +24529,15 @@ static void noteJin(u64 id, int joint, u8 *owner) {
         const u64 stamp=key?jSeen[i].load():0;
         if (stamp<oldest) { oldest=stamp;slot=i; }
     }
-    if (slot<0) return;
+    if (slot<0) return -1;
     if (jObj[slot].load()!=id || jJoint[slot].load()!=joint || jOwner[slot].load()!=owner) {
         jObj[slot]=0;
         jJoint[slot]=joint;jOwner[slot]=owner;jSeen[slot]=now;
         jObj[slot]=id;
     } else jSeen[slot].store(now,std::memory_order_relaxed);
+    // The game's emitter update just ran and restored its real position.
+    if(jParked[slot].load())jParked[slot]=0;
+    return slot;
 }
 static int jinJointOf(u64 id) { if (!id) return -2; for (int i = 0; i < 32; i++) if (jObj[i].load() == id) return jJoint[i].load(); return -2; }   // -2 = not one of Jin's
 static u64 objOfJoint(int joint) { if (joint < 0) return 0; for (int i = 0; i < 32; i++) { const u64 o = jObj[i].load(); if (o && jJoint[i].load() == joint) return o; } return 0; }   // 0.22.28 Jin's sound object on that joint (0 = not seen yet)
@@ -21286,8 +24546,8 @@ static bool hiddenSwordEmitter(int joint){
            (joint>=0 && (joint==fp::armsD[0].hand || joint==fp::armsD[1].hand));
 }
 static void hEmitter(u8 *e) {
-    oEmitter(e); nEmit++;
-    { u8 *jn = fp::node ? fp::node : jinNode.load(); if (e && jn) { u8 *src0 = *(u8 **)(e + 0x28); if (src0 && *(u8 **)(src0 + 0x38) == jn) noteJin(*(const u64 *)(e + 0x18), *(int *)(src0 + 0x48),jn); } }   // the game has just used e / src: no queries
+    oEmitter(e); nEmit++; int recorded=-1;
+    { u8 *jn = fp::node ? fp::node : jinNode.load(); if (e && jn) { u8 *src0 = *(u8 **)(e + 0x28); if (src0 && *(u8 **)(src0 + 0x38) == jn) recorded=noteJin(*(const u64 *)(e + 0x18), *(int *)(src0 + 0x48),jn); } }   // the game has just used e / src: no queries
     if (vrin::manualThird() || !e || !selfOn.load() || !on.load() || !setPos || !selfUse()) return;
     u8 *hero = fp::node; if (!hero) return;
     u8 *src = *(u8 **)(e + 0x28); if (!src || *(u8 **)(src + 0x38) != hero) return;   // not Jin's: done (no memory queries on this path)
@@ -21299,7 +24559,9 @@ static void hEmitter(u8 *e) {
     if (soundNow<g_muteJinUntil.load() && hiddenSwordEmitter(*(const int *)(src+0x48)) &&
         !ourSndAudible(*(const u64 *)(e+0x18),soundNow)) {
         const u64 id = *(const u64 *)(e + 0x18); if (id == 0 || id >= (u64)-32) return;
-        const float fw[3] = {H[12], H[13], H[14] + 1.0e6f * sc}; float t2[9] = {H[0], -H[1], H[2], H[8], -H[9], H[10], 0, 0, 0}; toAudio(fw, t2 + 6); setPos(id, t2); g_nMuted++; return; }
+        const float fw[3] = {H[12], H[13], H[14] + 1.0e6f * sc}; float t2[9] = {H[0], -H[1], H[2], H[8], -H[9], H[10], 0, 0, 0}; toAudio(fw, t2 + 6);
+        if(setPos(id,t2)==1 && recorded>=0 && jObj[recorded].load()==id)jParked[recorded]=id;
+        g_nMuted++; return; }
     float w[3]; if (!emitterWorld(src, w)) return;
     const float d[3] = {w[0] - H[12], w[1] - H[13], w[2] - H[14]};
     const float dCm = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / sc, rOut = selfRadiusCm * (selfFadeMul > 1.0f ? selfFadeMul : 1.0f);
@@ -21331,54 +24593,28 @@ static int (*seekSwingVoice)(u32,u64,int,bool,u32) = nullptr;
 static bool knownSwordSound(u32 ev);   // 0.19.96 (below)
 static u32 postRaw(u32 ev, u64 obj) { return ok && oPost && ev && obj ? oPost(ev, obj, 0, nullptr, nullptr, 0, nullptr, 0) : 0; }   // 0.19.95 a game sound on a game object (the learned block clang)
 static const u64 OBJ_SHEATH = 0x474F5456520A01ull, OBJ_SW[2] = {0x474F5456520A02ull, 0x474F5456520A03ull};
-// Native events observed in flat combat. The shipped sound bank attaches four
-// audible layers and the separately labelled hap_hero_katana_block track to
-// the regular block. Spear and shield variants veto an extra sound too.
-static constexpr u32 droppedGuardCue=0x02862143u;
-static constexpr u64 OBJ_CLASH=0x474F5456520A04ull;
+static constexpr u64 OBJ_SHIELD=0x474F5456520A07ull;
 // Separate from OBJ_SW, which also carries hit and audition fallbacks at unity gain.
 static constexpr u64 OBJ_WHOOSH[2] = {0x474F5456520A05ull, 0x474F5456520A06ull};
+static constexpr unsigned steelObjects=8;
+static constexpr u64 OBJ_STEEL=OBJ_SHIELD+shield_impact::emitterCount;
+static constexpr u64 OBJ_BOW=OBJ_STEEL+steelObjects;   // bow_vr_audio, past the steel emitters
+static bool steelEmitter(u64 obj){return obj>=OBJ_STEEL && obj-OBJ_STEEL<steelObjects;}
 static bool guardCue(u32 event) {
     switch (event) {
-    case droppedGuardCue: case 0x48f73ca1u: case 0xbb556d78u: // sword
+    case 0x02862143u: case 0x48f73ca1u: case 0xbb556d78u: // sword
     case 0x25b59548u: case 0x2b80c31du: case 0x180ac5d1u: // spear
     case 0xe0c92435u: case 0x6227a078u: case 0x62d8cf0du: case 0xabaa6809u: // shield
         return true;
     default: return false;
     }
 }
-// Keep independent receipts. A single latest timestamp could veto two quick
-// strikes, and returning from Wwise is not necessarily in request order.
-struct GuardPost {
-    std::atomic<u64> at{0},scene{0};
-    std::atomic<u32> event{0},id{0};
-};
-static GuardPost guardPosts[16]{};
-static std::atomic<unsigned> nextGuardPost{0};
-static std::atomic<unsigned> nativeGuardPosting{0};
-// The learned event on Jin's joint 3 can be his arm lifting (0x05fc0af6).
-// Only the shipped audible block events can cover a physical clash.
-template<class Post> static u32 postWithGuardEvidence(u32 event,bool nativeObject,Post post) {
-    if (!nativeObject || !guardCue(event)) return post();
-    ++nativeGuardPosting;
-    const u64 requested=GetTickCount64(), scene=fp::rigEpoch.load();
-    const u32 playing=post();
-    if (playing) {
-        auto &r=guardPosts[nextGuardPost.fetch_add(1)&15u];
-        r.at=0; r.scene=scene; r.event=event; r.id=playing; r.at=requested;
-    }
-    --nativeGuardPosting;
-    return playing;
-}
-// Only the game thread owns the contact list. The Wwise hook never touches it.
-static blade_clash::SilentContact silentClashes[16]{};
-static bool anySilentClash=false;
-static bool clashRegistered=false;
 static std::atomic<u32> evDraw{0}, evSheathe{0}, evSwing{0}, evSwingH{0}; static float fullSpeed = 6.0f, minVol = 0.12f;
 static float onsetSpeed = 2.5f;   /* 0.19.55 sound_swing_onset_speed */
 struct Ev { u64 ms; u32 ev; u32 pad; u64 obj; }; static Ev ring[8192]; static std::atomic<u32> rw{0}; static std::atomic<u64> nPosted{0}, nOurs{0};
-static bool ours(u64 o) { return o == OBJ_SHEATH || o == OBJ_SW[0] || o == OBJ_SW[1] || o == OBJ_CLASH || o == OBJ_WHOOSH[0] || o == OBJ_WHOOSH[1]; }
+static bool ours(u64 o) { return o == OBJ_SHEATH || o == OBJ_SW[0] || o == OBJ_SW[1] || o == OBJ_WHOOSH[0] || o == OBJ_WHOOSH[1] || o == OBJ_BOW || shield_impact::emitter(o,OBJ_SHIELD) || steelEmitter(o); }
 static void hitLearnTick();
+#include "steel_audio_observer.inc"
 static void hitDiagTick() {   // 0.22.126 HITFX: 350 ms after a landed blow, every sound the game posted around it (object, Jin's joint or not)
     hitLearnTick(); if (!g_ctOn) { g_hitDiagAt = 0; return; } const u64 at = g_hitDiagAt.load(); if (!at) return; const u64 tn = GetTickCount64(); if (tn - at < 350) return; g_hitDiagAt = 0;
     char b[1800]; int o = 0, k = 0; const u32 w = rw.load(std::memory_order_relaxed);
@@ -21443,10 +24679,12 @@ static u32 hPost(u32 ev, u64 obj, u32 fl, void *cb, void *ck, u32 n, void *ext, 
                 else if (hero && nV++ < 300) logf("VOICE: Jin's line \"%s\" (event 0x%08x on object %llx, Jin's joint %d) | the listener is %s | Jin's own sounds moved in front of your head so far: %llu (audio_self_radius_cm %.0f) | Jin's mode %d", nm, ev, (unsigned long long)obj, aud::jinJointOf(obj), aud::on.load() && aud::useHead() ? "your head" : "the game's camera", (unsigned long long)aud::nSelf.load(), aud::selfRadiusCm, g_jinMode.load()); } } }
     if (!ours(obj) && ev && (ev == 0x1458ee95u || ev == 0x16a21dabu || ev == 0xb60572e4u)) { static int nl = 0; if (nl++ < 24) logf("HIT SOUND: the game itself posts 0x%08x on object %llx (Jin's joint %d) - flags 0x%x, callback %p, external sources %u (%p), playing id %u", ev, (unsigned long long)obj, aud::jinJointOf(obj), fl, cb, n, ext, pid); }   // 0.22.130
     if (!ours(obj)) { const u32 i = rw.fetch_add(1, std::memory_order_relaxed); Ev &e = ring[i & 8191]; e.ms = GetTickCount64(); e.ev = ev; e.obj = obj; e.pad = (fl & 0xFFFFu) | ((n & 0xFFu) << 16) | (cb ? 0x1000000u : 0u); nPosted++; }
-    const u32 playing=postWithGuardEvidence(ev,obj && !ours(obj),[&] {
-        return oPost(ev,obj,fl,cb,ck,n,ext,pid);
-    });
+    const ObserveSteel steelEvent(ev,obj);
+    const u32 playing=oPost(ev,obj,fl,cb,ck,n,ext,pid);
     if (learnedGuard && playing) g_gameClangAt=GetTickCount64();
+    steelEvent.result(playing);
+    if(!combat_style::classic() && playing && obj && !ours(obj) && guardCue(ev) && !steelEvent.parked)
+        cbt::gtr::r6::noteShieldSound(ev,playing);
     noteNativeLight(ev,obj,playing);
     return playing;
 }
@@ -21694,104 +24932,15 @@ static void auditionTick() {   // game thread (0.18.94): the flat PageDown audit
 // ---- playback (game thread)
 static bool place(u64 obj, const float *w) {   // the object at world point w, facing as your head
     if (!aud::setPos) return false; float H[16]; if (!aud::read(H)) { for (int i = 0; i < 16; i++) H[i] = (i % 5 == 0) ? 1.0f : 0.0f; }
-    float t[9] = {H[0], -H[1], H[2], H[8], -H[9], H[10], 0, 0, 0}; aud::toAudio(w, t + 6); aud::setPos(obj, t); return true; }
+    float t[9] = {H[0], -H[1], H[2], H[8], -H[9], H[10], 0, 0, 0}; aud::toAudio(w, t + 6);
+    const int result=aud::setPos(obj,t);
+    // A stale contact emitter may still accept at its previous position.
+    return result==1 || (!shield_impact::emitter(obj,OBJ_SHIELD) && !steelEmitter(obj) && obj!=OBJ_BOW);
+}
 static void ensure() { if (!regd && pReg) { pReg(OBJ_SHEATH, "gotvr_katana_sheath"); pReg(OBJ_SW[0], "gotvr_katana_swing0"); pReg(OBJ_SW[1], "gotvr_katana_swing1");
     pReg(OBJ_WHOOSH[0], "gotvr_live_swing0"); pReg(OBJ_WHOOSH[1], "gotvr_live_swing1"); regd = true; } }
-// Game thread. Call only on a newly made mod spark, never on animation alone.
-static bool queueSilentClash(u8 *enemy,u64 impact,const float *world,bool confirmedGuard,u64 stroke) {
-    const u64 now=GetTickCount64();
-    float blade[3];
-    if (!world) {
-        const u64 tick=g_simTicks.load(), sampled=rigidst::bladeAt.load();
-        if (!sampled || tick<sampled || tick-sampled>1) return false;
-        for (int axis=0;axis<3;++axis) blade[axis]=0.5f*(rigidst::guard[axis]+rigidst::tip[axis]);
-        world=blade;
-    }
-    if (!enemy || !std::isfinite(world[0]+world[1]+world[2]) ||
-        !on || !ok || !oPost || !pReg || !cbt::gtr::r6::g_bfxVrHook || cbt::eg::vol<=0 ||
-        !blade_clash::recent(now,impact,blade_clash::maxContactAge)) return false;
-    const u64 scene=fp::rigEpoch.load();
-    if (!stroke) stroke=cbt::deliveringStroke;
-    blade_clash::SilentContact *freeSlot=nullptr;
-    for (auto &s:silentClashes) {
-        if (!s.impact || !s.valid(scene,now)) { if (!freeSlot) freeSlot=&s; continue; }
-        if (s.enemy==enemy && (s.impact==impact || (stroke && s.stroke==stroke))) {
-            s.confirmedGuard|=confirmedGuard;
-            return true; // Never reset the original deadline on a repeated callback.
-        }
-        // The dropped-contact producer is locked out for 250 ms. Two live
-        // unconfirmed contacts cannot be independent. Never discard a real guard.
-        if (!confirmedGuard && !s.confirmedGuard) { s={}; return false; }
-    }
-    if (!freeSlot) return false;
-    *freeSlot={impact,now,scene,{world[0],world[1],world[2]},enemy,stroke,confirmedGuard};
-    anySilentClash=true;
-    return true;
-}
-static bool nativeClashHasPriority(blade_clash::SilentContact &contact,u64 now) {
-    // An unfinished native post can still be refused. Keep the contact until
-    // its original deadline, and consume it only for an accepted block sound.
-    if (nativeGuardPosting.load()) return true;
-    bool reserved[16]{};
-    for (auto &r:guardPosts) {
-        u64 at=r.at.load();
-        if (!contact.covers(at) || r.scene.load()!=contact.epoch) continue;
-        // Native Wwise objects are emitters, not actor pointers. Associate a
-        // receipt once, with the closest real contact in this scene.
-        const auto distance=[at](u64 t){return t>at?t-at:at-t;};
-        // Slow frames can deliver two separate native sounds near the same
-        // strike. Reserve at most one receipt for each closer contact.
-        auto *nearest=&contact;
-        for (auto &other:silentClashes) {
-            if (other.impact && !reserved[&other-silentClashes] && other.valid(contact.epoch,now) &&
-                other.covers(at) && distance(other.impact)<distance(nearest->impact)) nearest=&other;
-        }
-        if (nearest!=&contact) { reserved[nearest-silentClashes]=true; continue; }
-        const u32 event=r.event.load(),playing=r.id.load();
-        if (!r.at.compare_exchange_strong(at,0)) continue;
-        static unsigned reports=0;
-        if (reports++<32) logf("CLASH AUDIO: native block 0x%08x playing id %u at %llu covers contact %llu, actor %p stroke %llu",
-            event,playing,(unsigned long long)at,(unsigned long long)contact.impact,(void*)contact.enemy,(unsigned long long)contact.stroke);
-        contact={};
-        return true;
-    }
-    return nativeGuardPosting.load()!=0;
-}
-static void resolveSilentClash(blade_clash::SilentContact &silentClash,u64 now) {
-    if (!silentClash.valid(fp::rigEpoch.load(),now) || vrin::manualThird() || g_playFlat || !on || !ok || cbt::eg::vol<=0 ||
-        !fp::heroPtr() || activityBody()) {
-        silentClash={}; return;
-    }
-    if (!silentClash.due(now) || nativeClashHasPriority(silentClash,now)) return;
-    const auto contact=silentClash;
-    // Use Jin's registered weapon emitter at the regular game mix. A lower user
-    // mix gets a dedicated contact emitter so changing it cannot affect Jin's other sounds.
-    const float guardGain=std::min(1.f,cbt::eg::vol/0.6f);
-    const float volume=cbt::sfx::vol>0 ? std::min(guardGain,cbt::sfx::vol) : guardGain;
-    u64 object=volume>=1.f ? jinWeaponObj() : 0;
-    if (object && now<g_muteJinUntil.load() && !ourSndAudible(object,now)) object=0;
-    if (nativeClashHasPriority(silentClash,now)) return;
-    u32 playing=object ? postRaw(droppedGuardCue,object) : 0;
-    if (!playing) {
-        if (!clashRegistered && pReg) clashRegistered=pReg(OBJ_CLASH,"gotvr_sword_contact")==1;
-        if (!clashRegistered || !place(OBJ_CLASH,contact.world)) { silentClash={}; return; }
-        if (pVol) pVol(OBJ_CLASH,~0ull,volume);
-        if (nativeClashHasPriority(silentClash,now)) return;
-        object=OBJ_CLASH; playing=postRaw(droppedGuardCue,object);
-    }
-    silentClash={};
-    static unsigned reports=0;
-    if (reports++<32) logf("CLASH AUDIO: game katana block for %s, contact %llu, playing id %u, %s at %.2f, %llu ms after impact, actor %p stroke %llu",
-        contact.confirmedGuard?"silent guard spark":"silent mod spark",(unsigned long long)contact.impact,playing,object==OBJ_CLASH ? "contact emitter" : "Jin's weapon",volume,(unsigned long long)(now-contact.impact),(void*)contact.enemy,(unsigned long long)contact.stroke);
-}
-static void finishSilentClash(u64 now) {
-    if (!anySilentClash) return;
-    anySilentClash=false;
-    for (auto &s:silentClashes) if (s.impact) {
-        resolveSilentClash(s,now);
-        if (s.impact) anySilentClash=true;
-    }
-}
+#include "steel_audio_game.inc"
+#include "shield_audio_game.inc"
 static std::atomic<u64> nOwnThroughMute{0}, nSnapSnd{0}, nDraw{0}, nSheathe{0}, nSwing{0}, nPause{0}, nSwingRefused{0}, nSwingCool{0}, nOnJin{0}, nSwingRealBypass{0};
 
 struct SwingVoice {
@@ -21975,6 +25124,88 @@ static void swordTick(int state, float s, const float *mouthW) {   // every kata
             pid=0;pk=-1;paused=false;
         }
         last = state; } }
+// Bow audio follows tracked hands in VR. Flat play and missing positional audio hooks keep the native sound path.
+// The mod's nock / tension / creak play on OBJ_BOW, at your bow hand, with the switches the game set on Jin's own bow object. Nothing here changes a
+// volume, state or value of any object but OBJ_BOW.
+static bool bowSoundOn = false;                       // set once, before the hook that reads it is installed
+static bow_vr_audio::Inbox bowLoopInbox;              // hook -> game thread
+static std::atomic<unsigned> bowCovers{0}; static std::atomic<u64> bowCoversAt{0}, nBowNativeOut{0};   // game thread -> hook
+static std::atomic<uintptr_t> bowTicket[bow_vr_audio::CueCount]{};   // the newest play of each cue, 0 once it ended
+static void bowCueEnded(u32 type, const void *info) {   // Wwise's thread; as swingEnded: a late end of an older sound clears nothing
+    if (type != endOfWwiseEvent || !info) return;
+    uintptr_t ticket = 0; memcpy(&ticket, info, sizeof ticket);
+    const unsigned cue = unsigned(ticket & 3u);
+    if (ticket && cue < unsigned(bow_vr_audio::CueCount)) bowTicket[cue].compare_exchange_strong(ticket, 0);
+}
+static bool jinBowSoundObject(u64 obj) {   // one of Jin's own sound objects, seen on his present body lately (any thread)
+    const u8 *const jin = fp::node; if (!jin || !obj) return false;
+    for (int i = 0; i < 32; ++i) if (aud::jObj[i].load() == obj && aud::jOwner[i].load() == jin) {
+        const u64 seen = aud::jSeen[i].load(), now = GetTickCount64(); return now < seen || now - seen <= 1500; }
+    return false;
+}
+static u64 jinBowContext() {   // the bow's own object (joint 639), else the arrow's (637), as the game last used them
+    u64 best = 0, newest = 0; int rank = 9;
+    for (int i = 0; i < 32; ++i) { const u64 id = aud::jObj[i].load(); const int j = aud::jJoint[i].load(), r = j == 639 ? 0 : j == 637 ? 1 : 9;
+        if (!id || r == 9 || !jinBowSoundObject(id)) continue; const u64 seen = aud::jSeen[i].load();
+        if (r < rank || (r == rank && seen > newest)) { best = id; rank = r; newest = seen; } }
+    return best;
+}
+struct BowWwise {   // bow_vr_audio::Player's engine
+    const float *at = nullptr;   // your bow hand in the world; null: not known now
+    u32 play(int cue, u32 event) {
+        // Registering an object that is there already changes nothing; one the sound engine retired between scenes comes back.
+        if (!at || pReg(OBJ_BOW, "gotvr_bow") != 1) return 0;
+        if (resetSwingListeners) resetSwingListeners(OBJ_BOW);
+        if (const u64 source = jinBowContext()) copyWeaponAudioContext(source, OBJ_BOW);
+        if (!place(OBJ_BOW, at)) return 0;
+        pVol(OBJ_BOW, ~0ull, 1.0f);
+        static uintptr_t serial = 0; const uintptr_t ticket = (++serial << 2) | uintptr_t(cue);
+        bowTicket[cue] = ticket;
+        const u32 id = oPost(event, OBJ_BOW, endOfWwiseEvent, reinterpret_cast<void *>(&bowCueEnded), reinterpret_cast<void *>(ticket), 0, nullptr, 0);
+        if (!id) bowTicket[cue] = 0;
+        static int told = 0; if (told++ < 30) logf("BOW SOUND: %s 0x%08x (playing id %u%s)", cue == bow_vr_audio::Nock ? "nock" : cue == bow_vr_audio::Tension ? "string tension" : "creak near full draw", event, id, id ? "" : " - the sound engine refused it, the game's own is left in");
+        return id;
+    }
+    bool alive(int cue) const { return bowTicket[cue].load() != 0; }
+    void stop(u32 id, int ms) const { pAct(0, id, ms, 4); }
+    void pause(u32 id, int ms) const { pAct(1, id, ms, 4); }
+    void resume(u32 id, int ms) const { pAct(2, id, ms, 4); }
+    bool owned(u64 obj) const { return jinBowSoundObject(obj); }
+};
+static void bowSoundTick() {   // the game thread, every simulated tick in every mode (menus, flat and third person: there it stops its sounds and gives back the game's)
+    if (!bowSoundOn || !ok) return;
+    static bow_vr_audio::Player player; BowWwise engine; const u64 now = GetTickCount64();
+    bow_vr_audio::In in; in.now = now; in.scene = fp::rigEpoch.load();
+    in.live = g_cfg.xr == 4 && !g_playFlat && !g_flatRender.load() && !vrin::manualThird() && !activityBody() && !g_cineCur.load() && !g_gameCamView.load() &&
+        fp::heroPtr() && shade::gameplayNow() && vrin::bowHeld.load() && !vrin::blowgunOn.load();
+    // vrinput writes the shot before the arrow's state: read the other way round, a loosed arrow is never taken for one put back
+    const int arrow = vrin::bowArrowSt.load(); in.nocked = arrow == bow::A_NOCKED; in.inHand = in.nocked || arrow == bow::A_HAND;
+    in.longbow = vrin::bowLong.load() != 0; in.draw = vrin::bowDraw.load(); in.shotAt = std::max(vrin::bowShotAt.load(), vrin::bowGameShotAt.load());
+    float world[3];
+    if (in.live) { const float room[3] = {vrin::bowHandPos[0].load(), vrin::bowHandPos[1].load(), vrin::bowHandPos[2].load()};
+        if (wmap::toWorld(room, world) && std::isfinite(world[0] + world[1] + world[2])) engine.at = world; }
+    bow_vr_audio::Loop fresh; while (bowLoopInbox.take(fresh)) player.track(fresh, engine);
+    player.step(in, engine);
+    if (engine.at && player.sounding()) place(OBJ_BOW, engine.at);   // the sound stays at your bow hand
+    bowCovers = player.covers(); bowCoversAt = now;
+    static u64 reportAt = 0, reported = 0; if (now - reportAt >= 10000) { reportAt = now; const auto &t = player.totals; const u64 out = nBowNativeOut.load();
+        const u64 sum = t.played[0] + t.played[1] + t.played[2] + t.refused[0] + t.refused[1] + t.refused[2] + t.held + t.returned + out;
+        if (sum != reported) { reported = sum; logf("BOW SOUND/total: nocks %llu, string tension %llu, creaks %llu (refused %llu / %llu / %llu); the game's own copies left out %llu; burning arrow sounds held while no arrow was in your hand %llu, given back %llu",
+            (unsigned long long)t.played[0], (unsigned long long)t.played[1], (unsigned long long)t.played[2], (unsigned long long)t.refused[0], (unsigned long long)t.refused[1], (unsigned long long)t.refused[2],
+            (unsigned long long)out, (unsigned long long)t.held, (unsigned long long)t.returned); } }
+}
+// VR bow PostEvent: hPost, but for the game's own nock / tension / creak on Jin himself while the mod's copy stands in for it. A post that
+// wants a callback or brings its own files, one on anybody else's object, and any other event go straight through. Never waits, never posts. The
+// permission runs out 250 ms after the last game tick, whatever stopped the ticks.
+static u32 hPostBow(u32 ev, u64 obj, u32 fl, void *cb, void *ck, u32 n, void *ext, u32 pid) {
+    const int cue = bow_vr_audio::cueOf(ev);
+    if (cue >= 0 && !cb && !(n && ext) && ((bowCovers.load() >> cue) & 1u) && !ours(obj)) {
+        const u64 at = bowCoversAt.load(), now = GetTickCount64();
+        if ((now < at || now - at <= 250) && jinBowSoundObject(obj)) { nBowNativeOut++; return 0; } }
+    const u32 playing = hPost(ev, obj, fl, cb, ck, n, ext, pid);
+    if (playing && bow_vr_audio::arrowLoop(ev) && obj && !ours(obj)) bowLoopInbox.publish(playing, obj, GetTickCount64());
+    return playing;
+}
 static std::atomic<u32> lastLight{0};   // 0.19.83 the last light whoosh played
 static void dropLastLight() {   // 0.19.83 (owner, v77: "the wrong sound is still playing in the light attacks - it's a loud thoosh"): hotkey thread, VR or flat
     const u32 id = lastLight.exchange(0); if (!id) { logf("HOTKEY Ctrl+Alt+Backspace: no light whoosh played yet"); return; }
@@ -22268,7 +25499,9 @@ static void init(const wchar_t *ini) {
     if (GetPrivateProfileStringW(L"gotvr", L"sound_swing_full_travel_cm", L"", b, 32, ini)) fullTravelCm = fmaxf(5.0f, fminf(200.0f, (float)_wtof(b)));   /* 0.22.33 (not written) */
     if (GetPrivateProfileStringW(L"gotvr", L"sound_swing_real_speed", L"", b, 32, ini)) realSpeed = fmaxf(0.5f, fminf(30.0f, (float)_wtof(b)));
     if (GetPrivateProfileStringW(L"gotvr", L"sound_swing_real_travel_cm", L"", b, 32, ini)) realTravelCm = fmaxf(0.0f, fminf(200.0f, (float)_wtof(b)));
-    MH_STATUS st = MH_ERROR_FUNCTION_NOT_FOUND; if (pe) { st = MH_CreateHook(pe, (void *)hPost, (void **)&oPost); if (st == MH_OK) st = MH_EnableHook(pe); } ok = st == MH_OK && pReg && pAct && pVol;
+    bowSoundOn = !g_playFlat && pReg && pAct && pVol && aud::setPos;
+    MH_STATUS st = MH_ERROR_FUNCTION_NOT_FOUND; if (pe) { st = MH_CreateHook(pe, (void *)(bowSoundOn ? hPostBow : hPost), (void **)&oPost); if (st == MH_OK) st = MH_EnableHook(pe); } ok = st == MH_OK && pReg && pAct && pVol;
+    logf("BOW SOUND: %s: nock, string tension and creak follow your hands, a burning arrow is heard while it is in your hand", bowSoundOn && ok ? "ON" : g_playFlat ? "OFF, not in the flat game" : !bowSoundOn ? "OFF, a Wwise export is missing" : "OFF, the sound hook is missing");
     logf("katana sounds: %s (Wwise PostEvent %s; the game's events - draw 0x%08x, sheathe 0x%08x, swing 0x%08x / heavy 0x%08x%s; swing volume full from %.1f m/s; learning %s)", ok ? (on ? "ON" : "off (sound_katana = 0)") : "OFF (a Wwise export is missing)", MH_StatusToString(st),
          evDraw.load(), evSheathe.load(), evSwing.load(), evSwingH.load(), (evDraw.load() && evSheathe.load() && evSwing.load()) ? "" : " - 0 = not learned yet", fullSpeed, learnOn ? "ON" : "off");
     logf("katana sounds: swing sets - light %d events, heavy %d (one at random per swing; %d dropped by ear)", nSet[0], nSet[1], nDrop); }
@@ -22502,7 +25735,7 @@ static support_grip::Grace adultSupportGap,trainingSupportGap;
 static draw_visual::Steering adultSteering;
 static float grip[2][3]; static int gripOk[2] = {0, 0}; static float squeeze[2] = {0, 0}, trigger[2] = {0, 0}, stick[2][2] = {{0, 0}, {0, 0}}; static u32 btns[2] = {0, 0};
 // Intent owns a coherent tracking-space sample, separate from the rendered blade.
-static atk::V3 intentHands[2],intentTip; static bool intentValid=false;
+static atk::V3 intentHands[2],intentTip,intentRoomHand; static bool intentValid=false;
 static float intentGripRotation[4]{},intentHeadRotation[4]{};
 static training_stroke::RoomBlade trainingRoomBlade;
 static float intentBasis[16]{}; static LONG intentRecenter=0;
@@ -22851,8 +26084,7 @@ static void load(const wchar_t *ini) {
     d(L"wipe_enter_cm", L"14"); d(L"wipe_leave_cm", L"22"); d(L"wipe_cross_deg", L"35");
     { wchar_t t[16]; GetPrivateProfileStringW(L"gotvr", L"wipe_enter_cm", L"14", t, 16, ini); g_wipeEnterCm = fmaxf(3.0f, fminf(40.0f, (float)_wtof(t))); GetPrivateProfileStringW(L"gotvr", L"wipe_leave_cm", L"22", t, 16, ini); g_wipeLeaveCm = fmaxf(g_wipeEnterCm + 2.0f, fminf(60.0f, (float)_wtof(t))); GetPrivateProfileStringW(L"gotvr", L"wipe_cross_deg", L"35", t, 16, ini); g_wipeCrossDeg = fmaxf(0.0f, fminf(85.0f, (float)_wtof(t))); }
     d(L"blade_wipe", L"1"); d(L"bow_gesture", L"1"); wipeOn = GetPrivateProfileIntW(L"gotvr", L"blade_wipe", 1, ini) != 0; vrin::bowGestCfg = GetPrivateProfileIntW(L"gotvr", L"bow_gesture", 1, ini) != 0 ? 1 : 0;   // 0.22.67
-    vrin::cleanFlickCfg=GetPrivateProfileIntW(L"gotvr",L"blade_flick",1,ini)!=0;
-    logf("BLADE: gestures enabled: elbow %s, wrist %s; bow %s",wipeOn?"on":"off",vrin::cleanFlickCfg.load()?"on":"off",vrin::bowGestCfg.load()?"on":"off"); }
+    logf("BLADE: gestures enabled: elbow %s; bow %s",wipeOn?"on":"off",vrin::bowGestCfg.load()?"on":"off"); }
 static int oilNow() { u8 *t = cbt::gtr::r6::pGhComboGet ? cbt::gtr::r6::pGhComboGet(g_base + cbt::gtr::r6::RVA_GH_COMBO) : nullptr; return t && readable(t + 8 + ITEM_OIL * 4, 4) ? *(int *)(t + 8 + ITEM_OIL * 4) : -1; }
 // 0.22.65 (review: the selection was only put back from first person - a cutscene / menu / flat switch inside the 2.8 s left Way of the Flame selected, so a
 // flat RB lit the blade instead of throwing a kunai): also called from the game tick, first person or not
@@ -23157,12 +26389,12 @@ static void pauseContext() {
     sys.pauseGeometry();
     lastTipOk=false;
     cbt::weightLag.have=false;
-    cbt::intent={};cbt::physicalPass={};cbt::physicalStroke=0;cbt::bladeContact={};vrin::guardButtonUntil=0;
+    cbt::contactSamples={};combat_style::oscillationAt=0;cbt::intent={};cbt::physicalPass={};cbt::defenseSampleStroke=0;cbt::physicalStroke=0;cbt::bladeContact={};vrin::guardButtonUntil=0;
     intentValid=false;chargeHaptics={};thrustIntent.reset();
     cbt::core.reset();
     cbt::wounded_contact::clear();
     cbt::fragments::clear();
-    cbt::qn=0;
+    cbt::qn=0;cbt::protected_plate::clear();
 }
 static u64 sceneSerial = 0;
 static void sceneBoundary(bool stow) {
@@ -23204,7 +26436,7 @@ static bool enterPhysicalRig() {
 }
 static void interruptTrainingGrip(){
     cbt::trainingNative::physicalIntent.interrupt(cbt::intent);
-    cbt::physicalStroke=0;thrustIntent.reset();
+    cbt::defenseSampleStroke=0;cbt::physicalStroke=0;thrustIntent.reset();
     ++cbt::trainingGuardGeneration;cbt::clashAtt=nullptr;cbt::clashAt=0;cbt::g_bAt=0;
 }
 // Keep assistance behind the result of this swing. Sending an automatic
@@ -23229,6 +26461,7 @@ static void afterSwingContact(const SwingAction& action,const float *hb);
 static void impactCue(int hr,bool heavy,bool two,int firstFeedbackContact,const float* hp,float hs,
                       bool hbOk,const float* hb,float u2,u64 nowA);
 static void combatFrame(bool bOk,const float *tipW,const float *guardW,const fing::Aff &swordModel,float dt,LONG sourceRecenter=-1) {
+    cbt::defenseSampleStroke=0;
     if(bOk){
         g_previousWipeBlade=g_recoilBlade;g_previousWipeSpace=g_wipePoseSpace;
         g_recoilBlade={fp::rigOwner(fp::node,fp::nJ),GetTickCount64(),
@@ -23255,9 +26488,10 @@ static void combatFrame(bool bOk,const float *tipW,const float *guardW,const fin
         bool physicalBladePose=fp::rigKind.load()!=634;
         if (hbOk) {
             const u64 gestureNow=GetTickCount64();
+            const bool trackedAdultCut=fp::rigKind.load()==655 && g_cfg.xr==4 && !g_playFlat &&
+                !g_flatRender.load() && !vrin::manualThird() && !g_mythStandoff.load() && intentValid;
             const auto gate=combat_contact::swingGate(gestureNow,g_drawnAt.load(),vrin::turnAt.load(),
-                vrin::cfg.turnSmooth!=0,fp::rigKind.load()==655 && g_cfg.xr==4 && !g_playFlat &&
-                !g_flatRender.load() && !vrin::manualThird() && !g_mythStandoff.load() && intentValid);
+                vrin::cfg.turnSmooth!=0,trackedAdultCut);
             const bool allowSwing=gate.observe;
             uint32_t ev=0;
             const bool childSample=fp::rigKind.load()==634;
@@ -23279,7 +26513,10 @@ static void combatFrame(bool bOk,const float *tipW,const float *guardW,const fin
                 const u64 chargeReleasedBefore=cbt::intent.releasedAt;
                 const u64 chargeBeganBefore=cbt::intent.chargeAt;
                 const u64 heavyUntilBefore=cbt::intent.heavyUntil;
-                ev=cbt::intent.step(nowA,intentTip,intentHands,two,trigger[1],cbt::acfg,allowSwing,stab.thrust);
+                if(trackedAdultCut && !childSample)
+                    cbt::contactSamples.sample(cbt::intent,nowA,intentTip,intentHands[1],allowSwing,gate.assist,
+                                               cbt::bladeQuery.stamp.sample);
+                ev=cbt::intent.step(nowA,intentTip,intentHands,two,trigger[1],cbt::acfg,allowSwing,stab.thrust,!combat_style::classic() && trackedAdultCut && !childSample);
                 const auto &motion=cbt::intent;
                 if (childSample) {
                     const bool recognized=(ev&atk::E_SWING)!=0;
@@ -23325,6 +26562,9 @@ static void combatFrame(bool bOk,const float *tipW,const float *guardW,const fin
                         (ev&atk::E_SWING)!=0,motion.armed,motion.lastSpeed<cbt::acfg.rearmSpeed,
                         motion.turns,static_cast<u64>(cbt::mcfg.rearmMs));
                     cbt::physicalStroke.store(stroke);
+                    if(ev&atk::E_SWING)cbt::lastRecognizedPhysical.store(stroke);
+                    cbt::physicalSampleAt.store(motion.lastNow);
+                    cbt::defenseSampleStroke.store(cbt::physicalPass.movingId(motion.motionAt,(ev&atk::E_SWING)!=0));
                 }
             }
             else if(fp::rigKind.load()==634)interruptTrainingGrip();
@@ -23340,13 +26580,41 @@ static void combatFrame(bool bOk,const float *tipW,const float *guardW,const fin
                 const u64 agoS = cbt::intent.lastNow >= cbt::intent.swingBeganAt ? cbt::intent.lastNow - cbt::intent.swingBeganAt : 0; g_lastSwingBeganTick = gtS - (agoS < 3000 ? agoS : 3000);
                 static bool toldClk = false; if (!toldClk) { toldClk = true; logf("CLOCKS: the swing tracker's clock reads %llu ms, GetTickCount64 %llu ms - %lld ms apart on this PC. The after-parry fresh test compared the two as one; it now uses the stroke's start on GetTickCount64's clock (this stroke began %llu ms ago; parry_fresh_window_ms %d)", (unsigned long long)cbt::intent.lastNow, (unsigned long long)gtS, (long long)cbt::intent.lastNow - (long long)gtS, (unsigned long long)agoS, cbt::g_freshMs); } };   // 0.19.15 Dance of Wrath; 0.19.20 the stumble rule
             const bool beganSwing=(ev & atk::E_SWING)!=0;
+            // Update on every tracked pose, including between recognitions.
+            // Never count contacts, eyes or duplicate render presents as turns.
+            auto& rhythm=cbt::contactSamples.rhythm;
+            const bool wasRepeating=rhythm.reason!=0;
+            if(trackedAdultCut && tracked && allowSwing && !prologue_targeting_game::exactLesson())
+                rhythm.update(nowA,cbt::bladeQuery.stamp.sample,intentTip,intentHands[1],
+                              beganSwing?cbt::physicalStroke.load():0,cbt::contactSamples.arcs,intentRoomHand);
+            else rhythm={};
+            const bool repeated=rhythm.active(nowA);
+            if(repeated){
+                rhythm.refuse(cbt::physicalStroke.load());
+                if(!wasRepeating){
+                    // A provisional clash from the last oscillation must
+                    // not promote a newly settled, stationary guard.
+                    cbt::clashAtt=nullptr;cbt::clashAt=0;cbt::clashSpd=0.f;
+                }
+            }
+            combat_style::oscillationAt.store(repeated?rhythm.tick:0,std::memory_order_relaxed);
+            if(wasRepeating!=repeated){
+                logf("SWORD MOTION: %s, rule %u, %d turns, %d starts in 1360 ms, pass %llu, hands %d",
+                     repeated?"repeated sweeps, no contact or guard":"clear",rhythm.reason,
+                     rhythm.count,rhythm.starts.recent(nowA,1360),(unsigned long long)cbt::physicalStroke.load(),two?2:1);
+            }
             // A real wooden-sword swing can start well outside the partner's reach.
             // Follow that same moving stroke until the physical blade identifies
             // its partner. Publishing the swing remains a one-frame event.
             const bool lessonApproach=!beganSwing && tracked && allowSwing && fp::rigKind.load()==634 &&
                 cbt::trainingNative::awaitingApproach(cbt::trainingNative::physicalIntent.stroke,cbt::intent.motionAt);
             earlyAdultBlade=beganSwing || lessonApproach;
-            if (beganSwing) { publishSwing(); if(gate.localOnly()) ++cbt::secTurnSwings; }
+            if (beganSwing) { publishSwing(); if(gate.localOnly()) ++cbt::secTurnSwings;
+                if(trackedAdultCut)
+                    logf("BLADE START: pass %llu sim %llu hands %d kind %d speed %.2f m/s local %d",
+                         (unsigned long long)cbt::physicalStroke.load(),(unsigned long long)g_simTicks.load(),
+                         two?2:1,cbt::intent.strikeKind(),cbt::intent.lastSpeed,int(gate.localOnly()));
+            }
             if (earlyAdultBlade) {
                 earlyResult=cbt::vrBlade(guardW,tipW,two,cbt::intent.strikeKind(),hp,&hs,&guardOwner,(float)cbt::gdw::cfg.pressMs);
             }
@@ -23469,6 +26737,9 @@ static void combatFrame(bool bOk,const float *tipW,const float *guardW,const fin
     } else { lastTipOk = false; cbt::weightLag.have = false; thrustIntent.reset(); }
 }
 static void afterSwingContact(const SwingAction& action,const float *hb){
+    // No sword assist or forced step for a rejected stroke. Leave tracking,
+    // audio, charged-state bookkeeping and native attack receipts alone.
+    if(cbt::contactSamples.rhythm.active(cbt::intent.lastNow))return;
     const auto& [gate,ev,guardOwner,lessonEpoch,beganSwing,lessonApproach,rising,
                  runIn,letGo,lsWindup,lsAttacked,ripBlocked,lsV]=action;
             const bool freshMotion=!beganSwing || !cbt::gdw::timedLight(cbt::intent.strikeKind()) ||
@@ -23523,7 +26794,8 @@ static void afterSwingContact(const SwingAction& action,const float *hb){
                             cbt::riposteStroke = cbt::physicalStroke.load(); cbt::raAtt = ra; cbt::raFrom = tr; cbt::raDue = tr + 450;
                             logf("katana: RIPOSTE step %.0f cm toward the enemy you just perfect-parried (%.0f cm away -> %.0f cm, %.0f deg off your view; swing %.1f m/s)", d, dist, dist - d, a, lsV); } } } }
             if (!ripDone && (ev & atk::E_SWING) && !rising && cbt::lungeOn && cbt::swingLungeCm > 0.0f && lsV >= cbt::swingLungeMinSpeed && lsAttacked && !g_mythStandoff.load()) { static u64 nAt = 0; if (nAt++ % 3 == 0) logf("katana: no lunge - an enemy near you is striking / in a combo, or you defended in the last 0.8 s (swing %.1f m/s; a first wind-up alone would allow it)", lsV); }   /* 0.22.234 diagnostic only */
-            if (!ripDone && (ev & atk::E_SWING) && !rising && mayStep && cbt::lungeOn && cbt::swingLungeCm > 0.0f && vrin::headYawOk.load() && lsV >= cbt::swingLungeMinSpeed && !lsAttacked && !g_mythStandoff.load()) {   // 0.18.72 the swing's step toward the enemy you face
+            if (!ripDone && (ev & atk::E_SWING) && !rising && mayStep &&
+                    !(cbt::gdw::timedLight(cbt::intent.strikeKind()) && cbt::contactSamples.arcs.suppress(cbt::intent.lastNow)) && cbt::lungeOn && cbt::swingLungeCm > 0.0f && vrin::headYawOk.load() && lsV >= cbt::swingLungeMinSpeed && !lsAttacked && !g_mythStandoff.load()) {   // 0.18.72 the swing's step toward the enemy you face
                 u64 lastSL = cbt::swingLastSL.load(); const u64 tl = GetTickCount64(); const float s = g_cfg.unitsPerM * 0.01f, hy = vrin::headYawNow.load();
                 if (tl - lastSL >= (u64)cbt::swingLungeCooldownMs && tl >= vrin::lungeUntil.load()) { int best = -1; float bestA = 1e9f, bestD = 0.0f, bestY = 0.0f;
                     const bool lesson=fp::rigKind.load()==634;
@@ -23550,6 +26822,24 @@ static void impactCue(int hr,bool heavy,bool two,int firstFeedbackContact,const 
             // 0.22.122 (owner: "Im still often getting no rumble feedback when I attack"): the hit's pulse is HELD (0.22.112) - a one-shot pulse is taken over from the
             // next frame by the game's own rumble level for that hand (the telegraph's attack, a block, a hit on Jin) and stopped when that level falls to nothing
             const bool feedbackTrial=g_feedbackTrial.load()&&!g_playFlat&&g_cfg.xr==4&&fp::rigKind.load()==655&&!vrin::manualThird();
+            if(!heavy && !childTouch && firstFeedbackContact>=0 && firstFeedbackContact<cbt::qn){
+                bool unresolved=true;
+                for(int k=firstFeedbackContact;k<cbt::qn;++k){
+                    const auto& hit=cbt::q[k];
+                    if((combat_style::classic() && !hit.intercept.guardProbe && !hit.intercept.risingProbe) ||
+                       !hit.intercept.actor || !hit.stroke || hit.shieldSlot || hit.kill ||
+                       hit.kind || hit.i<0 || hit.i>=cbt::NR || cbt::regGen[hit.i]!=hit.gen ||
+                       cbt::reg[hit.i]!=hit.intercept.actor){unresolved=false;break;}
+                }
+                if(unresolved){
+                    if(feedbackTrial && S)for(int k=firstFeedbackContact;k<cbt::qn;++k){
+                        const auto& hit=cbt::q[k];
+                        cbt::trialContacts.defer({hit.intercept.actor,fp::rigEpoch.load(),
+                                                  hit.stroke,hit.touchedAt,hit.gen},two);
+                    }
+                    return; // defense may still win. Never lunge retroactively.
+                }
+            }
             const auto cue=impact_feedback::contact(heavy,cbt::rumble,(u32)cbt::rumbleMs);
             const float amp=cue.amp;
             bool rightSent=false,leftSent=false;
@@ -23580,7 +26870,12 @@ static void impactCue(int hr,bool heavy,bool two,int firstFeedbackContact,const 
             }
             if (nr <= 40 || nr % 20 == 0) logf("HITFX: hit rumble #%llu, right %.2f for %u ms%s, right request %ld", (unsigned long long)nr, amp, cue.rightMs, two ? ", left hand too" : "", S&&(rightSent||immediateChildCue)?(long)S->hapPulseSeq[1]:0L);
             if (heavy) { cbt::intent.spend(); cbt::secHeavy++; }
-            if (cbt::lungeOn && hbOk && !cbt::wounded_contact::touched(cbt::physicalStroke.load()) && GetTickCount64() - cbt::swingStepAt > 500) { const float dx = hp[0] - hb[0], dy = hp[1] - hb[1], dist = sqrtf(dx * dx + dy * dy) * u2; const float d = cbt::intent.lunge(nowA, hs, dist, heavy, cbt::acfg);
+            bool liftingOnShield=false;
+            for(int k=firstFeedbackContact;k>=0 && k<cbt::qn;++k){
+                const auto& hit=cbt::q[k];
+                if(hit.shieldSlot && hit.plate.defensiveLift){liftingOnShield=true;break;}
+            }
+        if (!liftingOnShield && cbt::lungeOn && hbOk && !cbt::wounded_contact::touched(cbt::physicalStroke.load()) && GetTickCount64() - cbt::swingStepAt > 500) { const float dx = hp[0] - hb[0], dy = hp[1] - hb[1], dist = sqrtf(dx * dx + dy * dy) * u2; const float d = cbt::intent.lunge(nowA, hs, dist, heavy, cbt::acfg);
                 const int ti = d > 0.0f ? cbt::nearestTo(hp, 150.0f) : -1;   // 0.22.42 the enemy the blade met
                 if (d > 0.0f && (ti >= 0 || !cbt::lungeMode)) { cbt::stepToward(ti, atan2f(dy, dx) * 57.2957795f, d, dist - d); cbt::secLunges++; logf("katana: lunge %.0f cm toward the enemy (enemy %.0f cm away)", d, dist); }
                 else if (d > 0.0f) { cbt::nStepNoTarget++; logf("katana: no lunge - no enemy at the blade's contact (sword_lunge_mode 1)"); } }
@@ -23589,6 +26884,7 @@ static void impactCue(int hr,bool heavy,bool two,int firstFeedbackContact,const 
 }
 // Game thread, directly before the existing queued-hit consumer. There is
 // never a second query on a spectator view, frozen tick or generated frame.
+#include "blade_hitch_game.inc"
 static void finishBladeContact(){
     auto& w=cbt::bladeQuery;
     if(!w.staged)return;
@@ -23599,20 +26895,29 @@ static void finishBladeContact(){
     const bool fitted=posted && fp::bladePose.take(stamp,steel);
     static blade_contact::Stamp previous;
     static u64 resolved=0,fallback=0,discarded=0,lastLog=0;
+    static cbt::BladeTraceLog traceLog;
+    const bool began=response.action.beganSwing;
+    auto discard=[&](const char* reason){
+        cbt::core.breakPath();++discarded;
+        if(traceLog.take(w.stroke,w.time,began,cbt::BladeTraceLog::Discard))
+            logf("BLADE CHECK: pass %llu sim %llu discarded %s, posted %d fitted %d, hands %d",
+                 (unsigned long long)w.stroke,(unsigned long long)stamp.tick,reason,
+                 int(posted),int(fitted),w.two?2:1);
+    };
     const auto current=fp::rigOwner(fp::node,fp::nJ);
     if(!posted || !S || !stamp.primary(current,g_simTicks.load(),g_renderEpoch.load(),g_consumedLocalOrigin.load(),
           S->theaterRecenter,stamp.sample,g_freezeNow.load()!=0,g_zPhase.load()) ||
        vrin::manualThird() || g_playFlat || g_flatRender.load() || g_mythStandoff.load() ||
        activityBody() || !cbt::hitOn || !cbt::strikeOk || cbt::physicalStroke.load()!=w.stroke ||
        sys.state!=sword::S_DRAWN || prologue_targeting_game::exactLesson()) {
-        cbt::core.breakPath();++discarded;
+        discard(!posted?"unpublished":"state-or-owner");
         return;
     }
     if(!fitted)steel=w.published;
     melee::Edge edge;
     if(!w.range.fit(w.datum,w.tip,steel,fitted,edge) ||
        !(melee::len(melee::sub(edge.tip,edge.guard))>w.rules.bladeSkipCm)){
-        cbt::core.breakPath();++discarded;
+        discard("invalid-edge");
         return;
     }
     if(previous.valid() && (!previous.sameSpace(stamp) || stamp.tick!=previous.tick+1 ||
@@ -23627,21 +26932,40 @@ static void finishBladeContact(){
         const int i=w.index[n];
         if(i<0 || i>=cbt::NR || w.generation[n]!=cbt::regGen[i] ||
            !cbt::alive(cbt::reg[i]) || !cbt::hostile(i))continue;
+        if(w.targets[n].shield.item || w.targets[n].shieldPending)cbt::readHeldShield(w.targets[n],i);
         w.index[count]=i;w.targets[count++]=w.targets[n];
     }
     auto& core=cbt::core;
     const u32 slow0=core.tooSlow+core.tooShort;
-    melee::Hit h[4];float hp[3]{},hs=0;
+    melee::Hit h[melee::shapeLimit];float hp[3]{},hs=0;
     // Same tick and corrected edge as a live target, after rejecting stale
     // publishes, recentering and scene changes. Read history before step().
     cbt::wounded_contact::scan(w.time,w.body,w.datum,w.tip,w.two,w.rules,&edge);
-    const int nh=core.step(w.time,w.datum,w.tip,w.targets,count,w.rules,h,4,w.speed,&w.body,w.charged,&edge);
-    const int hr=cbt::judgeBlade(h,nh,slow0,w.targets,w.index,count,w.time,w.datum,w.tip,w.guard,w.velocity,
-        w.velocityOk,w.kind,w.two,0,false,w.charged,hp,&hs,&edge);
+    const bool trace=began || traceLog.active(w.stroke,w.time);
+    melee::BladeTrace nearest;
+    const cbt::BladeChecks before(core);
+    static BladeHitch bridge;
+    const int nh=bridge.step(w,stamp,edge,count,h,trace?&nearest:nullptr);
+    const bool replay=bridge.selected>=0;
+    const char* check=replay?"tracked-gap":nh?"candidate":!count?(w.count?"targets-changed":"no-target"):
+        nearest.shape<0?"no-sample":nearest.gap>0.f?"clear":before.reason(core);
+    const auto& contact=replay?bridge.trial.edges[bridge.trial.hn-1]:edge;
+    const int hr=cbt::judgeBlade(h,nh,slow0,w.targets,w.index,count,w.time,
+        replay?bridge.trial.hg[bridge.trial.hn-1]:w.datum,replay?contact.tip:w.tip,w.guard,replay?bridge.velocity:w.velocity,
+        replay||w.velocityOk,w.kind,w.two,0,false,w.charged,hp,&hs,&contact,
+        replay?&bridge.trial:nullptr,replay?bridge.at:0);
     const float hb[]={w.body.x,w.body.y,w.body.z};
     if(response.action.beganSwing)afterSwingContact(response.action,hb);
     impactCue(hr,response.heavy,w.two,response.first,hp,hs,true,hb,100.f/g_cfg.unitsPerM,response.now);
     if(fitted)++resolved;else ++fallback;
+    if(trace && traceLog.take(w.stroke,w.time,began,nh?cbt::BladeTraceLog::Proposal:
+            nearest.gap<=0.f?cbt::BladeTraceLog::Overlap:nearest.gap<=8.f?cbt::BladeTraceLog::Near:0u)){
+        const int j=nearest.shape>=0?w.index[nearest.shape]:-1;
+        logf("BLADE CHECK: pass %llu sim %llu +%llu ms | %d hand(s), %s world %d | %s shapes %d/%d candidates %d result %d | nearest %s gap %.2f cm, plate %d",
+             (unsigned long long)w.stroke,(unsigned long long)stamp.tick,(unsigned long long)(w.time-traceLog.start),
+             w.two?2:1,fitted?"mesh":"published",int(steel.wall),check,count,w.count,nh,hr,
+             j<0?"none":cbt::enemyLabel(cbt::reg[j]),j<0?-1.f:nearest.gap,int(nearest.plate));
+    }
     if(count && (response.action.beganSwing || nh) && w.time>=lastLog+1000){
         logf("BLADE SYNC: sim %llu pass %llu %s, %d hand(s), %.1f from guard, shift %.1f, world %d, shapes %d candidates %d result %d | fitted %llu published %llu skipped %llu",
              (unsigned long long)stamp.tick,(unsigned long long)w.stroke,fitted?"mesh":"published",
@@ -23783,7 +27107,7 @@ static void frame(fp::ArmPub &ap) {
     sys.sampleSupport(gripOk[0] && shade::gameplayNow() && !activityBody(),squeeze[0]);
     if(physicalBank.kind==634){trainingFrame(ap,shade::gameplayNow() && !g_flatRender.load(),activityBody());return;}
     float supportContactCm=0;
-    if(activityBody()){sys.interruptGrabs();flg::sys.cancel();carry::reset();ap.w[0]=ap.w[1]=0;lastTipOk=false;sys.trackingPaused=true;sys.prevTipOk=false;cbt::weightLag.have=false;cbt::intent={};cbt::physicalPass={};cbt::physicalStroke=0;cbt::bladeContact={};vrin::guardButtonUntil=0;thrustIntent.reset();cbt::core.reset();cbt::qn=0;return;}   // game thread, pair phase 0, first person active, after the controller poses (before ap is published)
+    if(activityBody()){sys.interruptGrabs();flg::sys.cancel();carry::reset();ap.w[0]=ap.w[1]=0;lastTipOk=false;sys.trackingPaused=true;sys.prevTipOk=false;cbt::weightLag.have=false;cbt::contactSamples={};combat_style::oscillationAt=0;cbt::intent={};cbt::physicalPass={};cbt::defenseSampleStroke=0;cbt::physicalStroke=0;cbt::bladeContact={};vrin::guardButtonUntil=0;thrustIntent.reset();cbt::core.reset();cbt::qn=0;cbt::protected_plate::clear();return;}   // game thread, pair phase 0, first person active, after the controller poses (before ap is published)
     const int pr = probeIdx.load();
     float W[16]; const bool kOk = fp::kGameRead(W, fp::node, fp::nJ, joint);
     // (0.18.27's left-trigger calibration removed in 0.18.28 - owner: "unbind the trigger from the temporary Ctrl+F10 binding"; Ctrl+F10 stays)
@@ -23954,6 +27278,15 @@ static void frame(fp::ArmPub &ap) {
        !vrin::manualThird() && !g_mythStandoff.load() && intentValid && gripOk[1] &&
        (ap.sourceGripMask&2) && ap.ok[1] && ap.sourceTime>0)
         cbt::bladeQuery.open(fp::rigOwner(fp::node,fp::nJ),ap.sourceTime,ap.sourceRecenter,cfg.guardCm*u);
+    const bool classicGrip=combat_style::classic();
+    if(!classicGrip || fp::rigKind.load()==655) {
+        // Physical hilt from the same draw and scale, limited by the saved
+        // defense setting. Never add the guard setback twice.
+        const float hilt=cfg.hiltCm>=5.f && cfg.hiltCm<=60.f?fminf(cfg.hiltCm,cbt::parryHiltCm)*u:0.f;
+        const u64 guardChain=cbt::publishAdultBlade(cbt::bladeQuery.stamp,guardW,dirW,cfg.guardCm*u,hilt);
+        if(!classicGrip)cbt::publishAdultParryMotion(cbt::bladeQuery.stamp,intentHands[1],intentTip,guardChain,
+                                                     ap.sourceGrip[1].p);
+    }
     combatFrame(bOk,tipW,guardW,Kd,dt,ap.sourceRecenter);
     // 0.18.33 (owner: "assign a hotkey so I can put my hand in the correct general area and you can capture it"): Ctrl+F5 captures your
     // RIGHT controller as it should hold the hilt, Ctrl+F6 your LEFT controller as it should hold the sheath. Press the key, then within
@@ -24014,6 +27347,19 @@ static void frame(fp::ArmPub &ap) {
     if (railOk) { if (railGoneAt && rgNow - railGoneAt > 30) { nRailBlips++; if (nRailBlips < 20 || nRailBlips % 100 == 0) logf("katana: the rail was missing %llu ms - the katana kept as it was (%llu times)", (unsigned long long)(rgNow - railGoneAt), nRailBlips); } railGoneAt = 0; }
     else if (!railGoneAt) railGoneAt = rgNow;
     flm::Out fo{};
+    // Keep a press edge even when the sword has no socket. With no
+    // competing hilt a fresh squeeze still takes the physical reins.
+    static bool riderClosed=true;
+    const bool riderInput=horseModeNow() && fp::reinsByHand() && shade::gameplayNow() &&
+        (vrin::reinGripOn.load(std::memory_order_relaxed) & ride_reins::RightGrip);
+    const bool riderPress=grab_zone::sample(riderClosed,gripOk[1] && ap.sourceTime>0,
+        squeeze[1],cfg.gripOn,cfg.gripOff,true).pressed;
+    if (!railOk && pr<0 && !carry::slide.loose && riderInput && riderPress &&
+        sys.state==sword::S_SHEATHED && !sys.onHilt && !vrin::bowHeld.load() && !vrin::thrHeld[1].load() &&
+        ride_reins::reachable(ride_reins::wristCm(vrin::rightWrist.load(std::memory_order_relaxed),rgNow))) {
+        vrin::thrKatanaFree=1; vrin::thrRightOnHilt=0;
+        vrin::rightReinOffer.store(ap.sourceTime,std::memory_order_release);
+    }
     if (!railOk || pr >= 0 || carry::slide.loose) { flg::sys.cancel(); sys.interruptGrabs(); }
     if (railOk && pr < 0) {
         sword::In in{}; for (int h = 0; h < 2; h++) { memcpy(in.hand[h], grip[h], 12); in.grip[h] = squeeze[h]; in.valid[h] = gripOk[h] != 0; }
@@ -24061,6 +27407,7 @@ static void frame(fp::ArmPub &ap) {
                     if (len > 1e-4f) { in.returnLeft[1][0] = -Fd[1]/len; in.returnLeft[1][1] = Fd[0]/len; }
                     if (in.outOk) { const float t = oh.turnDeg / 57.2957795f, c2 = cosf(t), s2 = sinf(t); in.outDir2[0] = in.outDir[0] * c2 - in.outDir[1] * s2; in.outDir2[1] = in.outDir[0] * s2 + in.outDir[1] * c2; in.outDir2[2] = in.outDir[2]; in.outOk2 = true; } } } }
         in.bladeOk = bOk; memcpy(in.tip, tipW, 12); memcpy(in.dir, dirW, 12); in.armExt = fp::armExt[1].load(); in.keepInHand = (mth::soState == 1 && mth::soReleased) || g_ghOn.load() != 0;   /* 0.22.64 Ghost Stance: the katana stays in your hand */
+        float rightReinCm = ride_reins::FarCm;
         {   // 0.19.59 the bow: it may be taken while first person runs, in gameplay, the katana in its sheath and not in your hand, no standoff;
             // while it is held the katana is left alone (the sheath and the hilt are not taken)
             const bool bowOk = fp::activeNow && shade::gameplayNow() && sys.state == sword::S_SHEATHED && !sys.onHilt && !g_mythStandoff.load() && !g_playFlat && !g_ghOn.load(); vrin::bowAllowed = bowOk ? 1 : 0;
@@ -24077,7 +27424,17 @@ static void frame(fp::ArmPub &ap) {
             } else { fp::stanceFight=0; stanceEncounter={}; }
             vrin::thrKatanaFree = sys.state == sword::S_SHEATHED && !sys.onHilt ? 1 : 0; vrin::thrRightOnHilt = sys.onHilt ? 1 : 0;
             vrin::thrLeftFree = !sys.onSheath && !twoHand ? 1 : 0;   // 0.22.58 (owner: "both hands can grab kunai / any throwable"): the left hand takes one when it holds neither the sheath nor the hilt
-            if (vrin::thrHeld[1].load()) in.noGrab = true; if (vrin::thrHeld[0].load()) in.leftBusy = true; }
+            if (vrin::thrHeld[1].load()) in.noGrab = true; if (vrin::thrHeld[0].load()) in.leftBusy = true;
+            // Resolve at the current hilt segment/custom target, inside the
+            // ordinary grab step. Never compare with the previous dHilt.
+            if (riderInput && sys.state==sword::S_SHEATHED && !sys.onHilt) {
+                rightReinCm=ride_reins::wristCm(vrin::rightWrist.load(std::memory_order_relaxed),rgNow);
+                const float direct=(!carry::held && cfg.hiltZone.enabled()) ? cfg.hiltZone.radiusCm : hiltBase;
+                in.hiltPriorityCm=ride_reins::hiltLimitCm(rightReinCm,direct);
+                // If the pad missed a release, do not turn its old hold
+                // into a second pickup on the way across the hip.
+                if ((fp::reinHeldMask(rgNow)&2) && !riderPress) in.noGrab=true;
+            } }
         { const int jmT = g_jinMode.load(); in.noDraw = jmT == 4 || jmT == 18;   /* 0.19.57 (owner: "make sure the player can't pull out their sword when on ropes/logs") */
               static bool told = false; if (in.noDraw && sys.onHilt && sys.state == sword::S_SHEATHED) { if (!told) { told = true; logf("katana: no draw on a beam / log / rope (Jin's mode %d) - the blade stays in", jmT); } } else if (!in.noDraw) told = false; } { static u64 m17At = 0; if (g_jinMode.load() == 17) m17At = GetTickCount64(); in.noSheath = (m17At && GetTickCount64() - m17At < 700) || g_ghOn.load() != 0;
               // 30 Nov (owner: the mouth took his blade twice in a fight - 1438 ms after the last RECOGNISED swing start but in the tick his blade met an enemy's weapon at
@@ -24145,6 +27502,16 @@ static void frame(fp::ArmPub &ap) {
             // The pad mapper may run again before the next body update.
             if (sys.onHilt) { vrin::thrKatanaFree=0; vrin::thrRightOnHilt=1; vrin::bowAllowed=0; }
         }
+        if (o.yieldedGrip && ap.sourceTime>0 && !sys.onHilt && sys.state==sword::S_SHEATHED &&
+            !vrin::bowHeld.load() && !vrin::thrHeld[1].load()) {
+            vrin::rightReinOffer.store(ap.sourceTime,std::memory_order_release);
+        }
+        if (ride_reins::reachable(rightReinCm) && (o.yieldedGrip || (!hh0 && sys.onHilt))) {
+            static unsigned reports=0;
+            if (++reports<=40) logf("controls: mounted grip -> %s | reins %.1f cm, hilt %.1f cm, direct limit %.1f cm, speed %.2f m/s",
+                sys.onHilt?"hilt":"reins",rightReinCm,sys.dHilt,in.hiltPriorityCm,fp::speedMs.load());
+        }
+
         if(shade::gameplayNow()){carry::physics(in,carry::held?carry::nativeSource:nativeSf,dt);if(!carry::caughtThisFrame)carry::limitExposure(st0,beforeSlideCm,o);carry::finishSlideHaptics(dt);} else carry::slideHap.clear();
         {   // 30 Nov what the mouth did, in words (owner: "why?"). One line when the blade is taken (where, how it came in); one line for a pass at the mouth that was
             // NOT taken - a refusal by a rule, or the closest it got to either place. A pass = the tip close to a mouth and moving in; told when it ends. 300 lines a run.
@@ -24200,7 +27567,12 @@ static void frame(fp::ArmPub &ap) {
         if (g_moveTraceOn.load()) {   // 29 Nov move_trace.h (owner: "my movement was still locked sometimes"; "ADD A TRACE FOR THREE"). It reads; it changes nothing.
             static move_trace::Win mw; static int mtPrev = sword::S_SHEATHED; static u64 mtChord = 0, seenScene = 0; const u64 nw = GetTickCount64();
             if (seenScene != sceneSerial) { seenScene = sceneSerial; mtPrev = sys.state; mtChord = g_drawChordAt.load(); mw.close(); }
-            auto finish = [&]() { const move_trace::Summary r = mw.sum(); mw.close(); if (r.pushedMs < 200 && !r.longestMs) return;
+            auto finish = [&]() { const move_trace::Summary r = mw.sum(); const move_trace::Drift dr = mw.drift(); mw.close();
+                static int driftLines = 0;
+                if (dr.longestMs >= 150 && dr.i0 >= 0 && driftLines < 60) { ++driftLines; const auto &a = mw.s[dr.i0];
+                    logf("MOVE TRACE DRIFT: after the %s your stick and the mod's were at rest, yet Jin moved at up to %.2f m/s for %u ms (+%u ms) - mode %d, action %016llx launched %u ms before, stopped %u, the game's own move request %.2f, walking state kept %u ms ago, leftover walks stopped %llu",
+                        mw.what, dr.speed, dr.longestMs, dr.from, a.mode, (unsigned long long)a.action, a.actionAge, unsigned(a.actionStopped), a.req, a.retained, (unsigned long long)cbt::gtr::nKeptWalkStops.load()); }
+                if (r.pushedMs < 200 && !r.longestMs) return;
                 const u32 span = r.samples > 0 ? mw.s[r.samples - 1].t : 0;
                 logf("MOVE TRACE: after the %s (%u ticks over %u ms) - the stick was pushed %u ms; of that Jin stood (under 0.3 m/s with the stick already pushed 0.2 s) %u ms, the longest stretch %u ms (+%u to +%u ms)%s", mw.what, (unsigned)r.samples, (unsigned)span, (unsigned)r.pushedMs, (unsigned)r.heldMs, (unsigned)r.longestMs, (unsigned)r.from, (unsigned)r.to, r.longestMs >= 300 ? " - HELD, the ticks follow" : "");
                 // At ~31 pairs/sec the reported combined stop lasted only two
@@ -24244,7 +27616,8 @@ static void frame(fp::ArmPub &ap) {
             const u64 ch = g_drawChordAt.load(); const char *ev = nullptr;
             if (sys.state != mtPrev && sys.state == sword::S_DRAWN) ev = "draw";
             else if (sys.state != mtPrev && sys.state == sword::S_SHEATHED && (mtPrev == sword::S_DRAWN || mtPrev == sword::S_SHEATHING)) ev = "sheathe";   // not a blade pushed back in before it was out
-            else if (ch != mtChord && ch && !mw.on) ev = "sword request the mod sent the game";   // inside an open window its ticks show it (sword request playing)
+            else if (ch != mtChord && ch && !mw.coversRecovery(nw)) ev = "sword request the mod sent the game";   // Keep the full native redraw in the trace even after a late auto-stow.
+            { static bool bowWas = false; const bool bowIs = vrin::bowHeld.load() != 0; if (bowWas && !bowIs && !ev && !mw.coversRecovery(nw)) ev = "bow let go"; bowWas = bowIs; }
             static u64 tracedParry=0;
             const u64 parryTick=cbt::nativeTurnMeleeAt.load();
             if(parryTick && parryTick!=tracedParry && combat_policy::recent(nw,parryTick,100)){
@@ -24272,9 +27645,8 @@ static void frame(fp::ArmPub &ap) {
                 }
                 s.actionStopped=g_jinActStopAt.load()!=0;
                 mw.add(nw, s); } }
-        {   // 0.18.77 (owner: "have an invisible snap turn whenever the player draws or sheathes their sword to fix the movement bug for now, it keeps
-            // happening"): the start-up turn kick (right stick left / right under a still view - what a snap turn does to the game camera, the view
-            // itself does not move) 0.7 s after the katana is out of the sheath and after it is home again
+        {   // Keep the movement reference current. A physical draw/stow is not a turn:
+            // the old delayed +/-0.60 stick pulses visibly steered a stationary player.
             static int prevSt = sword::S_SHEATHED; static u64 seenScene=0;
             if(seenScene!=sceneSerial){seenScene=sceneSerial;prevSt=sword::S_SHEATHED;vrin::kickAt=0;}
             const int ns = sys.state;
@@ -24283,7 +27655,8 @@ static void frame(fp::ArmPub &ap) {
                 const u64 n = ++cbt::nStepSheathStop; logf("katana: the step toward an enemy is stopped - it began %llu ms before you let the katana go back into its sheath (%llu so far; sword_lunge_let_go 1)", (unsigned long long)(GetTickCount64() - cbt::swingStepAt), (unsigned long long)n);
                 vrin::lungeUntil = 0; vrin::lungeMag = 1.0f; cbt::stepUntil = 0; cbt::stepTgt = nullptr; cbt::stepTgtI = -1; }
             if (!(carry::held && !sys.onHilt && prevSt==sword::S_DRAWING && ns==sword::S_SHEATHED) && ns != prevSt && (ns == sword::S_DRAWN || ns == sword::S_SHEATHED) && (prevSt == sword::S_DRAWING || prevSt == sword::S_SHEATHING || prevSt == sword::S_DRAWN || prevSt == sword::S_SHEATHED)) {
-                vrin::kickAt = vrin::nowMs() + 700; logf("katana: %s - an invisible snap turn in 0.7 s (the movement-direction fix)", ns == sword::S_DRAWN ? "drawn" : "sheathed"); }
+                vrin::moveCapture(30);
+                logf("katana: %s - movement reference refreshed without a stick turn", ns == sword::S_DRAWN ? "drawn" : "sheathed"); }
             prevSt = ns; }
         if (sys.state == sword::S_DRAWN && bOk) { const float sc = sys.tipPerp + fmaxf(0.0f, sys.tipAx - cfg.sheathOutCm) + fmaxf(0.0f, -cfg.sheathInWinCm - sys.tipAx) + 0.3f * fmaxf(0.0f, sys.tipDeg - cfg.sheathDeg); if (sc < secTipBest) { secTipBest = sc; secTipA = sys.tipAx; secTipP = sys.tipPerp; secTipD = sys.tipDeg; } }   // 0.18.41 the closest the tip came to being taken, per second
         if (sys.onHilt || sys.state == sword::S_DRAWN || sys.state == sword::S_SHEATHING) sys.hiltT = sword::Sys::rightT(cfg);   // live (Ctrl+PageUp / PageDown)
@@ -24489,7 +27862,7 @@ static void frame(fp::ArmPub &ap) {
             // reaction), its pose is masked and it is put away again (hidden, silent) once no enemy attack has wound up for 1.5 s
             static u64 gdSince = 0; if (gd) { if (!gdSince) gdSince = nw; const u64 mu = nw + 200; if (fp::maskUntil.load() < mu) fp::maskUntil = mu; } else gdSince = 0;
             u64 la = 0; int lk = -1; const bool attacked = cbt::gtr::lastAttacker(1500, &la, &lk) != nullptr;
-            if (gd && gdSince && combat_policy::idleForHiddenSword(fp::speedMs.load(), vrin::stickMag.load()) && nw - gdSince > 1200 && !attacked && !g_ghOn.load() /* 0.22.64 not in Ghost Stance: the game drew it for the stance */ && nw - lastChord > 2500 && nw - g_drawChordAt.load() > 2500) { vrin::requestChord(vrin::XB_RIGHT | vrin::OX_RSR); lastChord = nw; g_drawChordAt = nw; fp::maskUntil = nw + 3500; nNgdSheathe++;
+            if (gd && gdSince && combat_policy::idleForHiddenSword(fp::speedMs.load(), vrin::stickMag.load()) && nw - gdSince > 1200 && !attacked && !g_ghOn.load() /* 0.22.64 not in Ghost Stance: the game drew it for the stance */ && nw - lastChord > 2500 && nw - g_drawChordAt.load() > 2500) { g_physicalSheathRequestAt=nw; vrin::requestChord(vrin::XB_RIGHT | vrin::OX_RSR); lastChord = nw; g_drawChordAt = nw; fp::maskUntil = nw + 3500; nNgdSheathe++;
                 const u64 mu = nw + 1600; if (g_muteJinUntil.load() < mu) g_muteJinUntil = mu; logf("katana: the game drew its sword by itself (a block / parry reaction, %.1f s ago) - put away again, hidden and silent (%llu so far)", (nw - gdSince) / 1000.0, (unsigned long long)nNgdSheathe); }
             fp::maskStance = gd ? 1 : 0; }
         else if (useGameBlade && gameBladeJ >= 0 && railOk && fp::parkOk) {
@@ -24547,7 +27920,7 @@ static void frame(fp::ArmPub &ap) {
             if (gd) vrin::drawnSeenAt = nw;   /* 0.19.63 the view holds against the game camera's strafe follow */
             { static u64 lastKeep = 0, keepTapAt = 0; static float keepTapYaw = 0.0f, keepTapView = 0.0f; bool due = false;
               const int keepMs = keepTapMs(keepDrawnMs, g_keepOverride.load(), g_stowBlock.load() && g_stowHooked.load());   /* 0.22.29 no guard tap while the put-away is blocked */
-              if (keepMs > 0 && sys.state == sword::S_DRAWN && gd) { const u64 since = nw - lastKeep; due = since >= (u64)keepMs;
+              if (keepMs > 0 && sys.state == sword::S_DRAWN && gd && !combat_style::oscillating(cbt::qpcMs())) { const u64 since = nw - lastKeep; due = since >= (u64)keepMs;
                   // 0.18.72: a guard tap just as an enemy's blow lands is the game's PARRY (a "parry" with the katana held still). With an enemy
                   // within 4 m the tap is taken EARLY, right after a blow on Jin (60-400 ms after it - the next blow of a combo is further off),
                   // which restarts the timer - so the deadline tap (session 23: the game put the sword away mid-fight) is rarely needed in a fight
@@ -24988,9 +28361,44 @@ static float pouchSolveSpeed(ThrowScope &v,float speed,float gravity,const float
     v.seconds=f.seconds;
     return chord;
 }
+// Only during a physical player's committed arrow. The native short input
+// is a release command, not the time spent drawing. Its quick-shot speed
+// must not be multiplied by the physical draw a second time.
+struct ArrowSolve {
+    u8 *projectile, *owner, *target;
+    bool used=false;
+    float base(float speed,const u8 *point) const {
+        if (used || !point || point!=target || !owner || !projectile ||
+            *(u8 **)(projectile+0x5A0)!=owner || !(speed>=4900.f && speed<13000.f) ||
+            *(float *)(projectile+0x650)!=speed) return speed;
+        // The arrow constructor copies its nominal launch speed from the
+        // ammo definition (+28 -> +348) to +650. The stock half/long bow
+        // curve peaks at 13000 cm/s. Room scaling is not a game speed.
+        const u8 *def=*(u8 **)(projectile+0x28);
+        float nominal=0;
+        if(def && readable(def,0x34C)) memcpy(&nominal,def+0x348,4);
+        if (!(nominal>=12500.f && nominal<=13500.f)) nominal=13000.f;
+        return fmaxf(speed,nominal);
+    }
+};
+static thread_local ArrowSolve *arrowScope=nullptr;
 static u8 solveFromHand(float speed, float gravity, const float *from,u8 *target,u8 *out) {
     alignas(16) float actual[4]{};
     auto *scope=launchScope;
+    if (!scope && arrowScope && __builtin_return_address(0)==g_base+GV_RVA(0x873070)+0x2C5 && out) {
+        auto &a=*arrowScope;
+        const float base=a.base(speed,target);
+        if (base>speed) {
+            // The existing post-solve draw curve applies unchanged, to both
+            // the velocity and its in-flight copy. Never change the template.
+            a.used=true;
+            const u8 ok=originalSolve(base,gravity,from,target,out);
+            if (ok) *(float *)(a.projectile+0x650)=base;
+            static int reports=0;
+            if (reports++<32) logf("BOW: release solver %.1f -> %.1f m/s before draw curve, ok %u",speed*.01f,base*.01f,(unsigned)ok);
+            return ok;
+        }
+    }
     if (!scope || __builtin_return_address(0)!=g_base+GV_RVA(0x873070)+0x2C5 ||
         !launchOrigin(*scope,target,actual))
         return originalSolve(speed,gravity,from,target,out);
@@ -25106,7 +28514,10 @@ static void hAim(u8 *self, u8 *proj, u8 *target) {
     float pp[3] = {0, 0, 0}, hp[3]; u8 *hero = fp::heroPtr(); const float s = g_cfg.unitsPerM * 0.01f;
     if (want) want = hero && cbt::rdF3(hero, hp) && posOf(proj, pp) && (pp[0] - hp[0]) * (pp[0] - hp[0]) + (pp[1] - hp[1]) * (pp[1] - hp[1]) + (pp[2] - hp[2]) * (pp[2] - hp[2]) < (400.0f * s) * (400.0f * s);
     float dirW[3], posW[3];
-    if (want) { const bool rel = shot && now - shot < 600; float dr[3], hand[3]; for (int k = 0; k < 3; k++) { dr[k] = rel ? vrin::bowShotDir[k].load() : vrin::bowAim[k].load(); hand[k] = vrin::bowHandPos[k].load(); }
+    const bool physical=want && shot && vrin::bowReleaseAt.load()==shot &&
+        bow::ownDrawShot(now,shot,vrin::bowGameShotAt.load(),vrin::blowgunOn.load()!=0) &&
+        readable(proj,0x654) && *(u64*)proj==(u64)(g_base+GV_RVA(0x1262760));
+    if (want) { const bool rel = shot && now - shot < 600; float dr[3], hand[3]; for (int k = 0; k < 3; k++) { dr[k] = rel ? vrin::bowShotDir[k].load() : vrin::bowAim[k].load(); hand[k] = physical ? vrin::bowReleaseHand[k].load() : vrin::bowHandPos[k].load(); }
         want = wmap::dirToWorld(dr, dirW) && wmap::toWorld(hand, posW); }
     if (want && !(shot && now - shot < 600) && vrin::bowArrowSt.load() == bow::A_NOCKED) { vrin::bowGameShotAt = now; logf("BOW AIM: the game launched the arrow by itself while it was still drawn (held too long) - it is gone from your string"); }   // 0.22.27
     if (!want) { nSkip++; static int t0 = 0; if (g_cfg.xr == 4 && t0++ < 10) logf("BOW AIM: AIM_AT_TARGET on %p left to the game (not your bow's shot here, off the game thread, or far from Jin)", (void *)proj); oAim(self, proj, target); return; }
@@ -25120,14 +28531,22 @@ static void hAim(u8 *self, u8 *proj, u8 *target) {
     // arrow up to carry to that distance, and that distance is the distance of what the CAMERA (your head) points at, not your bow: 23 of the 65 were
     // "80 m", and those passed over anything nearer). The distance is now always bow_zero_m (25 m): the arrow leaves along your bow's line - within
     // 5 cm of it out to 25 m at a full draw - at whatever the reticle is on. bow_zero_m 0 = the game's own distance again.
-    float gameDist = 0.0f; u8 *mine = ownTarget(orig, posW, dirW, dist, oty, g_bowZeroM > 0.0f ? g_bowZeroM * 100.0f * s : -1.0f, &gameDist);
-    { static int tz = 0; if (g_bowZeroM > 0.0f && tz++ < 60) logf("BOW AIM: the arrow leaves along your bow's line (sighted in at %.0f m, bow_zero_m) - the game's own aim distance, %.0f m, is not used", g_bowZeroM, gameDist / (100.0f * s)); }
+    // Only a fresh player arrow is zeroed nearer on a weak draw. Preserve the configured zero on full draws,
+    // darts and automatic shots. Direction, shot type and speed are unchanged.
+    const float zeroM = bow::zeroForDraw(g_bowZeroM, vrin::bowShotDraw.load(), bow::ownDrawShot(now, shot, vrin::bowGameShotAt.load(), vrin::blowgunOn.load() != 0));
+    float gameDist = 0.0f; u8 *mine = ownTarget(orig, posW, dirW, dist, oty, zeroM > 0.0f ? zeroM * 100.0f * s : -1.0f, &gameDist);
+    { static int tz = 0; if (zeroM > 0.0f && tz++ < 60) logf("BOW AIM: the arrow leaves along your bow's line (sighted in at %.0f m, bow_zero_m) - the game's own aim distance, %.0f m, is not used", zeroM, gameDist / (100.0f * s)); }
     { static int tp = 0; if (tp++ < 20 && readable(proj, 0x190)) logf("BOW AIM: the projectile %p: vtable rva 0x%llx (%s), parent %p (Jin %p), joint %d, on a joint %d, made at the ammo constructor %d",
           (void *)proj, (unsigned long long)(*(u64 *)proj - (u64)g_base), fp::nock::isAmmo(proj) ? "an arrow class we catch" : "NOT a caught arrow class", *(void **)(proj + 0x38), (void *)hero, *(int *)(proj + 0xF0), (int)*(u8 *)(proj + 0xF4),
           [&] { for (u8 *x : fp::nock::ring) if (x == proj) return 1; return 0; }()); }
     float save[16]; memcpy(save, cam + 0x140, 64); float *w = (float *)(cam + 0x140); const float hmd[3] = {w[0], w[1], w[2]};
     w[0] = dirW[0]; w[1] = dirW[1]; w[2] = dirW[2]; w[12] = posW[0]; w[13] = posW[1]; w[14] = posW[2];
-    oAim(self, proj, mine); { static int t2 = 0; if (t2++ < 40) logf("BOW AIM: the target %p (type %d) replaced by a point on your bow's line %.0f m out", (void *)orig, oty, dist / (100.0f * s)); }
+    ArrowSolve release{proj,hero,mine};
+    auto *previous=arrowScope;
+    arrowScope=physical ? &release : nullptr;
+    oAim(self, proj, mine);
+    arrowScope=previous;
+    { static int t2 = 0; if (t2++ < 40) logf("BOW AIM: the target %p (type %d) replaced by a point on your bow's line %.0f m out", (void *)orig, oty, dist / (100.0f * s)); }
     memcpy(cam + 0x140, save, 64); nSwap++;
     trkL0 = 0.0f; if (g_bowPowerByDraw && shot && now - shot < 600 && !(vrin::bowGameShotAt.load() && now - vrin::bowGameShotAt.load() < 600)) {   // 0.22.33 the power from your draw
         const float f = powerFor(vrin::bowShotDraw.load(), g_bowPowerMin, g_bowPowerCurve);
@@ -25168,6 +28587,7 @@ static void tick() {   // game thread: 100-400 ms after the launch, where the ar
     trkL0 = 0.0f;
     trk.on = false; }
 }
+#include "hud_ranged_v2.h"   // the optional display overlays' publisher (display_tail)
 // 0.22.89 THE KUNAI'S MODEL (owner: "Can you not just instantiate a kunai ??", "we really need these models"; the launched-still stand-in is a class-258
 // spin-blur card that never took the hand's orientation). Research 0.22.89 (BUGLOG, flat): the customization mods' own call - SetEntityAsset 0xB16410(Jin's
 // asset manager Jin + 0x9C8, refId 0x34 = ThrowingDaggerMongol, key -1) - gives Jin a CGadget (vtable 0x11F6C90, template slot 52, parent Jin, joint -1)
@@ -27070,7 +30490,10 @@ static void stock(u64 now) { if (!invOk) return; u8 *t = ((u8 *(*)(u8 *))(void *
     if (was != n) { static int c = 0; if (c++ < 60) logf("THROW KUNAI: %d kunai in stock%s", n, n == 0 ? " - none to take until you get more" : ""); } }
 static void install() {   // VR only: every call checked first - fails closed (game mode)
     if (g_playFlat) return;
-    logf("THROW: aimed release final position hook %s", bowaim::installThrowOrigin() ? "ready" : "unavailable");
+    const bool solveReady=bowaim::installThrowOrigin();
+    logf("THROW: aimed release final position hook %s",solveReady ? "ready":"unavailable");
+    vrin::releaseSolveReady=solveReady && bowaim::oAim && g_bowStringFollow && g_bowFreezeAnim;
+    logf("BOW: physical string with release-only RT %s",vrin::releaseSolveReady.load()?"ready":"off (native draw)");
     logf("THROW: quick item pre-visual correction %s",installVisible()?"ready":"unavailable");
     logf("THROW: sticky free flight %s",installFlight()?"ready":"unavailable");
     static const Sig si{"Inv_Data (0x523D00)", GV_RVA(0x523D00), "40 53 48 83 EC 20 48 8B D9 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 84 C0 74 0D 48 8D 83 18 2F 00 00"};
@@ -27616,8 +31039,10 @@ template<class Compose> static void publishTrackedBody(const FramePkt &pk,const 
                         &&(hd[1].poseValid&21u)==21u;
                     if(swd::intentValid){
                         const LONG rc=S->theaterRecenter;
-                        if(rc!=swd::intentRecenter){swd::intentRecenter=rc;cbt::intent={};cbt::physicalPass={};cbt::physicalStroke=0;cbt::bladeContact={};vrin::guardButtonUntil=0;swd::chargeHaptics={};swd::thrustIntent.reset();}
+                        if(rc!=swd::intentRecenter){swd::intentRecenter=rc;cbt::contactSamples={};combat_style::oscillationAt=0;cbt::intent={};cbt::physicalPass={};cbt::defenseSampleStroke=0;cbt::physicalStroke=0;cbt::bladeContact={};vrin::guardButtonUntil=0;swd::chargeHaptics={};swd::thrustIntent.reset();}
                         for(int h=0;h<2;h++)swd::intentHands[h]=atk::relativeGrip(hd[h].grip.p,pk.tracking.head.p);
+                        const float roomOrigin[3]{};
+                        swd::intentRoomHand=atk::relativeGrip(hd[1].grip.p,roomOrigin);
                         memcpy(swd::intentGripRotation,hd[1].grip.q,sizeof swd::intentGripRotation);
                         memcpy(swd::intentHeadRotation,pk.tracking.head.q,sizeof swd::intentHeadRotation);
                         swd::intentTip=atk::relativeTip(hd[1].grip.p,hd[1].grip.q,pk.tracking.head.p,swd::gestureLengthCm());
@@ -27634,8 +31059,9 @@ template<class Compose> static void publishTrackedBody(const FramePkt &pk,const 
                         ap.bodyView.recenter=S->theaterRecenter;
                         const float *sampleRoot=earlyRoot;
                         bool paired=earlyPaired;
-                        if(fp::walkingEyeOwner() && readable(fp::node+0x150,64)){
-                            ap.bodyView.walkingAt=nowMs;
+                        ap.bodyView.mounted=fp::mountedEyeOwner();
+                        if((ap.bodyView.mounted || fp::walkingEyeOwner()) && readable(fp::node+0x150,64)){
+                            ap.bodyView.relativeAt=nowMs;
                             if(!sampleRoot){
                                 sampleRoot=(const float*)(fp::node+0x150)+12;
                                 ap.bodyView.fromLateCamera=true;
@@ -27747,7 +31173,7 @@ template<class Compose> static void publishTrackedBody(const FramePkt &pk,const 
                             const float om = 3.9f / fmaxf(0.02f, g_fp.fingerTween);
                             fing::spring(gS[h], gV[h], gt, om, dq); fing::spring(tS[h], tV[h], ttc, 3.9f / fmaxf(0.02f, g_fp.indexTween), dq); /* 0.18.31 the index (trigger / its touch) on its own, faster tween */ fing::spring(thS[h], thV[h], tht, om, dq);   // 0.18.41: the thumb's spring had been swallowed by that comment since 0.18.31 (owner: "the thumb pose is not responding to my thumb on the sticks")
                             (void)dt;
-                            if (const int rp = fp::reinPlan(); (rp & 8) || ((rp & 1) && h == 0)) { gS[h] = 1.0f; tS[h] = 1.0f; thS[h] = 1.0f; gV[h] = tV[h] = thV[h] = 0.0f; }   // 0.22.52 riding: fists; 0.22.237 the left hand only - it holds the reins (reinPlan)
+                            if (const int rp = fp::reinPlan(); (rp & 8) || (rp & (h ? ride_reins::RightHolds : 1))) { gS[h] = 1.0f; tS[h] = 1.0f; thS[h] = 1.0f; gV[h] = tV[h] = thV[h] = 0.0f; }   // 0.22.52 riding: fists; 0.22.237 the left hand only - it holds the reins (reinPlan); ride_grip_reins: the hands that took them
                             ap.grip[h] = gS[h]; ap.trig[h] = tS[h]; ap.thumbC[h] = thS[h]; fp::fingCurlOut[h] = gS[h]; fp::thumbOut[h] = thS[h];
                         }
                     }
@@ -28143,6 +31569,16 @@ static bool prepareHaikuShot(u32 nextFrame,bool nativePair){
     return true;
 }
 static scene_transition::CinematicYaw cinematicYaw; // game thread, including activity ticks without a VR render
+// After a point's dialogue the native investigation waits for CAM-A's
+// vertical FOV to return to its authored lens before it accepts look input
+// again (Nov build 8CF24A..8CF276, state 3, no timeout). The widened
+// visibility angle can never satisfy that test. Preserve the game's changing
+// scalar throughout a confirmed investigation. Projection and the widened
+// culling tangents are still supplied separately for each eye below.
+static float scoutCameraFov(float authored,float coverage,bool flat) {
+    return !flat && !g_playFlat && vrin::scoutUse() && !g_mythStandoff.load() &&
+           !g_gameCamView.load() ? authored : coverage;
+}
 static void hSlot43(void *cam) {
     // BUG-64c: during a size change the swapchain thread runs RTPool_OnResize -> Cam_SetAspect -> this slot on CAM-A; no eye
     // pose belongs to that call (the main thread is blocked in the apply) -> the engine's own update only
@@ -28177,7 +31613,17 @@ static void hSlot43(void *cam) {
                 const float aspect=render_policy::coverageAspect(live,c_tan.last,ownsLens ? c_tan.game : nullptr,g_lockGame);
                 const bool weapon = vrin::bowHeld.load() || vrin::gwFreezeView.load() || fp::gameDrawn.load();
                 const float held = g_aimFovHold ? aimFovHeld(g_fovHold, base, weapon) : base;
-                wrote = render_policy::coverageFov(held, a, b, aspect, render_addons::cfg.shadowMargin);
+                const float coverage=render_policy::coverageFov(held,a,b,aspect,render_addons::cfg.shadowMargin);
+                wrote=scoutCameraFov(base,coverage,pk.flat);
+                if(wrote!=coverage){
+                    static u64 seenUse=0,seenPress=0;
+                    const u64 use=vrin::lookUse.load(),press=vrin::lookConfirmSeq.load();
+                    if(use!=seenUse || press!=seenPress){
+                        logf("WORLD UI: investigation use=%llu press=%llu native lens=%.3f VR coverage=%.3f",
+                             (unsigned long long)use,(unsigned long long)press,wrote,coverage);
+                        seenUse=use;seenPress=press;
+                    }
+                }
                 psysfov::authored.remember((uintptr_t)cb,base,wrote);
                 float sx=0,sy=0;
                 if(g_cfg.widen && sun_range::installed)
@@ -30538,12 +33984,16 @@ static u32 wOrigin=0;
 static uint8_t wPanelSerial=0,wReach=0;
 static int16_t wFollowRate32=0;
 static float wYaw = 0; static u64 wLastMs = 0, wAwaySince = 0; static bool wEasing = false;
+// The tick count moves in steps of about 16 ms, longer than a frame: a turn timed by it stands still on one frame and jumps on the next. The turn's own
+// step therefore uses a finer clock (seconds). Without one it falls back to the tick count, and every other time here is the tick count's as before.
+static double (*wFineClock)() = nullptr; static double wLastS = 0;
 static void follow(bool entered) {
     GvPose h{}; u32 ok = 0,origin=0;
     if (!S || !gvRead(&S->poseSeq, [&] { h = S->head; ok = S->poseValid;origin=(u32)S->hostRecenterSeq; }) || !ok) return;
     if(wOrigin!=origin){wp.on=false;wLastMs=0;wOrigin=origin;}
     static LONG rc = 0; const LONG nrc = S->theaterRecenter;
-    const float yh = yawOf(h.q); const u64 now = GetTickCount64(); const float dt = wLastMs ? fminf((float)(now - wLastMs) * 0.001f, 0.1f) : 0.0f; wLastMs = now;
+    const float yh = yawOf(h.q); const u64 now = GetTickCount64(); const double fine = wFineClock ? wFineClock() : 0;
+    const float dt = wLastMs ? fminf(wFineClock ? fmaxf(0.0f, (float)(fine - wLastS)) : (float)(now - wLastMs) * 0.001f, 0.1f) : 0.0f; wLastMs = now; wLastS = fine;
     const bool pr = placeReq.exchange(0) != 0;
     wFollowRate32=0;wReach=0;
     if (!wp.on || entered || nrc != rc || pr) {
@@ -30592,6 +34042,8 @@ static void placeWorld(const GvPose &head) {
     wp.w = 2.0f * d * tanf(hudDeg.load() * 0.5f / 57.2957795f); wp.on = true;
     logf("UI: start-screen panel fixed in the room %.2f m ahead (yaw %.1f deg), %.2f m wide", d, atan2f(-ux, -uz) * 57.29578f, wp.w);
 }
+static double fineSeconds() { static LARGE_INTEGER f{}; if (!f.QuadPart) QueryPerformanceFrequency(&f); LARGE_INTEGER q; QueryPerformanceCounter(&q); return (double)q.QuadPart / (double)f.QuadPart; }
+static const bool wFineClockSet = (wFineClock = fineSeconds) != nullptr;
 static void beginPost() {   // game thread, main view, before its render graph is scheduled
     post++; posts++;
     for (auto &a : arm) a.store(nullptr); armN = 0;   // pass contexts are pooled and reused next frame: no arm survives a frame
@@ -31002,6 +34454,7 @@ static void activityTick() {
             o.valid=n==*(const volatile int*)(hero+0x39A0) && !memcmp(a,b,n*sizeof(Entry));o.count=n;
             for(int i=0;i<n;i++)o.members[i]={a[i].key,a[i].actor};}
         const float hp=*(const float*)(hero+0x1974);o.alive=std::isfinite(hp)&&hp>1.5f;
+        o.lowHealthDuel=std::isfinite(hp) && hp>0.f && hp<=1.5f && g_jinMode.load()==16 && fp::rigKind.load()==655;
         o.scene=*(const volatile uintptr_t*)(g_base+GV_RVA(0x34D9AD0));
     }
     o.time=GetTickCount64();
@@ -31018,6 +34471,7 @@ static void activityTick() {
     }
     AcquireSRWLockExclusive(&g_activityLock);
     const auto kind=g_activityState.observe(o);const auto member=g_activityState.held;const auto pairedAction=g_activityState.pairedHero;
+    g_clashLead.reconcile(o.hero,o.time,o.valid,kind==scripted_activity::Clash);
     const bool atStand=kind==scripted_activity::Bamboo && g_activityState.standActive();
     if(!hero || (o.valid&&!o.alive) || ui::worldMode.load()!=2)g_ladderActions.reset();
     const bool ladder=g_travOn&&!g_playFlat&&o.valid&&o.alive&&!ui::flat()&&kind!=scripted_activity::Cutscene&&g_ladderActions.active((uintptr_t)hero);
@@ -31045,6 +34499,8 @@ static void activityTick() {
         vrin::bleedUntil=0;
         if(!g_playFlat && hero && hero!=oldHero)vrin::sceneFacingPending=true;
         logf("SCRIPT ACTIVITY: %d -> %d hero=%p member=%p key=%d native_pair=%d action=%llx%s",old,(int)kind,hero,(void*)member.actor,member.key,pairedAction.object?1:0,(unsigned long long)pairedAction.id,g_playFlat?" [shadow only]":"");
+        if(kind==scripted_activity::Clash && !o.alive)
+            logf("SCRIPT CLASH: live low-health duel, native arms and sword, actor=%p member=%p",hero,(void*)member.actor);
         facing={};if(!manualPadView && !g_playFlat && kind==scripted_activity::Clash && vrin::headYawOk.load() && member.actor && readable((void*)(member.actor+0x150),64) && readable(hero+0x150,64)){
             const float *p=(const float*)(hero+0x150),*e=(const float*)(member.actor+0x150);
             const float dx=e[12]-p[12],dy=e[13]-p[13];if(dx*dx+dy*dy>1)facing.begin(atan2f(dy,dx)*57.2957795f-vrin::headYawNow.load());}
@@ -32665,7 +36121,7 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
     // Image pixels and their tracking origin must come from the same captured
     // packet. Rebuilding this snapshot without tracking rejects all spatial
     // images after the runtime's first LOCAL-origin change.
-    bool got = gvRead(&rr.seq, [&] { pk.epoch=rr.epoch;pk.afwRender=rr.afwRender;pk.frame = rr.frame; pk.eye = rr.eye; pk.phase = rr.phase; pk.valid = rr.valid; pk.flat = rr.flat; pk.pose = rr.pose; memcpy(pk.fov, rr.fov, 16); pk.stereo = rr.stereo; pk.pose2 = rr.pose2; memcpy(pk.fov2, rr.fov2, 16); pk.ticket = rr.ticket; pk.nativePair = rr.nativePair; pk.tracking = rr.tracking; });
+    bool got = gvRead(&rr.seq, [&] { pk.epoch=rr.epoch;pk.afwRender=rr.afwRender;pk.viewGrid=rr.viewGrid;pk.frame = rr.frame; pk.eye = rr.eye; pk.phase = rr.phase; pk.valid = rr.valid; pk.flat = rr.flat; pk.pose = rr.pose; memcpy(pk.fov, rr.fov, 16); pk.stereo = rr.stereo; pk.pose2 = rr.pose2; memcpy(pk.fov2, rr.fov2, 16); pk.ticket = rr.ticket; pk.nativePair = rr.nativePair; pk.tracking = rr.tracking; });
     const bool packetMatches = got && pk.frame == frame;
     const bool fallback = render_policy::flatFallback(packetMatches, pk.valid, pk.flat, g_refValid, g_flatRender.load());
     if (!packetMatches) { mismatch++; S->gameMismatch++; if (!fallback) return; }
@@ -33011,6 +36467,7 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
         if (memcmp(c, S->content, sizeof c)) { memcpy(S->content, c, sizeof c); logf("pub: picture inside the %ux%u eye image: %s %d,%d %dx%d", W, H, c[2] ? "letterboxed" : "full", c[0], c[1], c[2] ? c[2] : (int)W, c[3] ? c[3] : (int)H); }
     }
     bb->Release();
+    display_tail::image(pk,frame,v);   // the optional overlays' record, complete before a slot carries this fence
     if (st && r2) {   // native stereo: right = this image, left = the in-frame capture of the same frame (covered by fence v: same queue, earlier)
         { GvSlot &sl = S->slot[1][b]; gvWriteBegin(&sl.seq); S->slotEpoch[1][b]=pk.epoch; S->slotLocalOrigin[1][b]=pk.valid?pk.tracking.localOrigin:UINT32_MAX; sl.tex = ti; sl.gen = (u32)S->texGen; sl.fence = v; sl.frame = frame; sl.pose = pk.pose2; memcpy(sl.fov, pk.fov2, 16); sl.flags = 0; sl.ticket = pk.ticket; slotDepTo(sl, ti); S->slotX[1][b]=GvSlotX{}; S->slotX[1][b].raw=pk.pose2; S->slotX[1][b].rebFrame=frame; wmap::publishNativeAnchor(S->slotX[1][b],frame,pk.valid&&!pk.flat); gvWriteEnd(&sl.seq); }
         CapL &c = capL[frame & 31];
@@ -33051,6 +36508,7 @@ static void copyFrame(u32 frame,bool* monitorReady=nullptr) {
           sx.mvW = S->mvW[ti]; sx.mvH = S->mvH[ti]; sx.mvFrame = S->mvFrame[ti];
           sx.guideJitter[0]=sx.guideJitter[1]=0; sx.guideJitterValid=0;
           sl.flags|=afw_frame::metadata(afwSpatial,pk.phase,afwCutValid);
+          if(afwSpatial && pk.viewGrid && !pk.nativePair)sl.flags|=GV_SLOT_AFW_VIEW_GRID;
           if(afwSpatial && !pk.nativePair && sl.dFrame==tag)sl.flags|=afwBarFlags;
           sx.guideCutSerial=afwSpatial ? afwCut : dlss::jit::lastJCut[e];
           if(pk.valid && pk.nativePair && sl.dFrame==tag && sx.mvFrame==tag)
@@ -33769,10 +37227,11 @@ static u64 hPresent(void *self, void *desc) {
 // ---------------- host process ----------------
 static bool startHost() {
     wchar_t nm[96]; gvName(nm, 96, GetCurrentProcessId(), nullptr);
-    g_map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(GvShared), nm);
+    g_map = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(GvSharedBlock), nm);
     if (!g_map) { logf("host: shared block create failed %lu", GetLastError()); return false; }
-    S = (GvShared *)MapViewOfFile(g_map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(GvShared));
-    if (!S) return false;
+    GvSharedBlock *block = (GvSharedBlock *)MapViewOfFile(g_map, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(GvSharedBlock));
+    if (!block) return false;
+    S = &block->base; display_tail::open(block);
     memset(S, 0, sizeof *S); S->magic = GV_MAGIC; S->version = GV_VERSION; S->gamePid = GetCurrentProcessId(); S->mode = (u32)g_cfg.xr;
     S->theaterDist = g_ui.thDist; S->theaterWidth = g_ui.thWidth; S->theaterHeight = g_ui.thHeight; S->theaterBackdrop = (u32)g_ui.thBackdrop;
     S->hudDist = g_ui.hudDist; S->hudDeg = g_ui.hudDeg; S->hudDown = g_ui.hudDown; S->uiPremul = (u32)g_ui.premul;
@@ -37141,7 +40600,10 @@ static DWORD WINAPI worker(void *) {
     }
     g_presEv = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     logf("render sync (xr=4): %s", g_renderSync == 1 ? "the right-eye tick waits for the left-eye frame to be presented" : g_renderSync == 2 ? "every stereo tick waits for the previous frame to be presented" : "off");
-    crash::start(); if (g_cfg.xr == 4 && g_skinRescueMs > 0) { skinr::rescueMs = g_skinRescueMs; skinr::start(); }
+    crash::start();
+    const bool wantSkinRescue = g_cfg.xr == 4 && g_skinRescueMs > 0;
+    const bool afwSkinCheck = wantSkinRescue && g_afwIni;
+    if (wantSkinRescue) { skinr::rescueMs = g_skinRescueMs; if (!afwSkinCheck) skinr::start(); }
     if (MH_Initialize() != MH_OK) { logf("MinHook init failed"); return 0; }
     logf("GPU RTV compatibility: native bind and clear %s", native_rtv_sites::install() ? "ready" : "unavailable");
     if(g_cfg.xr==4 && !g_playFlat) logf("GPU sampler bounds: %s", native_sampler::install() ? "3 sites ready" : "unavailable");
@@ -37367,6 +40829,9 @@ static DWORD WINAPI worker(void *) {
         if(g_renderW)logf("render size: requested %d x %d per eye (custom: render_width / render_height)",g_renderW,g_renderH);
         else if(g_renderSize)logf("render size: requested %d x %d per eye",requested.width,requested.height); }
     { wchar_t zi[MAX_PATH]; swprintf(zi, MAX_PATH, L"%ls\\gotvr.ini", g_dir); z0::install(zi);
+      // Only an installed same-frame hook can enter the right render (g_zPhase == 1).
+      // Keep its watchdog even if AFW is selected now and same-frame starts later.
+      if (afwSkinCheck && g_zSF) skinr::start();
       if (g_cfg.xr == 4 && !g_playFlat && g_zSF && !g_afwIni && g_cfg.upscaler == startup_graphics::kDlss &&
           !rsz::startupSize.done && render_size_startup::useDesktopFirst(lastDlssBoot,
               rsz::startupSize.requested, rsz::startupSize.requestedH) && rsz::liveLeft()) {
@@ -38053,15 +41518,6 @@ static DWORD WINAPI worker(void *) {
                  (unsigned long long)(sm - psm), (unsigned long long)(fz - pfz), (unsigned long long)(pr - ppr), kPresets[g_preset.load()].name, (unsigned long long)(cu - pcut),
                  (unsigned long long)(u32)(h[0] - ph[0]), (unsigned long long)(u32)(h[1] - ph[1]), (unsigned long long)(u32)(h[2] - ph[2]), (unsigned long long)(u32)(h[3] - ph[3]), (unsigned long long)(u32)(h[4] - ph[4]));
             pfz = fz; psm = sm; pcut = cu; ppr = pr; for (int g = 0; g < cutp::NG; g++) ph[g] = h[g];
-            {
-                afw_latency::Window latency;
-                if(g_afwLatencyLog && g_afwLatency.take(latency)) {
-                    const double ms=latency.images ? .001/latency.images : 0;
-                    logf("AFW LATENCY/10s: %llu images, %llu unmatched/dropped, %llu with previous GPU image pending | tick %.2f, tick end to copy %.2f, copy to signal %.2f ms | fence completions %llu, mean tick-to-complete upper bound %.2f ms, after 2P+3ms %llu definite, %llu uncertain",
-                         latency.images,latency.missed,latency.busy,ms*latency.tickUs,ms*latency.queueUs,ms*latency.submitUs,
-                         latency.completed,latency.completed ? .001*latency.upperUs/latency.completed : 0,latency.late,latency.uncertain);
-                }
-            }
             { namespace A = afwanc; const u64 nm = A::nMeas.exchange(0);
                 if (g_afw.load()) logf("   AFWANC/s: anchor rebase %s (afw_anchor_rebase; Ctrl+Alt+R) - the other eye's newest image moved into the new image's world anchor %llu times by %.2f deg / %.2f cm on average, at most %.2f deg / %.2f cm | older images re-based %llu, images without an anchor %llu",
                     A::on.load() ? "ON" : "off", (unsigned long long)nm, nm ? A::sumDeg.load() / nm : 0.0, nm ? A::sumCm.load() / nm : 0.0, (double)A::maxDeg.load(), (double)A::maxCm.load(), (unsigned long long)A::nRebased.exchange(0), (unsigned long long)A::nNoAnc.exchange(0));
@@ -38069,6 +41525,16 @@ static DWORD WINAPI worker(void *) {
             if (g_levelRoll) { static u64 l0 = 0, o0 = 0; const u64 ln = g_levelN.load(), lo = g_levelOver.load(); logf("   LEVELROLL/s: images rendered level %llu (the roll beyond %.0f deg left in %llu), the largest roll %.1f deg | the frustum widened once by the margin: +%.1f %% image area at the same pixel density", (unsigned long long)(ln - l0), (double)g_levelMarginDeg, (unsigned long long)(lo - o0), (double)g_levelMaxDeg.exchange(0.0f), (double)g_levelMarginPct.load()); l0 = ln; o0 = lo; }   // 0.22.192 N9
             if (g_afw.load()) logf("   AFWGRIP/s: images published with the grips their hands were posed from %llu, without (no grip noted for that tick) %llu", (unsigned long long)afwgrip::nPub.exchange(0), (unsigned long long)afwgrip::nNone.exchange(0));   // 0.22.189 audit 0121 FIX 4: from this once-a-second block, not the publish path
             } // verbose scenario census; compact timing stays available below
+            {
+                afw_latency::Window latency;
+                if(g_afwLatencyLog && g_afwLatency.take(latency)) {
+                    const double ms=latency.images ? .001/latency.images : 0;
+                    logf("AFW LATENCY/10s: %llu images, %llu unmatched/dropped, %llu with previous GPU image pending | tick %.2f, tick end to copy %.2f, copy to signal %.2f ms | fence completions %llu, mean tick-to-complete upper bound %.2f ms, after 2P+3ms %llu definite, %llu uncertain, %llu no rate | missed key/clock/full %llu/%llu/%llu",
+                         latency.images,latency.missed,latency.busy,ms*latency.tickUs,ms*latency.queueUs,ms*latency.submitUs,
+                         latency.completed,latency.completed ? .001*latency.upperUs/latency.completed : 0,latency.late,latency.uncertain,
+                         latency.noRate,latency.keyMiss,latency.clockMiss,latency.full);
+                }
+            }
             {   // 0.22.60 AFWTIME/s (docs/AFW_U0257_DIAGNOSIS.md 1)
                 const u64 n = afwt::nT.exchange(0), np = afwt::nP.exchange(0); const double nn = n ? (double)n : 1.0, npp = np ? (double)np : 1.0;
                 twait::line(n ? n : afwt::nHook.load()); const double tSync = afwt::syncUs.exchange(0) / nn / 1000.0, tPace = afwt::paceUs.exchange(0) / nn / 1000.0, tGame = afwt::gameUs.exchange(0) / nn / 1000.0;
@@ -39196,6 +42662,7 @@ static bool stBowAnchor() {   // 0.22.27 t6: nocked, the bow faces from the arro
     { const bool hv = horse_mount::selfTest(); logf("horse mount test (the switch into Jin's mode 15 from on foot only; the black once his facing stands still, one recentre; no mount from a load, a cutscene or a horse's jump; the view follows the horse unarmed, from the facing it was set to - not from where the head looks): %s", hv ? "PASS" : "FAIL"); ok &= hv; }
     { const bool uv = ride_upright::selfTest(); logf("ride upright test (the lean taken out about the hips, the pelvis and legs untouched; what upright is, learned sitting; where the neck goes, for the view; not in the mount, not a fall): %s", uv ? "PASS" : "FAIL"); ok &= uv; }
     { const bool rv = rein_follow::selfTest(); logf("rein follow test (a joint of the horse that comes along with a moving hand is a rein end, a mane joint the hand passes is not; the right end onto the left hand, both over the saddle with the bow): %s", rv ? "PASS" : "FAIL"); ok &= rv; }
+    { const bool gv = ride_reins::selfTest(); logf("grip reins test (off: the plan untouched; on: the reins rest until a new grip press beside them, by either hand or both, each letting go on its own, kept through a jump and lost tracking, given up to another item; two quick pumps of the held reins start the charge request, pumping on keeps it and stopping ends it, however often a pose is polled): %s", gv ? "PASS" : "FAIL"); ok &= gv; }
     { const bool cv = fade_hold::selfTest(); logf("crawlspace fade test (black while mode 7 runs, one turn as it ends; a shrine's bars let it go; never longer than the limit): %s", cv ? "PASS" : "FAIL"); ok &= cv; }
     {   // Katana collection: bodyStep stops at loading, before its mode-7 fade
         // can release. Exercise the actual cancellation used by activityTick,
@@ -42532,6 +45999,14 @@ extern "C" __declspec(dllexport) int GoTVR_WscanTest(const wchar_t *exePath) {
     {   // 0.19.47 the guard break, step by step (two blocks within 3 s, then the next block-only attack lands; parries are never touched)
         static GvShared fakeS{}; GvShared *keepS = S; S = &fakeS; cbt::grd::on = 1; cbt::grd::maxBlocks = 2; cbt::grd::windowMs = 3000; cbt::grd::vignette = 1;
         u8 *A = (u8 *)0x1000, *B = (u8 *)0x2000; LONG s0 = fakeS.fxSeq;
+        const bool savedClassic = combat_style::useClassic;
+        const int savedRig = fp::rigKind.load();
+        fp::rigKind = 655;
+        combat_style::useClassic = false;
+        for (int i = 1; i <= 6; ++i) cbt::grd::onBlock(i % 2 ? A : B, i, "test");
+        chk(!cbt::grd::n && !cbt::grd::armed && fakeS.fxSeq == s0 && !cbt::grd::spendNow(A, 7),
+            "Realism: repeated blocks never spend the guard or flash strain");
+        combat_style::useClassic = true;
         chk(!cbt::grd::spendNow(A, 1), "guard break: no block yet - a block-only attack is blocked");
         cbt::grd::onBlock(A, 1, "test"); chk(fakeS.fxSeq == s0, "guard break: block 1 - no silver flash (0.22.34)");
         cbt::grd::onBlock(A, 1, "test"); chk(fakeS.fxSeq == s0, "guard break: the same attack again is not a second block");
@@ -42543,6 +46018,8 @@ extern "C" __declspec(dllexport) int GoTVR_WscanTest(const wchar_t *exePath) {
         cbt::grd::onBlock(A, 3, "test"); cbt::grd::lastAt -= 3500; cbt::grd::onBlock(B, 9, "test"); chk(!cbt::grd::armed && cbt::grd::n == 1, "guard break: blocks more than 3 s apart do not add up");
         cbt::grd::onBlock(A, 4, "test"); chk(cbt::grd::armed, "guard break: two blocks within 3 s spend it"); cbt::grd::lastAt -= 3500; chk(!cbt::grd::spendNow(B, 10), "guard break: a spent guard recovers after 3 s without attacks");
         cbt::grd::on = 0; cbt::grd::onBlock(A, 5, "test"); cbt::grd::onBlock(B, 11, "test"); chk(!cbt::grd::spendNow(A, 6), "guard break: guard_break = 0 never lets a block through");
+        combat_style::useClassic = savedClassic;
+        fp::rigKind = savedRig;
         cbt::grd::on = 1; cbt::grd::n = 0; cbt::grd::lastAt = 0; cbt::grd::armed = false; S = keepS; }
     HANDLE tk = CreateThread(nullptr, 0, [](void *) -> DWORD { while (wst::run) { wui::tick(); Sleep(50); } return 0; }, nullptr, 0, nullptr);
     wscan::busy = 1; wscan::autoRun(nullptr); const int wrScan = wscan::wrTotal; wscan::busy = 1; wscan::promptRun(nullptr); const int wrPrompt = wscan::wrTotal; wscan::busy = 1; wscan::healthRun(nullptr); run = 0; WaitForMultipleObjects(2, th, TRUE, 2000); WaitForSingleObject(tk, 2000);
@@ -42633,8 +46110,10 @@ static int selfTestGameImage(const wchar_t *exePath, bool layoutOnly) {
         {RVA_SC_RECREATE, (void *)pub::hRecreate, (void **)&pub::oRecreate, "SC_Recreate (swapchain re-creation)"},
         {RVA_ANIM_JOB, (void *)fp::hAnimJob, (void **)&fp::oAnimJob, "Anim_Job (first-person head hiding in the render pose)"},
         {RVA_OCC_VIEWFN, (void *)occ::hOccView, (void **)&occ::oOccView, "Occ_View (foliage culling gets the engine view)"},
+        {cbt::windupResponseSig.rva, (void *)cbt::windup_response::handler, (void **)&cbt::windup_response::original, "NPC light-hit response"},
     };
     int bad = 0;
+    if(!checkSig(cbt::windupResponseSig)){logf("FAIL: NPC light-hit response signature");++bad;}
     if(!light_upload_guard::install() || !light_upload_guard::installBatch()){logf("FAIL: scene light upload/batch layout or hook");++bad;}
     if(!aoProjection::install()){logf("FAIL: XeGTAO layout or hook");++bad;}
     if(!sun_range::install()||!sun_range::installFit()){logf("FAIL: directional cascade layout or hook");++bad;}
@@ -43473,6 +46952,8 @@ static int selfTestGameImage(const wchar_t *exePath, bool layoutOnly) {
                 const bool mk = melee::selfTest(); if (!mk) logf("   katana hits decision core: FAIL"); sw &= mk; }
             {   // WRIST_HUD.md framework: the wrist vitals core (fills, change edges, heartbeat, glance, hand at the head)
                 const bool vk = vit::selfTest(); if (!vk) logf("   wrist vitals core: FAIL"); sw &= vk; }
+            {   // the optional display overlays: settings, placement, drop marks, painting (vr_display_v2.h)
+                const bool dk = display_v2::selfTest(); if (!dk) logf("   optional display overlays core: FAIL"); sw &= dk; }
             {   // 0.18.48 the attack intent (attack.h): swing recognition and re-arm, heavy charge (two hands + trigger held still), lunge distances / cooldown / stop short, katana weight
                 const bool ak = atk::selfTest(); if (!ak) logf("   katana attack intent core: FAIL"); sw &= ak;
                 const bool pk = parry::selfTest(); if (!pk) logf("   katana block / deflect core: FAIL"); sw &= pk; }

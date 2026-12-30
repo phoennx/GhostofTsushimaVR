@@ -55,6 +55,7 @@ static bool init() {
 static float hitI = 0, flashI = 0, lowI = 0;
 static hud_overlay::State gameOverlay; static u64 nOverlayHeals = 0, nOverlayLow = 0;   // host 0.18.100: also after a heal and while the health is low (hud_overlay_policy.h)
 static bool hurtNow(u64 now) { return hud_overlay::active(gameOverlay, now); }   // 0.15.6: the game's own hit overlay is keyed out of the UI layer meanwhile (xrkey.h)
+static float drawnAtkDir=0,drawnAtkI=0;
 static bool want(u64 now, bool gameplay) {
     fade=transition.step((u32)S->sceneFadeRequest,(u32)S->sceneFadeApplied,now);
     float h = 0, m = 0; u32 vok = 0; gvRead(&S->vitSeq, [&] { h = S->vitHp; m = S->vitHpMax; vok = S->vitOk; });
@@ -62,7 +63,22 @@ static bool want(u64 now, bool gameplay) {
     if (vok && m > 0) { if (lastHp >= 0 && h < lastHp - 0.5f) { const float d = (lastHp - h) / m; hitAmp = fminf(1.0f, (0.45f + 3.0f * d) * strength); hitAt = now; nHits++; } lastHp = h; }
     else lastHp = -1.0f;
     if (!on&&fade<=0){active=false;return false;}
-    { static bool seen0 = false; const LONG as = S->atkSeq; if (!seen0) { seen0 = true; lastAtk = as; } if (as != lastAtk) { lastAtk = as; atkDir = S->atkDirDeg; atkAmp = fminf(1.0f, fmaxf(0.0f, S->atkAmp)); atkAt = now; nAtk++; } }   // 0.16.7
+    {
+        static bool seen0=false;
+        const LONG seq=S->atkSeq;
+        if(!seen0){seen0=true;lastAtk=seq;}
+        MemoryBarrier();
+        const float bearing=S->atkDirDeg,amplitude=S->atkAmp;
+        MemoryBarrier();
+        if(seq==S->atkSeq){
+            if(seq!=lastAtk){
+                lastAtk=seq;atkAt=now;++nAtk;
+            }
+            // Bearing changes are part of one wind-up, never another flash.
+            if(!gameplay || !on || !std::isfinite(bearing+amplitude) || !(amplitude>0.f))atkAt=0;
+            else if(atkAt){atkDir=bearing;atkAmp=fminf(1.f,amplitude);}
+        }
+    }
     atkI = 0; if (atkAt) { const float t = (float)(now - atkAt); atkI = t < 50.0f ? atkAmp * t / 50.0f : t < 50.0f + atkHoldMs ? atkAmp : atkAmp * expf(-(t - 50.0f - atkHoldMs) / atkFadeMs);   /* 0.16.10 held through the wind-up */ if (atkI < 0.01f) atkI = 0; }
     const LONG fs = S->fxSeq; if (fs != lastFx) { lastFx = fs; fxKind = S->fxKind; fxAmp = fminf(1.0f, fmaxf(0.0f, S->fxAmp)); fxAt = now; nFlashes++; }
     hitI = 0; if (hitAt) { const float t = (float)(now - hitAt); hitI = t < 60.0f ? hitAmp * t / 60.0f : hitAmp * expf(-(t - 60.0f) / fadeMs); if (hitI < 0.01f) hitI = 0; }
@@ -73,7 +89,9 @@ static bool want(u64 now, bool gameplay) {
     if (!active) return false;
     if (!init()) return false;
     const float sig = fade*10000.f+hitI * 1000.0f + flashI * 37.0f + lowI * 3.0f + (float)fxKind + atkI * 53.0f + (atkI > 0 ? atkDir * 0.0101f : 0.0f);
-    if (haveImage && drawnRequest==transition.request && fabsf(sig - lastDrawSig) < 0.5f) return false;   // nothing changed visibly
+    const bool moved=(atkI>0)!=(drawnAtkI>0) || (atkI>0 &&
+        (fabsf(remainderf(atkDir-drawnAtkDir,360.f))>=1.5f || fabsf(atkI-drawnAtkI)>=.01f));
+    if (!moved && haveImage && drawnRequest==transition.request && fabsf(sig - lastDrawSig) < 0.5f) return false;
     // Acquisition can fail after want(). Commit only after recording the upload.
     pendingDrawSig = sig; return true;
 }
@@ -106,6 +124,7 @@ static bool record(ID3D12GraphicsCommandList *c, ID3D12Resource *img, int ring) 
     c->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
     br = barrier(img, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_RENDER_TARGET); c->ResourceBarrier(1, &br);
     drawnFade=fade;drawnRequest=transition.request;lastDrawSig=pendingDrawSig;
+    drawnAtkDir=atkDir;drawnAtkI=atkI;
     return true;
 }
 } // namespace fx

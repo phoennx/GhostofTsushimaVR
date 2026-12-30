@@ -38,7 +38,7 @@ struct GPU {
         check(d->CreateSamplerState(&sd,&sampler));
         D3D11_RASTERIZER_DESC rd{};rd.CullMode=D3D11_CULL_NONE;rd.FillMode=D3D11_FILL_SOLID;rd.DepthClipEnable=true;
         check(d->CreateRasterizerState(&rd,&raster));
-        D3D11_BUFFER_DESC b{}; b.ByteWidth=204*sizeof(float);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        D3D11_BUFFER_DESC b{}; b.ByteWidth=240*sizeof(float);b.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
         check(d->CreateBuffer(&b,nullptr,&constants));b.ByteWidth=16;check(d->CreateBuffer(&b,nullptr,&flags));
         b.ByteWidth=128; b.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
         check(d->CreateBuffer(&b,nullptr,&counters));
@@ -118,7 +118,7 @@ struct Pass {
         auto c=g.c.Get();c->ClearState();c->RSSetState(g.raster.Get());
         c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         ID3D11Buffer* cb[]={g.constants.Get(),g.flags.Get()};
-        float all[204]{};
+        float all[240]{};
         memcpy(all,k,128*sizeof(float));
         if(skin)memcpy(all+128,skin,76*sizeof(float));
         c->UpdateSubresource(cb[0],0,nullptr,all,0,0);
@@ -340,6 +340,28 @@ static Scene fixture(Pass& p,int mode,int rate,int side,int phase,int step,int l
 }
 #include "afw_ownership_gpu.inc"
 #include "afw_material_gpu.inc"
+#include "afw_bar_fixture.h"
+static int cinematicGrid(GPU& gpu, Shader& ps, u32 flags) {
+    using namespace afw_bar_test;
+    return afw_bar_test::check([&](const Plane& plane,int& cases) {
+        Pass p(gpu,w,h,w/plane.scale,h/plane.scale);
+        std::vector<float> rgba(w*h*4,1);
+        std::vector<u32> padded(p.pitch*(p.dh+3),0x3f700020u);
+        for(int b=0;b<2;b++) {
+            for(int i=0;i<w*h;i++)
+                std::copy_n(&plane.color[b][3*i],3,&rgba[4*i]);
+            for(int i=0;i<p.dh;i++)
+                std::copy_n(&plane.depth[b][p.dw*i],p.dw,&padded[i*p.pitch]);
+            gpu.c->UpdateSubresource(p.color[b].t.Get(),0,nullptr,rgba.data(),w*16,0);
+            gpu.c->UpdateSubresource(p.depth[b].t.Get(),0,nullptr,padded.data(),p.pitch*4,0);
+        }
+        p.run(ps,plane.k,flags);
+        auto color=p.read(0),depth=p.read(1);
+        return plane.verify([&](int i,int c){return color[4*i+c];},
+                            [&](int i){return depth[i];},cases);
+    });
+}
+
 int main(int argc,char** argv) {
     setvbuf(stdout,nullptr,_IONBF,0);
     bool full=false,controls=false,special=true,ownership=false,noQuiet=false,materials=false;
@@ -365,7 +387,7 @@ int main(int argc,char** argv) {
         return failed?1:0;
     }
     Score scores[11][3]{};
-    int failed=0;
+    int failed=cinematicGrid(gpu,ps,flags);
     for(int native=0;native<(full?2:1);native++) {
         Pass p(gpu,576,168,native?576:385,native?168:112);
         for(int mode=0;mode<11;mode++) {

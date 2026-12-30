@@ -44,10 +44,17 @@ int main() {
         afwseed::warpS(k,a,b,true,true,cfg,out,st);
         const unsigned j=3*((H/2)*W+W/2);
         const float weight=(trial==1 || trial>=10) ? 0.f :
-            (trial==2 || trial==3) ? .46f :
+            (trial==2) ? .46f :
             .46f+strength*std::clamp((gap-.024f)*32.f,0.f,1.f);
-        bool pass=out.d==ref.d && out.src==ref.src &&
-                  std::abs(out.c[j]-(ref.c[j]+weight*(next-ref.c[j])))<.0001f;
+        // Both motion marks are present on the PQ case as well. At 200 nits
+        // the display gap saturates the bonus. A double-precision neutral
+        // ST 2084 reference, with the .8 shoulder, sRGB mix at .66, and
+        // inverse conversion, gives these values independent of the helper.
+        const float expected=trial==3 ? (dir<0 ? .40692807f : .49658656f) :
+                             ref.c[j]+weight*(next-ref.c[j]);
+        bool pass=out.d==ref.d && out.src==ref.src;
+        for(unsigned c=0;c<3;++c)
+            pass=pass && std::abs(out.c[j+c]-expected)<.0001f;
         if(!pass)std::printf("trial %d base %.6f got %.6f weight %.6f\n",trial,ref.c[j],out.c[j],weight);
         fail+=!pass;all++;
     }

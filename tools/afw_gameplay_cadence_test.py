@@ -92,9 +92,32 @@ static void runNativeGameTick(){
 }
 static void runVrTick() {
 '''
-cases = r'''
+# The expensive rescue poll is only necessary if the same-frame right tick
+# can actually run. Exercise the two startup sites in their production order.
+begin = s.index('    crash::start();')
+middle = s.index('    if (MH_Initialize()', begin)
+hook = s.index('z0::install(zi);', middle)
+ready = s.index('      if (g_cfg.xr', hook)
+assert ready < s.index('MH_EnableHook(MH_ALL_HOOKS);', middle)
+assert 'const bool vrSF = g_cfg.xr == 4 && g_zSF && g_zPhase.load() == 0;' in s
+watchdog = r'''
+namespace crash { int starts; void start(){++starts;} }
+namespace skinr { int rescueMs,starts; void start(){assert(rescueMs>0);++starts;} }
+namespace z0 { void install(bool sf){g_zSF=sf;} }
+static void boot() {
+    for(int xr: {0,1,2,3,4}) for(int g_skinRescueMs: {0,1,7})
+    for(bool g_afwIni: {false,true}) for(bool zi: {false,true}) {
+        struct { int xr; } g_cfg{xr};
+        crash::starts=skinr::starts=skinr::rescueMs=0; g_zSF=false;
+''' + s[begin:middle] + s[hook:ready] + r'''
+        assert(crash::starts==1);
+        assert(skinr::starts==(xr==4 && g_skinRescueMs>0 && (!g_afwIni || zi)));
+    }
+}
+'''
+cases = watchdog + r'''
 int main(){
-    unsigned ticks=0;
+    boot(); unsigned ticks=0;
     for(int hz: {60,72,75,80,90,100,110,120,144,165}) {
         game.frame=0xfffffff0u;
         for(float &v:game.t)v=1.f/hz;

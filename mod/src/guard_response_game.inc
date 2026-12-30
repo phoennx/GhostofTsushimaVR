@@ -3,7 +3,7 @@
 static bool requestBlockResponse(int i,const blade_clash::GuardKey &k,bool enabled) {
     if(g_playFlat || !k.stroke || i<0 || i>=NR || fp::rigKind.load()!=655 ||
        g_cfg.xr!=4 || vrin::manualThird())return false;
-    if(!enabled || !fnOk || !pSeq || !k.actor || k.actor!=reg[i] || k.generation!=regGen[i])return true;
+    if(!enabled || (combat_style::classic() && (!fnOk || !pSeq)) || !k.actor || k.actor!=reg[i] || k.generation!=regGen[i])return true;
     const u64 now=GetTickCount64();
     if(responses[i].start(k,now)) responsePending=true;
     else {
@@ -29,6 +29,22 @@ static void blockResponseTick(u64 now){
             r.pending=false;continue;
         }
         const auto stage=r.step(now);
+        // Keep the same receipt window and never try an unbound clip.
+        // A passive monitor only reacts to a stationary pose, and rechecks
+        // actor ownership, attack and live defence on every game tick.
+        if(!combat_style::classic() && (stage==guard_response::Step::Native || !fnOk || !pSeq)){
+            if(stage==guard_response::Step::Wait){responsePending=true;continue;}
+            if(stage==guard_response::Step::Native || stage==guard_response::Step::Replay){
+                r.pending=false;
+                if(!brace::attack(en) && blade_clash::recent(now,key.at,blade_clash::maxContactAge) &&
+                   (stage!=guard_response::Step::Native || blade_clash::recent(now,r.observed,blade_clash::maxContactAge)))
+                    brace::schedule(i,key,guard_brace::Intent::Passive,now);
+                logf("GUARD CLIP: %s stroke %llu, age %llu ms | %s",
+                     stage==guard_response::Step::Native?"observed native":"no playback binding",
+                     (unsigned long long)key.stroke,(unsigned long long)(now-key.at),enemyLabel(en));
+                continue;
+            }
+        }
         // Account for an already observed game clip before testing a new
         // attack. Never interrupt an attack to replay an earlier defence.
         const int attack=(stage==guard_response::Step::Wait || stage==guard_response::Step::Replay)

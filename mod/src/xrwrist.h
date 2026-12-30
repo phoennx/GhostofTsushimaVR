@@ -93,13 +93,14 @@ static void decide(const XrPosef &head, bool headOk, u32 uiW, u32 uiH, bool afw=
     if(!afw || !on || !headOk || !uiW || !uiH || afwArm.epoch!=epoch)afwArm={};
     shownNow = cutNow = false; nFrames++;
     if (!qf.QuadPart) QueryPerformanceFrequency(&qf); LARGE_INTEGER qn; QueryPerformanceCounter(&qn); const float dt = ql.QuadPart ? fminf(0.1f, (float)(qn.QuadPart - ql.QuadPart) / (float)qf.QuadPart) : 0.0f; ql = qn;
-    if (!on || !headOk || !uiW || !uiH) return;
+    // Each of these early ends has no panel. Say so, or the game would keep acting on the last frame's answer.
+    if (!on || !headOk || !uiW || !uiH) { if (S) S->wristHostOn = 0; return; }
     const u32 origin=(u32)S->hostRecenterSeq;
     if(poseOrigin!=origin){poseOrigin=origin;memset(armFilter,0,sizeof armFilter);glance={};atHead={};afwArm={};}
     if(afw){afwArm.epoch=epoch;afwArm.origin=origin;}
     GvHand hd{}, hr{}; u32 act = 0; const bool inputRead=gvRead(&S->inSeq, [&] { hd = S->hand[0]; hr = S->hand[1]; act = S->inActive; });
     if (afw && !inputRead)act=0;
-    if (!act || !(hd.poseValid & 1)){afwArm={};return;}   // no tracked left hand: the room panel keeps the whole HUD
+    if (!act || !(hd.poseValid & 1)){S->wristHostOn = 0; afwArm={};return;}   // no tracked left hand: the room panel keeps the whole HUD
     // v22 (owner, v74: "make sure the health indicator on the forearm doesn't pop up when you hold right trigger, and make sure the HUD cutout of the
     // health goes away then too, otherwise part of the important HUD is cut out"): while your right trigger is held (and 0.4 s after) the forearm
     // panel is not shown and the room HUD keeps its health part
@@ -111,8 +112,11 @@ static void decide(const XrPosef &head, bool headOk, u32 uiW, u32 uiH, bool afw=
     // host 0.16.6, shared v23 (owner: "make sure the forearm HUD doesn't appear when holding the bow"): the bow is in your left hand - no panel on that
     // forearm and nothing cut out of the room HUD
     if (gvTickFresh(S->bowHeldMs, (u32)GetTickCount64(), 250u)) { nBowHeld++; S->wristHostOn = 0; afwArm={};return; }
-    float hp = 1.0f; u32 chg = 0, cseq = 0, vok = 0; gvRead(&S->vitSeq, [&] { hp = S->vitHpMax > 0 ? S->vitHp / S->vitHpMax : 1.0f; cseq = S->vitChangedSeq; chg = S->vitChanged; vok = S->vitOk; });
-    const u32 bits = cseq != lastChg ? chg : 0; lastChg = cseq; if (!vok) hp = 1.0f;
+    // A read that met the game writing says nothing: the health shown last stays, and a change it hid is still new on the next frame.
+    static float hpLast = 1.0f; float hp = hpLast; u32 chg = 0, cseq = lastChg, vok = 0;
+    const bool vitRead = gvRead(&S->vitSeq, [&] { hp = S->vitHpMax > 0 ? S->vitHp / S->vitHpMax : 1.0f; cseq = S->vitChangedSeq; chg = S->vitChanged; vok = S->vitOk; });
+    if (!vitRead) { hp = hpLast; cseq = lastChg; } else if (!vok) hp = 1.0f;
+    const u32 bits = cseq != lastChg ? chg : 0; lastChg = cseq; hpLast = hp;
     // the panel: grip frame axes - +X out of the back of the left hand, -Z forward through the fist, +Y the thumb side. On the back of
     // the forearm (+X), alongM behind the grip toward the elbow (+Z); its picture's right = toward the hand (-Z), up = +Y, face = +X
     const XrQuaternionf qg = {hd.grip.q[0], hd.grip.q[1], hd.grip.q[2], hd.grip.q[3]};
@@ -207,7 +211,7 @@ static void decide(const XrPosef &head, bool headOk, u32 uiW, u32 uiH, bool afw=
     cutNow = cut && !headNow;
     px[0] = (int)(rect[0] * uiW); px[1] = (int)(rect[1] * uiH); px[2] = (int)(rect[2] * uiW); px[3] = (int)(rect[3] * uiH);
     if (px[0] < 0) px[0] = 0; if (px[1] < 0) px[1] = 0; if (px[0] + px[2] > (int)uiW) px[2] = (int)uiW - px[0]; if (px[1] + px[3] > (int)uiH) px[3] = (int)uiH - px[1];
-    if (px[2] < 4 || px[3] < 4) { shownNow = cutNow = false; return; }
+    if (px[2] < 4 || px[3] < 4) { shownNow = cutNow = false; S->wristHostOn = 0; return; }
     if (shownNow) nShown++;
     { static u64 lastLog = 0, n0 = 0, s0 = 0; const u64 tl = GetTickCount64(); if (tl - lastLog > 10000) { if (lastLog) logf("wrist HUD: on Jin's forearm bone %llu frames; held off by the right trigger %llu, by the bow in your hand %llu; shown always while the katana is in your hand %llu frames; shown %llu of %llu frames in the last 10 s (glance: face %.0f deg, view %.0f deg, %.2f m) - note the game hides its own health art out of combat; wrist_hud_mode 3 adds our gauge",
           (unsigned long long)nBone, (unsigned long long)nRtHeld, (unsigned long long)nBowHeld, (unsigned long long)nSword, (unsigned long long)(nShown - s0), (unsigned long long)(nFrames - n0), gcfg.faceDeg, gcfg.viewDeg, gcfg.maxM); lastLog = tl; n0 = nFrames; s0 = nShown; } }

@@ -77,13 +77,36 @@ struct Intent {
     // tip history (body-relative cm) for the swing window
     V3 tp[HN], grip[HN], swingGrip{}; uint64_t tms[HN]; int n = 0; bool armed = true; float lastSpeed = 0;
     uint64_t motionAt = 0, swingBeganAt = 0;
+    float recognizedSpeed = 0; // Preserve speed at E_SWING, independent of later acceleration.
     V3 sdir; bool haveDir = false; float revCm = 0; uint64_t revAt = 0, winFrom = 0; uint32_t turns = 0;   /* 30 Nov 14:39 the recognised stroke's direction, the travel against it, the turn */
     // charge
     int charge = 0; uint64_t chargeAt = 0, releasedAt = 0; V3 chargeHand[2];   // 0 none, 1 charging, 2 charged
     uint64_t lastLunge = 0, heavyUntil = 0, lastNow = 0; uint32_t swings = 0, heavies = 0, restarts = 0; float swDz = 0.0f; float swDx = 0.0f, swDy = 0.0f;   /* 0.22.234 the tip's level travel over the swing (cm, the game's axes) */   /* 0.19.31 swDz: the tip's rise over the swing (cm, + = up) */
+    // Keep the fixed 12 samples used by other gestures. At very high
+    // rates a continuous straight cut may never fit the minimum travel
+    // within those samples. Evicted points can only prove net travel for
+    // the current uncompromised light swing, never supply its speed.
+    struct Past { V3 p; uint64_t at; };
+    Past past[HN]{}; int lastPast=0, kept=0; uint64_t eligibleFrom=0;
+    bool longCut(uint64_t now,V3 tip,const Cfg &c)const{
+        if (n!=HN || !motionAt || motionAt>tms[0] || revCm>0.f || now-tms[0]>=75) return false;
+        const V3 tail=sub(tip,tp[n-2]);
+        const float tailLen=len(tail);
+        const float tailSpeed=tailLen*10.f/float(now-tms[n-2]);
+        if (!(tailSpeed>=c.minSpeed && tailSpeed*float(now-tms[0]+1u)<10.f*c.minTravelCm))return false;
+        for(int i=0;i<kept;++i){
+            const auto& old=past[(lastPast+HN-1-i)%HN];
+            if (old.at<motionAt || old.at>=tms[0] || now-old.at>100)break;
+            const V3 arc=sub(tip,old.p);
+            const float dist=len(arc);
+            if(dist>=c.minTravelCm && dist*10.f>=c.minSpeed*float(now-old.at) &&
+                dot(arc,tail)>=.8f*dist*tailLen)return true;
+        }
+        return false;
+    }
     // one frame. tip: the blade tip, hands[0..1]: left / right grip, all body-relative cm; twoHands: both on the hilt; trigger 0..1
     bool thrustStroke = false; // belongs to the recognized stroke, never the next held charge
-    uint32_t step(uint64_t now, V3 tip, const V3 *hands, bool twoHands, float trigger, const Cfg &c, bool allowSwing=true, bool thrust=false) {
+    uint32_t step(uint64_t now, V3 tip, const V3 *hands, bool twoHands, float trigger, const Cfg &c, bool allowSwing=true, bool thrust=false, bool adult=false) {
         uint32_t ev = 0; lastNow = now;
         // Suppress BEFORE recognition can spend a charge. Do not carry a draw,
         // recenter or unavailable-tracking segment into the next allowed swing.
@@ -102,6 +125,16 @@ struct Intent {
                     if (revCm >= c.turnCm) { armed = true; motionAt = revAt; winFrom = revAt; revCm = 0.0f; haveDir = false; turns++; } }
                 else if (along > 0.0f || segmentSpeed < c.rearmSpeed) revCm = 0.0f; }
         }
+        if(!adult || !allowSwing || charge || trigger>=c.chargeTrigger || now<heavyUntil || !armed){
+            kept=0; eligibleFrom=0;
+        }else{
+            if(!eligibleFrom || !n || !motionAt || (n>=2 && dot(sub(tip,tp[n-1]),sub(tp[n-1],tp[n-2]))<0.f))
+                eligibleFrom=now;
+            if(n==HN && motionAt && now-tms[1]<75 && tms[0]>=motionAt && tms[0]>=eligibleFrom){
+                past[lastPast]={tp[0],tms[0]};lastPast=(lastPast+1)%HN;
+                if(kept<HN)++kept;
+            }else kept=0;
+        }
         if (n == HN) { for (int i = 1; i < HN; i++) { tp[i - 1] = tp[i]; grip[i - 1] = grip[i]; tms[i - 1] = tms[i]; } n--; }
         tp[n] = tip; grip[n] = hands[1]; tms[n] = now; n++;
         int o = n - 1; while (o > 0 && now - tms[o - 1] <= 150) o--;
@@ -113,12 +146,13 @@ struct Intent {
         float speed = 0, travel = 0;
         if (o < n - 1) { for (int i = o + 1; i < n; i++) travel += len(sub(tp[i], tp[i - 1])); const float dt = (now - tms[o]) * 0.001f; speed = dt > 0 ? len(sub(tip, tp[o])) * 0.01f / dt : 0; }
         lastSpeed = speed;
-        if (allowSwing && armed && ((speed >= c.minSpeed && travel >= c.minTravelCm) || (thrust && charge==2))) { armed = false; swings++; ev |= E_SWING; swDz = tip.z - tp[o].z; swDx = tip.x - tp[o].x; swDy = tip.y - tp[o].y;
+        if (allowSwing && armed && ((speed >= c.minSpeed && (travel >= c.minTravelCm || (kept && longCut(now,tip,c)))) || (thrust && charge==2))) { armed = false; swings++; ev |= E_SWING; swDz = tip.z - tp[o].z; swDx = tip.x - tp[o].x; swDy = tip.y - tp[o].y;
             int gripStart=o;
             while (gripStart<n-1 && motionAt && tms[gripStart]<motionAt) ++gripStart;
             swingGrip=sub(hands[1],grip[gripStart]);
             thrustStroke = thrust && charge==2;
             swingBeganAt = motionAt ? motionAt : tms[o];
+            recognizedSpeed = speed;
             { const V3 d = sub(tip, tp[o]); const float dl = len(d); haveDir = dl > 1e-3f; if (haveDir) sdir = mul(d, 1.0f / dl); revCm = 0.0f; }   /* winFrom stays until the window has passed the turn: the samples before it must not re-arm this stroke */
             if (charge == 2) { charge = 0; releasedAt = 0; heavies++; heavyUntil = now + (uint64_t)c.heavySwingMs; } }   // 0.18.62 the charged swing IS the heavy attack (its blows within heavySwingMs)
         else if (!armed && speed < c.rearmSpeed) armed = true;

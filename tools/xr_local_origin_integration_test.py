@@ -57,7 +57,7 @@ static struct{unsigned previous=0;}stillness;
 template<class F>void frame(XrTime target,bool active,F publish){
     publish([&]{assert(S->poseSeq&1);gvWriteBegin(&S->inSeq);S->inTime=target;++S->inSamples;
         S->inActive=active;S->hand[0]={};S->hand[1]={};
-        if(active)for(auto &h:S->hand){h.poseValid=5;h.grip.p[0]=(float)fakeOrigin;}
+        if(active)for(auto &h:S->hand){h.poseValid=21;h.squeeze=.8f;h.grip.q[3]=1;h.grip.p[0]=(float)fakeOrigin;}
         ++inputCommits;gvWriteEnd(&S->inSeq);});
 }}
 static void eventArrival(XrSession owner,XrReferenceSpaceType kind,XrTime when,bool transformValid=false){
@@ -71,7 +71,7 @@ static bool publishFrame(XrTime display,XrTime requested,bool validHead=true,boo
     const bool originTimeValid=localOrigin.select(display,requested,target,displayOrigin);
     bool views=validEyes&&originTimeValid,headOk=validHead&&originTimeValid,focused=true;
     XrView v[2]={{XR_TYPE_VIEW},{XR_TYPE_VIEW}};XrSpaceLocation hl{XR_TYPE_SPACE_LOCATION};
-    hl.pose.orientation.w=1;hl.pose.position.x=(float)displayOrigin;
+    hl.locationFlags=0xf;hl.pose.orientation.w=1;hl.pose.position.x=(float)displayOrigin;
     for(auto &e:v){e.pose=hl.pose;e.fov={-.8f,.8f,.8f,-.8f};}
     fakeOrigin=displayOrigin;
 ''' + publication + r'''
@@ -148,17 +148,22 @@ int main(){
     const XrSession owner=(XrSession)(uintptr_t)1,otherSession=(XrSession)(uintptr_t)2;
     localOrigin.reset(owner);assert(publishFrame(100,110));render_tracking::Cache cache;render_tracking::Sample sample;
     assert(cache.read(*S,7,sample)==render_tracking::Result::matched && sample.localOrigin==0);
+    assert(S->bladeHistory.sequence==1 && S->bladeHistory.count==1);
     auto initialTicket=S->poseFrame;assert(publishFrame(100,110,true,true,false) && S->poseFrame==initialTicket);
+    assert(S->bladeHistory.sequence==1 && S->bladeHistory.count==1);
     eventArrival(otherSession,XR_REFERENCE_SPACE_TYPE_LOCAL,200);eventArrival(owner,XR_REFERENCE_SPACE_TYPE_STAGE,200);
     assert(localOrigin.count==0 && S->hostRecenterSeq==0);
     eventArrival(owner,XR_REFERENCE_SPACE_TYPE_LOCAL,1000);eventArrival(owner,XR_REFERENCE_SPACE_TYPE_LOCAL,1000);
     assert(localOrigin.count==1 && S->hostRecenterSeq==0);
     assert(publishFrame(400,410) && S->hostRecenterSeq==0); // >300 elapsed, still before boundary
     assert(publishFrame(990,1020) && S->displayTime==990 && S->hostRecenterSeq==0); // lead crosses; narrow time bound
+    assert(S->bladeHistory.count>=3 && S->bladeHistory.poses[S->bladeHistory.sequence-1].time==990);
     xin::stillness.previous=99;
     assert(!publishFrame(1000,1030,false,true) && S->hostRecenterSeq==0 && S->inActive==0 && localOrigin.count==1 && xin::stillness.previous==99);
+    assert(!S->bladeHistory.count);
     assert(!publishFrame(1001,1031,true,false) && S->hostRecenterSeq==0 && S->inActive==0);
     assert(publishFrame(1002,1032) && S->hostRecenterSeq==1 && S->displayTime==1032 && xin::stillness.previous==0); // event poseValid=false is irrelevant
+    assert(S->bladeHistory.count==1 && S->bladeHistory.poses[S->bladeHistory.sequence-1].origin==1);
     assert(cache.read(*S,7,sample)==render_tracking::Result::matched && sample.localOrigin==1);
     assert(sample.head.p[0]==1 && sample.eye[0].p[0]==1 && sample.eye[1].p[0]==1 && sample.hand[0].grip.p[0]==1 && sample.inputTime==sample.time);
     consumeFrame(sample);consumeFrame(sample);assert(nMetaRecenters==1 && moves==1 && m_recenter==1 && g_manualCenterRequested);

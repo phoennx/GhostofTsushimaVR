@@ -126,23 +126,27 @@ static void eval(const char *label,int e,ID3D12Resource *in,bool aer,bool apply,
 // Run a real D3D12 evaluation at the production sl.common boundary. Only
 // the game, NVIDIA's NGX parameter object and the DLSS consumer are stubs.
 #include "../deps/minhook/include/MinHook.h"
+#include "../mod/src/cheeky_center.h"
 using FnNgxEval=u32(*)(void*,void*,void*,void*);
 static constexpr u8 kVpGuid[16]={1};
-static struct {int xr=4;} g_cfg;
+static struct {int xr=4,census=0;} g_cfg;
 static struct {int phase=0;u32 frame=9,epoch=2;bool valid=false,flat=false,afwRender=false;} g_cur;
 static bool g_playFlat=false,g_cheekyNative=false,g_zSF=false,history=true;
 static std::atomic<int> mode{1},g_camEye{0};
 static std::atomic<bool> g_flatRender{false},optsSecond{true},slCenterK{true};
+static std::atomic<int> slPreset{11};
+static int g_dlssPreset=11,dlssMajor=310,dlssMinor=9;
 static std::atomic<u32> t_tick{0},slEpoch{5};
 static std::atomic<u64> slOptionsKey{(u64(3)<<32)|(u64(N)<<16)|N};
 static bool streamlineHistory(){return history;}
 static int projections=0;
+static unsigned guidedGrid=0;
 namespace render_addons {
 static std::atomic<bool> ready{true};
 static struct {bool foveated=true,autoCenterMotion=true;} cfg;
 static bool beginHostAfw=true,endHostAfw=true;
 struct AfwEvaluationScope {
-    AfwEvaluationScope(void*,void*,void*,int,u32,u32,u32,u32,bool,int,bool){++projections;}
+    AfwEvaluationScope(void*,void*,void*,int,u32,u32,u32,u32,bool,int,cheeky_center::View,unsigned grid=0){++projections;guidedGrid=grid;}
 };
 }
 static bool chain=true;
@@ -238,7 +242,7 @@ static void slCases() {
     start();evaluateOne(1,true,9,true);
     need(projections==0,"Cheeky disabled");
     g_cheekyNative=true;start();evaluateOne(1,true,9);
-    need(projections==2,"Cheeky still receives both native projections");g_cheekyNative=false;
+    need(projections==2 && !guidedGrid,"Cheeky still receives both native projections");g_cheekyNative=false;
     start();offset=2;evaluateOne(1,false);offset=0;
     start();wrongDepth=true;evaluateOne(1,false);wrongDepth=false;
     start();resetFlag=1;evaluateOne(1,false);resetFlag=0;
@@ -284,7 +288,7 @@ static void coldStart() {
 }
 
 static ComPtr<ID3D12Resource> marked;
-static void checkBits(const char* label,bool write,const u32* expectedBits=nullptr) {
+static void checkBits(const char* label,bool write,const u32* expectedBits=nullptr,u32 cover=11u) {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT lay{};UINT64 size;fillLayout(marked.Get(),lay,size);
     auto rb=buffer(size,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION dst{},src{};dst.pResource=rb.Get();dst.Type=D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;dst.PlacedFootprint=lay;src.pResource=marked.Get();
@@ -295,7 +299,7 @@ static void checkBits(const char* label,bool write,const u32* expectedBits=nullp
     for(unsigned y=0;y<N;++y)for(unsigned x=0;x<N;++x) {
         u32 actual;memcpy(&actual,m+y*lay.Footprint.RowPitch+x*4,4);
         // Active history owns the fine-motion bit as well. This fixture has no eligible fine-depth samples.
-        u32 expected=(historyCase && write ? 0x3f00000bu : 0x3f00002bu)|(expectedBits?expectedBits[x+N*y]:(write&&y>=N/2?16u:0u));
+        u32 expected=(historyCase && write ? 0x3f000000u : 0x3f000020u)|cover|(expectedBits?expectedBits[x+N*y]:(write&&y>=N/2?16u:0u));
         if(actual!=expected){printf("marker %s pixel (%u,%u) actual %08x expected %08x\n",label,x,y,actual,expected);need(false,"marker correct");}
     }
     D3D12_RANGE zero{};rb->Unmap(0,&zero);
@@ -383,6 +387,38 @@ static void twoTickHistory() {
     tick("left",true,true);tick("right",true,true);
     tick("measured transparency",true,false,true);
     tick("ignored stale cover",true,true);
+    // The 3x3 measurement can put its weakest code on a moving solid.
+    // Check both eyes and all marker bits, including rejected borders.
+    auto savedMarker=marked;
+    auto cover=[&](u32 code) {
+        mixed=false;marked=texture(DXGI_FORMAT_R32_TYPELESS,0x3f000020u|code,true);mixed=true;
+        dep::scratch=marked.Get();
+    };
+    cover(1);
+    tick("faint left",true,true,true);checkBits("faint left",true,nullptr,1);
+    tick("faint right",true,true,true);checkBits("faint right",true,nullptr,1);
+    g_mvMinPx=1;tick("faint configured threshold",true,false,true);g_mvMinPx=0;
+    historyValue=0x2a00;right=texture(DXGI_FORMAT_R16G16_FLOAT,historyValue); // 3 px
+    tick("faint donor disagrees by one third",true,false,true);
+    historyValue=0x2c00;historyMin=7;historyResult=0x2da6; // 4 + 3 * .55 px
+    tick("faint donor at 25 percent error",true,true,true);
+    right=texture(DXGI_FORMAT_R16G16_FLOAT,historyValue);historyMin=8;historyResult=0x3000;
+    dz=texture(DXGI_FORMAT_R32_FLOAT,0x3dcccccdu); // exactly one meter
+    tick("faint depth change",true,false,true);tick("faint range boundary",true,false,true);
+    dz=d0;tick("faint returning foreground",true,false,true);
+    auto savedLeft=left,savedRight=right;
+    historyValue=0x3500;left=texture(DXGI_FORMAT_R16G16_FLOAT,historyValue); // 20 px
+    tick("faint sudden speed change",true,false,true);
+    historyValue=0x3600;right=texture(DXGI_FORMAT_R16G16_FLOAT,historyValue); // 24 px
+    tick("faint four pixel gap despite relative agreement",true,false,true);
+    historyValue=0x2400;left=right=texture(DXGI_FORMAT_R16G16_FLOAT,historyValue); // 1 px
+    tick("faint slow acquisition",true,false,true);tick("faint one pixel",true,false,true);
+    historyValue=0x2c00;left=savedLeft;right=savedRight;
+    tick("faint speed recovery",true,false,true);tick("faint consistent again",true,true,true);
+    cover(2);
+    tick("stronger cover left",true,false,true);tick("stronger cover right",true,false,true);
+    checkBits("stronger cover",true,nullptr,2);
+    marked=savedMarker;dep::scratch=marked.Get();
     historyValue=0xac00;left=back;
     tick("opposite vector",true,false);
     left=texture(DXGI_FORMAT_R16G16_FLOAT,0x2c00);historyValue=0x2c00;
@@ -566,7 +602,7 @@ static void markers(){
     checkBits("first",true);
     int seen=projections;
     render_addons::cfg.foveated=true;
-    prepare(0);evaluateOne(0,false,0,true);need(mvfix::moveSeq==frame && mvfix::markerWrites==2 && projections==seen+1,"Cheeky single scope");
+    prepare(0);evaluateOne(0,false,0,true);need(mvfix::moveSeq==frame && mvfix::markerWrites==2 && projections==seen+1 && guidedGrid==N,"Cheeky single scope");
     prepare(1);evaluateOne(1,false);need(mvfix::moveSeq==frame && mvfix::markerWrites==3,"other eye marker");
     checkBits("both eyes",true);
     coherentMarks();markerProjection();twoTickHistory();
@@ -644,7 +680,9 @@ static void coverage(){
         stageCover(e,valid);mvfix::moveSeq=UINT64_MAX;
         mvfix::markerCut=c_engineCuts.load();mvfix::markerEpoch=g_renderEpoch.load();mvfix::markerGate.state=1;
     };
+    u32 lastSamples=trans::rbP[0];
     for(int e:{0,1})for(bool bridge:{false,true}){
+        g_cfg.census=bridge;
         render_addons::cfg.foveated=bridge;
         prepare(e);
         evaluateOne(e,false,0,true);
@@ -658,11 +696,19 @@ static void coverage(){
         desc.MipLevels=1;desc.SampleDesc.Count=4;need(!trans::compatibleTarget(desc),"MSAA");
         desc.SampleDesc.Count=1;desc.DepthOrArraySize=2;need(!trans::compatibleTarget(desc),"array");
         readCover(marked.Get(),true,true);
+        const u32 samples=trans::rbP[0];
+        if(g_cfg.census) {
+            if(e)need(samples-lastSamples==((N+15)/16)*((N+15)/16),"only census frames sample HDR");
+            else need(samples!=lastSamples,"coverage census records diagnostics");
+        } else need(samples==lastSamples,"ordinary coverage leaves diagnostics alone");
+        lastSamples=samples;
         prepare(e,false);
         evaluateOne(e,false);
         need(trans::coverSeq==UINT64_MAX && mvfix::moveSeq==frame,"absent pair leaves movement available");
         readCover(marked.Get(),false,true);
+        need(trans::rbP[0]==lastSamples,"a clear cannot count HDR samples");
     }
+    g_cfg.census=0;
     // A new cut may reset both viewports. Each has its own spatial
     // transparency, but neither has a temporal donor for the next tick.
     auto old=marked;
@@ -723,6 +769,13 @@ static void coverage(){
     }
     submit();
     for(unsigned i=0;i<images.size();++i)readCover(images[i].Get(),(i&1)==0,false);
+    const auto legacySamples=trans::rbP[0];
+    g_afw=0;
+    stageCover(g_camEye.load(),true);
+    trans::fold(gl.Get(),images[1].Get(),N,N);
+    readCover(images[1].Get(),true,false);
+    need(trans::rbP[0]-legacySamples==((N+15)/16)*((N+15)/16),"non-AFW diagnostic path preserved");
+    g_afw=1;
     const auto real=trans::colour.load();
     trans::colour=(ID3D12Resource*)0x10000;
     trans::SceneColour snapshot{};

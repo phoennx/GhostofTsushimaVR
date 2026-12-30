@@ -3,57 +3,7 @@
 #include <cstdio>
 #include <initializer_list>
 
-struct Wrist {
-    clean_flick::State state;
-    uint64_t base=1000;
-    int seq=0,fires=0;
-    void at(int ms,float angle,float x=0,bool allowed=true,bool opposite=false) {
-        const float sign=opposite ? -1.f : 1.f;
-        float q[4]{0,sign*std::sin(angle*.5f),0,sign*std::cos(angle*.5f)};
-        float pos[3]{x,0,0};
-        if(state.step(++seq,base+ms,q,pos,allowed)) ++fires;
-        assert(!state.step(seq,base+ms,q,pos,allowed));
-    }
-};
 static float saturate(float f){return std::fmax(0.f,std::fmin(1.f,f));}
-// Three independent snaps separated by a measured rest. The slow return is
-// setup for the next snap, not another flick. Vary the input phase as the
-// headset can deliver a different number of samples on each physical stroke.
-static void testRepeatedFlick(int hz,int offset,float arc){
-    Wrist w;
-    for(int i=0;i<=3*hz;++i){
-        const int t=1000*i/hz;
-        const int at=t-offset-120;
-        const int cycle=at<0?-1:at/670;
-        const int within=cycle<0?0:at%670;
-        float angle=0;
-        if(cycle>=0 && cycle<3)
-            angle=arc*(saturate(within/76.f)-saturate((within-200)/250.f));
-        w.at(t,angle,.09f*std::sin(angle),true,(i&1)!=0);
-    }
-    assert(w.fires==3);
-}
-static void testWristSamples(int hz){
-    Wrist pivot,jump,largeJump,preloaded,gap;
-    for(int i=0;i<=hz;++i){
-        const int ms=1000*i/hz;
-        const float snap=.38f*saturate(float(ms-100)/76);
-        pivot.at(ms,snap,.15f*std::sin(snap));
-        // Late or duplicate poses with a dramatic rotation cannot replace the
-        // last measured right-hand pose or manufacture a subsequent stroke.
-        const float old[4]={1,0,0,0},stationary[3]={};
-        assert(!pivot.state.step(pivot.seq-1,999+ms,old,stationary,true));
-        jump.at(ms,ms>=155?.38f:ms>=142?.03f:0.f);
-        largeJump.at(ms,ms>=245?.59f:ms>=230?.04f:0.f);
-        // A small preparatory movement stops, then a separate wrist snap
-        // travels the other way. Its angle starts at the settled wrist.
-        const float prepare=.16f*saturate(float(ms-82)/20);
-        preloaded.at(ms,prepare-.38f*saturate(float(ms-200)/80));
-        if(ms>=110 && ms<225)gap.state.trackingLost();
-        else gap.at(ms,snap+.42f*saturate(float(ms-330)/80));
-    }
-    assert(pivot.fires==1 && jump.fires==0 && largeJump.fires==0 && preloaded.fires==1 && gap.fires==1);
-}
 static void testShortWipe(int hz) {
     for (float distance : {5.f, 12.1f}) {
         wipe::Rub rub; wipe::In in{}; wipe::Cfg config;
@@ -70,51 +20,6 @@ static void testShortWipe(int hz) {
         }
         assert(fires==(distance>10));
     }
-    Wrist w;
-    for (int i=0; i<=hz; ++i) {
-        const int ms=i*1000/hz;
-        const float arc=.70f*saturate(float(ms-100)/95);
-        // Rotate 40 degrees, then brake to a small ongoing angular drift.
-        // There is no reversal or complete stop before the hand translates.
-        const float drift=ms>195 ? (ms-195)*.00155f : 0.f;
-        const float travel=.035f*saturate(float(ms-100)/95)+.14f*saturate(float(ms-240)/100);
-        w.at(ms,arc+drift,travel);
-    }
-    assert(w.fires==1);
-}
-static void testFlick(int hz) {
-    for(int kind=0;kind<9;++kind){
-        Wrist w;
-        for(int i=0;i<=hz;++i) {
-            const int t=1000*i/hz;
-            // An already-moving controller enters the sweep with no quiet arming.
-            const float a=.78f*saturate((t-45)/100.f);
-            const float back=.40f*saturate((t-145)/80.f);
-            switch(kind) {
-            case 0:w.at(t,a,t*.00005f);break;
-            case 1:w.at(t,a-back,t*.00008f,true,i%2);break;
-            case 2:w.at(t,a-back,.45f*saturate((t-45)/140.f));break;
-            case 3:w.at(t,.08f*std::sin(t*.04f),0,true,i%2);break;
-            case 4:w.at(t,0,0,true,i%2);break;
-            case 5:w.at(t,a,0,false);break;
-            case 6:if(t>=77 && t<=330)w.state.trackingLost();else w.at(t,a);break;
-            case 7:w.at(t,t<50?0:.8f);break; // a single-frame tracking correction
-            case 8:w.at(t,t<150?0:.75f*saturate((t-150)/85.f),.32f*saturate(t/150.f));break;
-            }
-        }
-        assert(w.fires==(kind<=1));
-    }
-}
-// The owner had arcs past 90 degrees rejected for translation or no settle.
-static void testArcWithDrift(int hz){
-    Wrist w;
-    for(int i=0;i<=hz;++i){
-        const int t=1000*i/hz;
-        float arc=1.38f*saturate((t-70)/105.f);
-        if(t>175)arc+=(t-175)*.0019f; // continues rotating without settling
-        w.at(t,arc,.108f*1.38f*saturate((t-70)/105.f));
-    }
-    assert(w.fires==1);
 }
 static void testRub(int hz) {
     for(int kind=0;kind<12;++kind) {
@@ -270,9 +175,7 @@ int main(){
     for(int hz:{18,20,24,30,36,45,60,72,75,80,90,100,120,144,165})testNaturalRub(hz);
     assert(wipe::selfTest() && bowg::selfTest());
     for(int hz:{30,36,45,60,72,75,80,90,100,120,144,165}) {
-        approachStroke(hz);testForearmWindow(hz);testFlick(hz);testRub(hz);testArcWithDrift(hz);testShortWipe(hz);testWristSamples(hz);
-        for(int offset:{0,5,11,17})for(float arc:{.38f,.78f})testRepeatedFlick(hz,offset,arc);
+        approachStroke(hz);testForearmWindow(hz);testRub(hz);testShortWipe(hz);
     }
-    std::puts("PASS both compact wrist gestures and axial elbow rubbing at twelve rates, translated strikes, tracking gaps, quaternion sign, fast stabs, cross-body swipes, side placement, disabled controls, legacy rail and bow");
-    std::puts("PASS repeated independent 22- and 45-degree flicks at four sampling phases per rate, 15 cm pivots, reordered samples, tracking corrections and reacquisition");
+    std::puts("PASS axial elbow rubbing at twelve rates, translated strikes, fast stabs, cross-body swipes, side placement, disabled controls, legacy rail and bow");
 }

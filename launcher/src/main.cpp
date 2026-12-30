@@ -305,7 +305,8 @@ static std::string dispatch(const std::string &action, const json::Value &args, 
     }
     if (action == "readConfig") return svc::configJson(g_gameDir);
     if (action == "settingsSnapshot") {
-        json::Writer w;w.beginObject().kv("gameRunning",svc::gameRunning()).kv("profile",win::utf8(prof::name(g_gameDir))).key("files").beginObject();
+        static win::ProcessWatch active(svc::kGameExe, svc::kHostExe);
+        json::Writer w;w.beginObject().kv("gameRunning",active.running()).kv("profile",win::utf8(prof::name(g_gameDir))).key("files").beginObject();
         for(const auto& f:inifiles::all()){std::string e;auto result=inifiles::read(g_gameDir,f.id,e);if(!e.empty()){err={"read",e};return "";}w.key(f.id).raw(result);}
         w.key("game").raw(gamegfx::read()).endObject().endObject();return w.text();
     }

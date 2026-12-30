@@ -1,4 +1,5 @@
 #pragma once
+#include "combat_style.h"
 #include "blade_clash_policy.h"
 
 // Visual ownership only. An AI plan can outlive its physical stroke.

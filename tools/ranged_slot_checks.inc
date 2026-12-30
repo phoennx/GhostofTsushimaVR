@@ -199,6 +199,314 @@ static bool stRangedSlot(){
     }
     check(selected==1 && !rangedLoadPending,"saved subtype restored exactly once");
     for(int i=0;i<10;++i)poll(false);
+    // Exercise the delivered XInput state, including writers after the bow block.
+    // The game treats RT going up with LT held as a shot. Count that edge
+    // independently of the mod's reported shots and ammo payment requests.
+    {
+        // Exercise both tip lengths and both sides of a new player's rig.
+        // The same material point on the string must follow the moving tip.
+        for(float s:{.1f,1.f,1.6f})for(float z:{-73.4f,73.4f,117.f}){
+            const float pivot[3]={.6f*s,0,z<0?-8.f*s:8.f*s};
+            float tip[16]{},mid[16]{},newTip[16]{},str[16]{};
+            for(float *m:{tip,mid}){m[0]=m[5]=m[10]=m[15]=1;m[12]=-22.3f*s;}
+            tip[14]=z*s;
+            bool fitted=true;
+            for(int i=0;i<=70;++i){
+                const float n[3]={(-22.3f-i*.8f)*s,.04f*i*s,.05f*i*s};
+                float end[3],rot[9];
+                fitted &= fp::bstr::liveTip(pivot,tip+12,mid+12,n,end,rot) &&
+                    fp::bstr::bendTo(mid,end,n,str,tip+12) &&
+                    fp::bstr::rigidWith(tip,mid,str,newTip) &&
+                    bowprop::d3(newTip+12,end)<.001f*s &&
+                    bowprop::d3(str+12,n)<.001f*s &&
+                    fabsf(bowprop::d3(newTip+12,str+12)-fabsf(z*s))<.001f*s;
+            }
+            check(fitted,"uncalibrated draw carries both string endpoints without stretch or a wedge");
+        }
+        {
+            alignas(16) u8 arrow[0x660]{},data[0x360]{},point[4]{};
+            *(u8**)(arrow+0x28)=data; *(u8**)(arrow+0x5a0)=hero;
+            *(float*)(data+0x348)=13000.f;
+            auto &speed=*(float*)(arrow+0x650);
+            bowaim::ArrowSolve solve{arrow,hero,point};
+            for(float x:{5000.f,5400.f,7600.f,13000.f,15500.f}) {
+                speed=x;
+                check(solve.base(x,point)==fmaxf(13000.f,x) && solve.base(x,other)==x &&
+                      solve.base(x+7.f,point)==x+7.f && speed==x,"translate only the requested native speed of this released arrow");
+            }
+            speed=5400.f;*(u8**)(arrow+0x5a0)=gear;
+            check(solve.base(speed,point)==speed,"other archer unchanged");
+        }
+        const bool wasReady=releaseSolveReady.exchange(true);
+        const auto oldBow=bowCfg;
+        const auto oldLearn=arrowL;
+        const auto oldPad=vrin::last;
+        const auto oldPacket=vrin::packet;
+        const int oldVis=bowVisOk.exchange(0),oldLimb=bowLimbOk.exchange(0);
+        const bool oldRelative=g_gripRelative;
+        const auto oldFist=cfg.fistOff;
+        g_gripRelative=false;cfg.fistOff=0;
+        bowCfg=bow::Cfg{};arrowL.forget();
+        bowShotAt=bowGameShotAt=gameArrowAwayAt=gameArrowRestAt=0;
+        auto shots=nBowShots.load();
+        auto &right=fake.hand[1];
+        auto &r=right.grip.p;
+        for(auto &h:fake.hand){h.poseValid=31;h.aim.q[3]=1;}
+        bool lastRT=false,connected=true;
+        int releases=0;
+        auto packet=[&](bool fresh=true){
+            tm+=fresh?16:4;
+            if(fresh){
+                gvWriteBegin(&fake.inSeq);
+                for(auto &h:fake.hand)memcpy(h.aim.p,h.grip.p,sizeof h.grip.p);
+                ++fake.inSamples;
+                fake.displayTime=fake.inTime+=16000000;
+                gvWriteEnd(&fake.inSeq);invAt=tm;
+            }
+            XS p{};
+            connected &= padImpl(0,(u8*)&p,false);
+            gwr::heldTick(hero);
+            const bool rt=p.g.bRightTrigger>=128;
+            if(lastRT && !rt && p.g.bLeftTrigger>=128)++releases;
+            lastRT=rt;
+            return p;
+        };
+        auto takeArrow=[&](bool reloading=false){
+            r[0]=.17f;r[1]=1.52f;r[2]=.10f;
+            right.squeeze=0;packet();
+            // Separate attempts so an unintended release cannot mask the
+            // next failure by forcing its draw to wait for a simulated reload.
+            if(!reloading){
+                check(!releases && nBowShots.load()==shots,"opening an empty hand never fires");
+                releases=0;shots=nBowShots.load();arrowL.forget();bowShotAt=0;
+            }
+            right.squeeze=1;packet();
+            check(bowArrowSt.load()==bow::A_HAND,"arrow taken on a fresh shoulder grip");
+            r[0]=0;r[1]=l[1];r[2]=l[2]+.20f;
+            const auto p=packet();
+            const auto pose=readBowPose();
+            check(pose.arrowState==bow::A_NOCKED && pose.nockedAt && pose.nockedAt==bowNockedAt.load() &&
+                  p.g.bLeftTrigger==255 && !p.g.bRightTrigger,"nock keeps aim alone");
+        };
+        auto pull=[&](float fraction,int frames=1){
+            r[2]=l[2]+.20f+fraction*bowCfg.drawM;
+            XS p{};
+            for(int i=0;i<frames;++i)p=packet();
+            return p;
+        };
+        auto relax=[&](XS p,bool redraw=false){
+            const u64 start=bowNockedAt.load();
+            bool clean=!bowCancelAt.load();
+            // Watch every sample, including the original two cancel phases
+            // and the 250 ms window in which re-draws used to be lost.
+            for(int i=0;i<25;++i){
+                if(i)p=redraw?pull(.36f):packet();
+                clean &= bowHeld.load() && readBowPose().nockedAt==start && !readBowPose().cancelAt &&
+                         p.g.bLeftTrigger==255 && !p.g.bRightTrigger &&
+                         !bowPress.active && !bowCancel.phase &&
+                         drawnInput==(redraw && bowSys.latched?ArmedRange::Ready:ArmedRange::None);
+            }
+            check(clean && !releases && nBowShots.load()==shots && !bowShotAt.load() &&
+                  !arrowL.shotAt,"relax and re-draw never lower aim, arm native RT or spend the arrow");
+            return p;
+        };
+        fake.hand[0].squeeze=1;packet();
+        l[0]=0;l[1]=1.6f;l[2]=-.68f;
+        for(int i=0;i<12;++i)packet();
+        // Only passing back through the quiver with a free arrow returns it.
+        // Unseating under the same grip must not manufacture another pickup.
+        takeArrow();
+        const auto pickup=bowArrowTakenAt.load();
+        r[0]=.24f;
+        for(int i=0;i<10;++i)packet();
+        const auto carried=readBowPose();
+        check(carried.arrowState==bow::A_HAND && bowArrowTakenAt.load()==pickup &&
+              !carried.nockedAt && !lastRT && !releases,"pull-off keeps the original arrow in hand");
+        r[0]=.17f;r[1]=1.52f;r[2]=.10f;packet();
+        for(int i=0;i<45;++i)packet(false);
+        check(bowArrowSt.load()==bow::A_HAND,"duplicate reads cannot return an arrow to the quiver");
+        for(int i=0;i<18;++i)packet();
+        check(bowArrowSt.load()==bow::A_NONE && bowHeld.load() && !lastRT && !releases &&
+              !arrowL.shotAt,"deliberate quiver return does not reacquire or fire");
+        takeArrow();
+        auto p=pull(.52f);
+        const float firstDraw=bowDraw.load();
+        bool stable=firstDraw>0 && firstDraw<bowCfg.fireMin && !p.g.bRightTrigger;
+        for(int i=0;i<16;++i){
+            const auto repeat=packet(false);
+            stable &= repeat.packet==p.packet && bowDraw.load()==firstDraw && !repeat.g.bRightTrigger;
+        }
+        check(stable,"duplicate reads cannot tension the string or start a native draw");
+        p=pull(.52f,20);
+        check(p.g.bLeftTrigger==255 && !p.g.bRightTrigger && drawnInput==ArmedRange::Ready,
+              "tracked string tension keeps native aim alone until a real release");
+        // An inactive squeeze action or untracked grip can report zero even
+        // with the hand closed. Keep the same arrow through reacquisition.
+        for(unsigned missing:{16u,4u}){
+            const float held=bowDraw.load();
+            const auto taken=bowArrowTakenAt.load();
+            bool uninterrupted=true;
+            for(int i=0;i<4;++i){
+                right.poseValid=i<3?(31u & ~missing):31u;
+                right.squeeze=i<3?0.f:1.f;
+                p=packet();
+                uninterrupted &= p.g.bLeftTrigger==255 && !p.g.bRightTrigger &&
+                                 drawnInput==ArmedRange::Ready && bowDraw.load()==held;
+            }
+            check(uninterrupted && !releases && nBowShots.load()==shots && !arrowL.shotAt &&
+                  readBowPose().arrowState==bow::A_NOCKED && bowArrowTakenAt.load()==taken,
+                  "temporary loss of squeeze or grip tracking and a re-grip never release the arrow");
+        }
+        fake.hand[0].buttons=GV_BTN_SECONDARY;
+        p=pull(.39f);fake.hand[0].buttons=0;
+        check(!bowLong.load() && !(p.g.wButtons&15) && drawnInput==ArmedRange::Ready && !p.g.bRightTrigger,
+              "no bow switch or drop of the draw while nocked");
+        p=pull(.09f);
+        for(int i=0;i<16;++i)p=packet(false);
+        check(p.g.bLeftTrigger==255 && !p.g.bRightTrigger && drawnInput==ArmedRange::Ready && !bowCancelAt.load(),
+              "a repeated soft sample cannot satisfy the let-down dwell");
+        pull(.06f);pull(.07f);
+        // Physical trigger buttons cannot override let-down.
+        fake.hand[0].trigger=right.trigger=1;
+        relax(pull(.052f));
+        check(bowArrowSt.load()==bow::A_NOCKED,"controlled let-down keeps the same arrow");
+        right.squeeze=0;p=packet();
+        check(!releases && !arrowL.shotAt && !bowShotAt.load() && bowArrowSt.load()==bow::A_NONE,
+              "opening at five percent after easing cannot loose a weak arrow");
+        takeArrow();
+        pull(.36f,18);
+        right.squeeze=0;
+        relax(pull(.052f)); // The release and return to near brace arrive together.
+        check(bowArrowSt.load()==bow::A_NONE,"soft release drops the arrow without a shot");
+        fake.hand[0].trigger=right.trigger=0;
+        // Against the .285 input sequence the bow and arrow disappear in
+        // precisely these troughs. Include the active draw -> carry -> reseat.
+        takeArrow();
+        const auto nockTime=bowNockedAt.load();
+        bool continuous=true;
+        for(float d:{.05f,.07f,.07f,.05f,.13f,.35f,.03f,0.f,0.f,0.f,.25f,.49f,.40f,.05f,0.f,0.f,0.f}) {
+            for(int i=0;i<16;++i){
+                p=pull(d);
+                continuous &= p.g.bLeftTrigger==255 && !p.g.bRightTrigger && !bowCancel.phase &&
+                    readBowPose().arrowState==bow::A_NOCKED && readBowPose().nockedAt==nockTime;
+            }
+        }
+        check(continuous && !releases,"recorded repeated draw and let-down has no single-frame holster");
+        r[0]=.29f;
+        for(int i=0;i<22;++i) {p=packet();continuous &= p.g.bLeftTrigger==255 && !p.g.bRightTrigger;}
+        check(continuous && bowArrowSt.load()==bow::A_HAND,"arrow stays with hand while being pulled free");
+        r[0]=0;p=pull(0,3);
+        check(bowArrowSt.load()==bow::A_NOCKED,"re-seat with the same grip after easing off");
+        for(int i=0;i<410;++i){
+            p=pull(.91f);
+            continuous &= p.g.bLeftTrigger==255 && !p.g.bRightTrigger;
+        }
+        check(continuous && !releases && drawnInput==ArmedRange::Ready,"extended draw never arms a native timeout shot");
+        pull(.04f,6);r[0]=.29f;
+        for(int i=0;i<16;++i) {p=packet();continuous &= p.g.bLeftTrigger==255 && !p.g.bRightTrigger;}
+        check(continuous && !releases && bowArrowSt.load()==bow::A_HAND,"long draw lets down and peels without firing");
+        // A freshly observed replacement on joint 639 used to clear RT
+        // inside restoreShoulder even when the game was still aiming.
+        takeArrow();
+        p=pull(.52f,20);
+        check(!p.g.bRightTrigger && drawnInput==ArmedRange::Ready,"armed before a late item switch");
+        own(gear,def,12,639);packet(); // The pose observer publishes THROW after this poll.
+        bool ordered=true;
+        for(int i=0;i<8;++i){
+            p=packet();
+            ordered &= !p.g.bRightTrigger && !bowPress.active && !bowCancel.phase &&
+                       drawnInput==ArmedRange::None;
+        }
+        own(gear,def,10,639);right.squeeze=0;
+        for(int i=0;i<20;++i)p=packet();
+        check(ordered && !releases && bowHeld.load() && p.g.bLeftTrigger==255 && !p.g.bRightTrigger &&
+              nBowShots.load()==shots && !arrowL.shotAt,"slot replacement cancels before selecting and consumes no shot");
+        takeArrow();
+        pull(.36f,18);
+        const auto nock=bowNockedAt.load();
+        p=relax(pull(.04f,4),true);
+        const float power=bowDraw.load();
+        check(!p.g.bRightTrigger && power>.35f && power<.37f && readBowPose().nockedAt==nock,
+              "same arrow ready after a let-down and immediate re-draw");
+        const float heldX=l[0];
+        float savedDirection[3];
+        for(int k=0;k<3;++k)savedDirection[k]=bowAim[k].load();
+        right.squeeze=0;right.trigger=1;p=packet();
+        check(p.g.bLeftTrigger==255 && p.g.bRightTrigger==255 && bowPress.active &&
+              !releases && !arrowL.shotAt && nBowShots.load()==shots,"only a deliberate release presses native RT");
+        l[0]+=.20f;
+        const bool sameRead=packet(false).g.bRightTrigger==255;
+        for(int i=0;i<3;++i)p=packet();
+        bool kept=sameRead && bowReleaseHand[0].load()==heldX;
+        for(int k=0;k<3;++k)kept &= bowShotDir[k].load()==savedDirection[k];
+        check(kept && bowReleaseAt.load()==tm,"shot uses the original aimed ray, unrelated hand motion cannot move it");
+        l[0]=heldX;
+        check(p.g.bLeftTrigger==255 && !p.g.bRightTrigger && releases==1 &&
+              nBowShots.load()==shots+1 && bowShotAt.load()==tm && arrowL.shotAt==tm &&
+              bowShotDraw.load()==power && bowArrowSt.load()==bow::A_NONE,
+              "valid release owns RT even with the controller trigger down and preserves draw power");
+        right.trigger=0;takeArrow(true);
+        p=pull(.70f,25);
+        check(!p.g.bRightTrigger && drawnInput==ArmedRange::None && releases==1,
+              "a fast second draw waits for the game's arrow");
+        gameArrowAwayAt=tm;packet();gameArrowRestAt=tm;p=packet();
+        check(p.g.bLeftTrigger==255 && !p.g.bRightTrigger && drawnInput==ArmedRange::Ready,
+              "the same draw resumes once the native arrow returns");
+        right.squeeze=0;p=packet();packet(false);
+        for(int i=0;i<3;++i)p=packet();
+        check(connected && p.g.bLeftTrigger==255 && !p.g.bRightTrigger &&
+              releases==2 && nBowShots.load()==shots+2,"one native release per shot across reload");
+        fake.hand[0].squeeze=0;packet();
+        check(!bowHeld.load() && !readBowPose().cancelAt,"putting the bow away retires the cancel pose");
+        // Owner, .289: a direction stuck on letting go of the BOW ITSELF, after
+        // holding it or after shooting. The stick passed to the game must be
+        // the present stick in that very sample, whatever the bow was doing.
+        {
+            auto &stick=fake.hand[0].stick;
+            enum {JustHeld,StringBack,Shot,StringOnly,BowCases};
+            for(int how=0;how<BowCases;++how)for(int after=0;after<3;++after){
+                stick[0]=stick[1]=0;right.squeeze=0;fake.hand[0].squeeze=0;
+                l[0]=-.17f;l[1]=1.52f;l[2]=.10f;r[0]=.3f;r[1]=1.f;r[2]=-.3f;
+                for(int i=0;i<70;++i)packet();
+                releases=0;shots=nBowShots.load();arrowL.forget();
+                bowShotAt=bowGameShotAt=gameArrowAwayAt=gameArrowRestAt=0;
+                fake.hand[0].squeeze=1;packet();
+                l[0]=0;l[1]=1.6f;l[2]=-.68f;
+                stick[0]=.35f;stick[1]=.85f;
+                for(int i=0;i<12;++i)p=packet();
+                check(bowHeld.load() && (p.g.sThumbLX || p.g.sThumbLY),"walking with the bow up");
+                if(how!=JustHeld){takeArrow(true);p=pull(.60f,20);check(drawnInput==ArmedRange::Ready,"string back before letting go");}
+                if(how==Shot || how==StringOnly){right.squeeze=0;for(int i=0;i<6;++i)p=packet();check(releases==1,"shot before letting go");}
+                const int x=p.g.sThumbLX,y=p.g.sThumbLY;
+                // after 0: the stick released with the bow; 1: held through; 2: reversed
+                if(after==0)stick[0]=stick[1]=0;else if(after==2){stick[0]=-.35f;stick[1]=-.85f;}
+                if(how!=StringOnly)fake.hand[0].squeeze=0;
+                bool right_way=true,trigger=false;
+                for(int i=0;i<90;++i){
+                    p=packet(i%4!=3);
+                    const int wx=after==0?0:after==1?x:-x,wy=after==0?0:after==1?y:-y;
+                    right_way&=abs(p.g.sThumbLX-wx)<=2 && abs(p.g.sThumbLY-wy)<=2 &&
+                        abs(padOutLX.load()-wx)<=2 && abs(padOutLY.load()-wy)<=2 && (after==0?stickMag.load()==0:stickMag.load()>.5f);
+                    trigger=p.g.bLeftTrigger!=0;
+                }
+                check(right_way,"letting go of the bow passes the present stick, never the old one");
+                check(how==StringOnly?(bowHeld.load() && trigger):(!bowHeld.load() && !trigger),"only the bow hand lets go of the aim");
+            }
+            // The controllers lost with the stick pushed: the game gets no
+            // stick, so nothing in the mod may still read it as held.
+            stick[0]=.35f;stick[1]=.85f;packet();check(stickMag.load()>.5f && padOutLY.load(),"pushed before the loss");
+            fake.inActive=0;tm+=16;{XINPUT_GAMEPAD lost{};build(lost,false);
+            check(!lost.sThumbLX && !lost.sThumbLY && stickMag.load()==0 && !padOutLX.load() && !padOutLY.load(),"lost controllers leave no held stick");}
+            fake.inActive=1;stick[0]=stick[1]=0;right.squeeze=0;fake.hand[0].squeeze=0;for(int i=0;i<70;++i)packet();
+        }
+        releaseSolveReady=wasReady;bowPress={};bowReleaseAt=0;
+        bowCfg=oldBow;arrowL=oldLearn;bowVisOk=oldVis;bowLimbOk=oldLimb;g_gripRelative=oldRelative;cfg.fistOff=oldFist;
+        vrin::last=oldPad;vrin::packet=oldPacket;
+        bowShotAt=gameArrowAwayAt=gameArrowRestAt=0;
+        for(auto &h:fake.hand)h.poseValid=21;
+        r[0]=0;r[1]=.9f;r[2]=-.35f;
+        logf("RANGED CHECK: native bow edges, duplicate samples, let-down and reload: %s",ok?"PASS":"FAIL");
+    }
     l[0]=0;l[1]=1.0f;l[2]=.26f;link=nullptr;
     for(int i=0;i<6;++i)poll(false);
     bool left=false,b=false;

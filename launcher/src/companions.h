@@ -9,6 +9,7 @@
 #include "json.h"
 #include "profile.h"
 #include "ofxr_manual.h"
+#include "ofxr_discovery.h"
 #include "net.h"
 #include "zip.h"
 #include <shellapi.h>
@@ -63,11 +64,32 @@ inline constexpr char kCheekyPriorPatchedSha[] = "b89811c43b03574cc11a878f45a0cc
 inline constexpr wchar_t kCheekyRuntimeRel[] = L"CheekyFoveatedDLSS\\CheekyFoveatedDLSSRuntime.dll";
 
 // ---------------------------------------------------------------- detection
+// Steam normally starts the game, so the launcher's own token is not enough.
+inline bool steamAboveMedium() {
+    HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if(snapshot==INVALID_HANDLE_VALUE)return false;
+    DWORD session=0;
+    const bool haveSession=ProcessIdToSessionId(GetCurrentProcessId(),&session);
+    bool high=false;
+    PROCESSENTRY32W e{sizeof(e)};
+    if(Process32FirstW(snapshot,&e))do {
+        if(_wcsicmp(e.szExeFile,L"steam.exe"))continue;
+        DWORD other=0;
+        if(haveSession && ProcessIdToSessionId(e.th32ProcessID,&other) && session!=other)continue;
+        HANDLE proc=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,e.th32ProcessID);
+        if(proc){high=ofxr_discovery::restricted(ofxr_discovery::integrity(proc));CloseHandle(proc);}
+        if(high)break;
+    }while(Process32NextW(snapshot,&e));
+    CloseHandle(snapshot);
+    return high;
+}
 inline void ofxrJson(json::Writer &w, const std::wstring &game) {
     const std::wstring manifest = win::join(prof::dir(game), L"OFXR\\XR_APILAYER_OFXRBridge.json");
     const std::wstring d = prof::ofxrLayerDir(game);
     const auto local = ofxr_manual::inspect(manifest);
     const bool installed = ofxr_manual::readyIn(local,d);
+    w.kv("steamAboveMedium",installed && steamAboveMedium())
+     .kv("launcherAboveMedium",ofxr_discovery::restricted(ofxr_discovery::integrity()));
     const auto manual = installed ? ofxr_manual::Install{} : ofxr_manual::discover(game);
     w.kv("manualRegistered",manual.registered).kv("manualReady",manual.ready).kv("manualVersion",manual.version)
      .kv("manualReason",manual.reason).kv("manualDir",win::utf8(manual.directory));

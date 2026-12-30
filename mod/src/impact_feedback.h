@@ -16,10 +16,35 @@ inline Pulse contact(bool heavy,float gain,unsigned ms){
 // Contact detection and a posted vibration are separate facts. Even a
 // muted/covered contact belongs to the short feedback path on confirmation.
 struct ContactHistory {
-    struct Entry { GuardKey key{}; unsigned posted=0; } entries[32]{};
+    struct Entry { GuardKey key{}; unsigned posted=0,waiting=0; } entries[32]{};
     unsigned next=0;
     void note(const GuardKey &key,unsigned posted){
         if(key.actor && key.stroke)entries[next++%32]={key,posted};
+    }
+    // No attack rumble or step while this contact can still become a
+    // defense. Reserve just the participating hands for a real hit.
+    void defer(const GuardKey &key,bool two){
+        if(key.actor && key.stroke && key.at)entries[next++%32]={key,0,two?3u:2u};
+    }
+    Pulse landed(const Entry& touch,Time now,float gain,unsigned duration){
+        if(!touch.waiting || !touch.key.stroke || !touch.key.actor ||
+           now<touch.key.at || now-touch.key.at>150)return {};
+        for(unsigned i=1;i<=32;++i){
+            auto &e=entries[(next-i)%32];
+            if(!e.key.same(touch.key))continue;
+            if(e.key.at!=touch.key.at || !e.waiting)return {};
+            const unsigned hands=e.waiting;
+            // Several actors can be considered on one contact. One pulse.
+            for(auto& r:entries)if(r.key.stroke==e.key.stroke && r.key.scene==e.key.scene &&
+                                   r.key.at==e.key.at)r.waiting=0;
+            // No earlier impact was sent for an undecided strike. Once HP
+            // loss confirms it, give it the same cue as a direct light hit.
+            // Only a contact already felt at onset uses the short tail below.
+            auto pulse=contact(false,gain,duration);
+            if(!(hands&1u))pulse.leftMs=0;
+            return pulse;
+        }
+        return {};
     }
     Entry lookup(const GuardKey &key) const {
         if(key.actor && key.stroke)for(unsigned i=1;i<=32;++i){

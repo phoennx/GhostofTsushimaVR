@@ -33,6 +33,7 @@ def run(*command, cwd=root):
 run(cxx, "-std=c++17", "-O2", "-static", root / "tools/render_size_startup_test.cpp", "-o", build / "render_size_startup_test.exe")
 run(build / "render_size_startup_test.exe", cwd=build)
 run(sys.executable, root / "tools/render_aspect_integration_test.py", "--compiler", cxx)
+run(sys.executable, root / "tools/camera_lean_test.py", "--compiler", cxx)
 for case in ("aer_pacing_test", "afw_ticket_pair_test", "afw_latency_test", "xr_cadence_test", "gpu_conditions_test"):
     run(cxx, "-std=c++17", "-O2", "-static", root / ("tools/"+case+".cpp"), "-o", build / (case+".exe"))
     run(build / (case+".exe"), cwd=build)
@@ -107,6 +108,11 @@ run(sys.executable, root / "tools/training_lifecycle_test.py", "--compiler", com
 run(sys.executable, root / "tools/training_native_pending_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/combat_record_profile_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/training_defense_clock_test.py", "--compiler", compiler)
+run(sys.executable, root / "tools/adult_defense_test.py", "--compiler", compiler, "--out", build / "adult-defense")
+run(sys.executable, root / "tools/failed_defense_test.py", "--compiler", compiler, "--out", build / "failed-defense")
+run(sys.executable, root / "tools/adult_intercept_test.py", "--compiler", compiler, "--out", build / "adult-intercept")
+run(sys.executable, root / "tools/enemy_weapon_test.py", "--compiler", compiler, "--out", build / "enemy-weapon")
+run(sys.executable, root / "tools/enemy_equipment_test.py", "--compiler", compiler, "--out", build / "enemy-equipment")
 run(sys.executable, root / "tools/training_swing_input_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/body_eye_anchor_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/training_cinematic_input_test.py", "--compiler", compiler)
@@ -134,10 +140,34 @@ run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "t
 run(build / "katana_gadget_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/melee_sweep_test.cpp", "-o", build / "melee_sweep_test.exe")
 run(build / "melee_sweep_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/melee_two_enemies_test.cpp", "-o", build / "melee_two_enemies_test.exe")
+run(build / "melee_two_enemies_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/shield_contact_test.cpp", "-o", build / "shield_contact_test.exe")
+run(build / "shield_contact_test.exe", cwd=build)
+run(sys.executable, root / "tools/defensive_plate_test.py", "--compiler", compiler, "--output", build / "defensive-plate")
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/shield_feedback_test.cpp", "-o", build / "shield_feedback_test.exe")
+run(build / "shield_feedback_test.exe", cwd=build)
+run(sys.executable, root / "tools/shield_host_receipt_test.py", "--compiler", compiler, "--output", build / "shield-host-receipts")
+run(sys.executable, root / "tools/guarded_sample_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/blade_contact_pose_test.py", "--compiler", compiler)
+for case in ("blade_history_test", "blade_hitch_test", "blade_hitch_contact_test", "blade_hitch_game_test", "lean_contact_test"):
+    run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / f"tools/{case}.cpp", "-o", build / f"{case}.exe")
+    run(build / f"{case}.exe", cwd=build)
+run(sys.executable, root / "tools/wait_trace_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/contact_motion_retry_test.py", "--compiler", compiler)
+run(sys.executable, root / "tools/held_blade_contact_test.py", "--compiler", compiler, "--output", build / "held-blade-contact")
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/melee_unhit_test.cpp", "-o", build / "melee_unhit_test.exe")
 run(build / "melee_unhit_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/melee_stopped_cut_test.cpp", "-o", build / "melee_stopped_cut_test.exe")
+run(build / "melee_stopped_cut_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/defensive_raise_test.cpp", "-o", build / "defensive_raise_test.exe")
+run(build / "defensive_raise_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/guard_focus_test.cpp", "-o", build / "guard_focus_test.exe")
+run(build / "guard_focus_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/repeated_arc_test.cpp", "-o", build / "repeated_arc_test.exe")
+run(build / "repeated_arc_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/windup_cut_test.cpp", "-o", build / "windup_cut_test.exe")
+run(build / "windup_cut_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/log_keep_test.cpp", "-o", build / "log_keep_test.exe")
 run(build / "log_keep_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/flank_rule_test.cpp", "-o", build / "flank_rule_test.exe")
@@ -146,6 +176,7 @@ run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "t
 run(build / "dodge_recovery_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/combat_contact_identity_test.cpp", "-o", build / "combat_contact_identity_test.exe")
 run(build / "combat_contact_identity_test.exe", cwd=build)
+run(sys.executable, root / "tools/defense_replay/replay.py", root, "--cc", cxx)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/impact_feedback_test.cpp", "-o", build / "impact_feedback_test.exe")
 run(build / "impact_feedback_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/guard_response_test.cpp", "-o", build / "guard_response_test.exe")
@@ -287,6 +318,9 @@ run(cxx, "-std=c++17", "-static", root / "tools/scene_transition_test.cpp", "-o"
 run(build / "scene_transition_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-static", root / "tools/bow_reach_test.cpp", "-o", build / "bow_reach_test.exe")
 run(build / "bow_reach_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", root / "tools/bow_aim_transition_test.cpp", "-o", build / "bow_aim_transition_test.exe")
+run(build / "bow_aim_transition_test.exe", cwd=build)
+run(sys.executable, root / "tools/ride_body_test.py", "--compiler", cxx, "--out", build / "ride-body")
 run(cxx, "-std=c++17", "-static", root / "tools/ranged_slot_test.cpp", "-o", build / "ranged_slot_test.exe")
 run(build / "ranged_slot_test.exe", cwd=build)
 run(sys.executable, root / "tools/host_theatre_hud_test.py", "--compiler", compiler)
@@ -312,6 +346,7 @@ run(build / "quest_touch_consumer_test.exe", cwd=build)
 run(sys.executable, root / "tools/guard_followthrough_haptics_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/clean_hit_audio_test.py", "--compiler", cxx)
 run(sys.executable, root / "tools/guard_effect_sink_test.py", "--compiler", compiler)
+run(sys.executable, root / "tools/paired_guard_audio.py", "--compiler", compiler, "--output", build / "paired-guard-audio")
 run(sys.executable, root / "tools/guard_origin_test.py", "--compiler", compiler)
 run(cxx, "-std=c++17", "-O2", "-static", includes[1], "-I" + str(root / "mod/src"), root / "tools/xrinput_binding_test.cpp", "-o", build / "xrinput_binding_test.exe")
 run(build / "xrinput_binding_test.exe", cwd=build)
@@ -325,6 +360,8 @@ run(sys.executable, root / "tools/streamline_history_test.py", "--compiler", com
 run(sys.executable, root / "tools/streamline_hook_route_test.py", "--compiler", compiler)
 run(cxx, "-std=c++17", "-O2", "-static", root / "tools/cheeky_runtime_adapter_test.cpp", "-o", build / "cheeky_runtime_adapter_test.exe")
 run(build / "cheeky_runtime_adapter_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", root / "tools/cheeky_center_test.cpp", "-o", build / "cheeky_center_test.exe")
+run(build / "cheeky_center_test.exe", cwd=build)
 run(sys.executable, root / "tools/shadow_route_integration_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/native_repeat_integration_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/host_pre_endframe_lease_test.py", "--compiler", compiler)
@@ -334,10 +371,15 @@ run(sys.executable, root / "tools/host_copy_benchmark_test.py", "--compiler", co
 run(sys.executable, root / "tools/presentation_transition_test.py", "--compiler", compiler)
 run(cxx, "-std=c++17", "-O2", "-static", root / "tools/ofxr_multiplier_test.cpp", "-o", build / "ofxr_multiplier_test.exe")
 run(build / "ofxr_multiplier_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-municode", *includes, root / "tools/ofxr_startup_test.cpp", "-ladvapi32", "-o", build / "ofxr_startup_test.exe")
+run(build / "ofxr_startup_test.exe", cwd=build)
 run(sys.executable, root / "tools/native_wait_test.py", "--compiler", args.compiler)
 run(sys.executable, root / "tools/tick_wait_accounting_test.py", "--compiler", args.compiler)
 run(sys.executable, root / "tools/native_tick_scope_test.py", "--compiler", args.compiler)
 run(sys.executable, root / "tools/afw_gameplay_cadence_test.py", "--compiler", args.compiler)
+for case in ("afw_depth_repeat_test", "afw_sheath_test"):
+    run(sys.executable, root / "tools" / (case + ".py"),
+        "--compiler", cxx, "--output", build / case)
 run(sys.executable, root / "tools/cinematic_composition_test.py", "--compiler", args.compiler)
 run(sys.executable, root / "tools/conversation_facing_test.py", "--compiler", args.compiler)
 run(cxx, "-std=c++17", "-O2", "-static", root / "tools/grab_zones_test.cpp", "-o", build / "grab_zones_test.exe")
@@ -350,6 +392,9 @@ run(cxx, "-std=c++17", "-O2", "-static", root / "tools/fragment_surface_skin_tes
 run(build / "fragment_surface_skin_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", root / "tools/fragment_draw_test.cpp", "-o", build / "fragment_draw_test.exe")
 run(build / "fragment_draw_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", root / "tools/fragment_landing_test.cpp", "-o", build / "fragment_landing_test.exe")
+run(build / "fragment_landing_test.exe", cwd=build)
+run(sys.executable, root / "tools/fragment_feedback_test.py", "--compiler", compiler, "--out", build / "fragment-feedback")
 run(sys.executable, root / "tools/training_camera_transition_test.py", "--compiler", args.compiler)
 run(cxx, "-std=c++17", "-static", root / "tools/scripted_activity_test.cpp", "-o", build / "scripted_activity_test.exe")
 run(build / "scripted_activity_test.exe", cwd=build)
@@ -365,6 +410,8 @@ run(sys.executable, root / "tools/afw_hud_spectator_test.py", "--compiler", comp
 run(sys.executable, root / "tools/afw_hud_cinematic_test.py", "--compiler", compiler, "--out", build / "afw-hud-cinematic")
 run(sys.executable, root / "tools/afw_hud_delivery_test.py", "--compiler", compiler, "--out", build / "afw-hud-delivery")
 run(sys.executable, root / "tools/afw_hud_region_test.py", "--compiler", compiler, "--out", build / "afw-hud-region")
+run(sys.executable, root / "tools/afw_mirror_reuse_test.py", "--compiler", compiler, "--out", build / "afw-mirror-reuse")
+run(sys.executable, root / "tools/afw_status_test.py", "--compiler", cxx, "--output", build / "afw-status")
 run(sys.executable, root / "tools/activity_native_test.py", "--compiler", compiler, "--out", build / "activity-gaze")
 run(cxx, "-std=c++17", "-static", "-I", root / "mod/src", root / "tools/world_ui_pieces_test.cpp", "-o", build / "world_ui_pieces_test.exe")
 run(build / "world_ui_pieces_test.exe", cwd=build)
@@ -411,6 +458,7 @@ run(cxx, "-std=c++17", root / "tools/combat_policy_test.cpp", "-o", build / "com
 run(build / "combat_policy_test.exe", cwd=build)
 run(sys.executable, root / "tools/katana_movement_hook_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/blade_clean_gesture_test.py", "--compiler", compiler)
+run(sys.executable, root / "tools/steel_audio_test.py", "--compiler", compiler, "--output", build / "steel-audio")
 run(sys.executable, root / "tools/body_fade_lifecycle_test.py", "--compiler", compiler)
 run(sys.executable, root / "tools/scripted_fade_target_test.py", "--compiler", compiler)
 run(cxx, "-std=c++17", "-static", root / "tools/locomotion_action_test.cpp", "-o", build / "locomotion_action_test.exe")
@@ -451,10 +499,26 @@ run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "t
 run(build / "afw_stale_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_live_policy_test.cpp", "-o", build / "afw_live_policy_test.exe")
 run(build / "afw_live_policy_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_shader_variant_test.cpp", "-o", build / "afw_shader_variant_test.exe")
+run(build / "afw_shader_variant_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_surface_test.cpp", "-o", build / "afw_surface_test.exe")
 run(build / "afw_surface_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_material_test.cpp", "-o", build / "afw_material_test.exe")
 run(build / "afw_material_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_armor_light_test.cpp", "-o", build / "afw_armor_light_test.exe")
+run(build / "afw_armor_light_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_still_actor_test.cpp", "-o", build / "afw_still_actor_test.exe")
+run(build / "afw_still_actor_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_armor_ray_test.cpp", "-o", build / "afw_armor_ray_test.exe")
+run(build / "afw_armor_ray_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_submit_context_test.cpp", "-o", build / "afw_submit_context_test.exe")
+run(build / "afw_submit_context_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_visibility_test.cpp", "-o", build / "afw_visibility_test.exe")
+run(build / "afw_visibility_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), "-I" + str(root / "deps/openxr/include"), root / "tools/afw_visibility_xr_test.cpp", "-o", build / "afw_visibility_xr_test.exe")
+run(build / "afw_visibility_xr_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_surface_detail_test.cpp", "-o", build / "afw_surface_detail_test.exe")
+run(build / "afw_surface_detail_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_chest_fold_test.cpp", "-o", build / "afw_chest_fold_test.exe")
 run(build / "afw_chest_fold_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_near_attachment_test.cpp", "-o", build / "afw_near_attachment_test.exe")
@@ -463,6 +527,61 @@ run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "t
 run(build / "afw_traversal_fringe_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_clothing_fringe_test.cpp", "-o", build / "afw_clothing_fringe_test.exe")
 run(build / "afw_clothing_fringe_test.exe", cwd=build)
+for case in (
+    "afw_blade_fill_test",
+    "afw_blade_rim_test",
+    "afw_blade_trail_test",
+    "afw_clipped_sheet_test",
+    "afw_fold_light_test",
+    "afw_hip_depth_test",
+    "afw_clipped_shoulder_test", "afw_collar_pitch_test",
+    "afw_faint_detail_test",
+    "afw_settled_steel_test",
+    "afw_sleeve_material_test",
+    "afw_canopy_phase_test", "afw_delayed_wave_test", "afw_grip_slide_test",
+    "afw_low_hilt_test", "afw_settled_wrap_test", "afw_shoulder_light_test",
+    "afw_sky_cutout_test", "afw_sleeve_rim_test", "afw_steel_boundary_test",
+    "afw_world_rim_test",
+    "afw_moving_material_test", "afw_phase_vote_test",
+    "afw_grip_occlusion_test",
+    "afw_deferred_body_test",
+    "afw_steel_coverage_test",
+    "afw_steel_facet_test", "afw_moving_steel_test",
+    "afw_epipolar_guard_test", "afw_grid_test", "afw_source_rim_test", "afw_bar_test",
+    "afw_subpixel_phase_test",
+    "afw_steel_lighting_test",
+    "afw_still_plate_test",
+    "afw_quiet_arm_test",
+    "afw_repeat_test",
+    "afw_sleeve_twist_test",
+    "afw_static_hilt_test",
+    "afw_thin_blade_test",
+    "afw_wrist_roll_test",
+    "afw_pommel_overlap_test",
+    "afw_translating_grip_test",
+    "afw_bracket_hdr_test",
+    "afw_arm_glint_test",
+    "afw_crop_grid_test",
+    "afw_cuff_test",
+    "afw_faint_peak_test",
+    "afw_garment_edge_test",
+    "afw_inner_collar_test",
+    "afw_moderate_detail_test",
+    "afw_moving_angles_test",
+    "afw_moving_fold_test",
+    "afw_near_layers_test",
+    "afw_outer_contact_test",
+    "afw_quiet_distant_test",
+    "afw_quiet_sleeve_test",
+    "afw_still_sleeve_test",
+    "afw_still_strip_test",
+    "afw_strip_overlap_test",
+    "afw_world_tip_test",
+):
+    run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"),
+        root / "tools" / (case + ".cpp"), "-o", build / (case + ".exe"))
+    run(build / (case + ".exe"), cwd=build)
+run(sys.executable, root / "tools/afw_target_format_test.py", "--cxx", cxx)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_clipped_hand_test.cpp", "-o", build / "afw_clipped_hand_test.exe")
 run(build / "afw_clipped_hand_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-O2", "-static", "-I" + str(root / "mod/src"), root / "tools/afw_dual_motion_test.cpp", "-o", build / "afw_dual_motion_test.exe")
@@ -540,7 +659,7 @@ run(cxx, "-std=c++17", "-static", root / "tools/light_tile_planes_test.cpp", "-o
 run(build / "light_tile_planes_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-static", root / "tools/blow_grip_test.cpp", "-o", build / "blow_grip_test.exe")
 run(build / "blow_grip_test.exe", cwd=build)
-run(cxx, "-std=c++17", "-static", root / "tools/render_bridge_test.cpp", "-ladvapi32", "-o", build / "render_bridge_test.exe")
+run(cxx, "-std=c++17", "-static", "-I" + str(root / "deps/openxr/include"), root / "tools/render_bridge_test.cpp", "-ladvapi32", "-o", build / "render_bridge_test.exe")
 run(build / "render_bridge_test.exe", cwd=build)
 run(cxx, "-std=c++17", "-static", root / "tools/eye_image_geometry_test.cpp", "-o", build / "eye_image_geometry_test.exe")
 run(build / "eye_image_geometry_test.exe", cwd=build)

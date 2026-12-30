@@ -45,6 +45,7 @@ arm = source.index('if (soOn && soState == 0 && nativeEntry)', entry)
 runtime = runtime.replace('@HANDOFF@', source[start:tick]).replace('@ENTRY@', source[entry:arm])
 
 cpp = runtime+r'''
+#include "combat_style.h"
 #include "melee.h"
 #include "prologue_target_reach.h"
 #include "training_defense.h"
@@ -59,6 +60,8 @@ static atk::Cfg acfg;
 static std::atomic<bool> g_ghOn{false};
 namespace eg { static bool guardedFollowUp(int,u64){return true;} }
 static atk::Intent intent;
+static strike_motion::ContactSamples contactSamples;
+static const char* enemyLabel(u8*){return "lesson";}
 static combat_contact::BladePass physicalPass;
 static std::atomic<u64>g_lastSwingAt{1000};
 static bool hitOn=true,strikeOk=true;
@@ -78,6 +81,8 @@ static bool dodgeFlankOpen(u8*,u64){return false;}   // 22 Nov: the dodge-then-f
 static void unhitTake(melee::Core&,u64){}   // 22 Nov: swallowed contacts given back to the blade test are exercised by melee_unhit_test
 static float parryHiltCm=30,parryTipCm=12,bladeCutCm=72,hitTipExtCm=35,ppReachCm=30,secPeak=0;
 static std::atomic<u8*>ppAtt{nullptr};static std::atomic<u64>ppAt{0};static int ppOpenMs=1500;
+static bool nativePerfect=false;
+static bool perfectGuardAllowed(u8 *en,u64){return en && en==ppAtt.load() && nativePerfect;}
 static u64 bladeHistAt=0;static u64 qpcMs(){return now;}
 static bool rdF3(u8*,float*out){out[0]=out[1]=out[2]=0;return true;}
 struct History {melee::V3 guard,tip;unsigned n=0;void push(melee::V3 g,melee::V3 t,u64,melee::V3){guard=g;tip=t;++n;}}bladeHist;
@@ -99,6 +104,12 @@ static float clashCm=10,clashAng=0,clashSpd=0,clashParrySpd=3,pcEnhCrossDeg=20;
 static float defenseCrossDeg=20;
 static training_defense::Intercept trainingIntercept{};
 static int trainingInterceptLock=0;
+// The targeting lesson has no incoming actor. Use the real attack
+// history and its lock scope even in this single-threaded fixture.
+static combat_contact::AttackBook observedAttacks;
+struct AttackBookGuard {};
+static bool adultBladeDefense(u8* a,bool=false){return pcMode==3 && fp::rigKind.load()==655 && clsOf(a)==14;}
+namespace gtr {static u64 attackOccurrence(u8*){return 0;}}
 namespace gtr::oz {static float minSpeed=2.f;}
 namespace gtr::icpt {static struct {bool moving=false;u64 moveStart=0;} trk;static int leadMs=245;}
 static u8*clashAtt=nullptr;static u64 clashAt=0,clashSwing=0;static unsigned nClashes=0;static int clashMs=700;
@@ -144,7 +155,7 @@ static melee::V3 offense(const float*guardW,const float*tipW,int strikeKind=0){
     melee::V3 result;check(sampleBlade(guardW,tipW,strikeKind,false,result)==1,"offensive sample reaches melee core");return result;
 }
 static bool contactSpeed(float candidate,float physical,float &result){
-    const bool woodenThrust=false;const u64 chargedMotion=0;
+    const bool recovered=false,woodenThrust=false;const u64 chargedMotion=0;
     const u64 targetingLesson=game::generation();physicalSpeed=physical;
     melee::Hit h[1];h[0].speed=candidate;float guardW[3]{};int j=0;
     for(int k=0;k<1;++k){
@@ -172,6 +183,11 @@ int main(){
     check(close(bladeHist.guard.y,-30)&&close(bladeHist.tip.y,112),"physical parry history uses original whole sword");
     check(!std::memcmp(assistGuard,guard,12)&&!std::memcmp(assistTip,tip,12),"all parry assists receive original geometry");
     // Exact native creation and fresh frozen publication, not task presence alone.
+    ppAtt=reg[0];ppAt=now;
+    check(close(offense(guard,tip).y,135),"an unconfirmed parry cannot grant reach");
+    nativePerfect=true;
+    check(close(offense(guard,tip).y,165),"native perfect keeps the counter extension");
+    nativePerfect=false;ppAtt=nullptr;ppAt=0;
     head=(uintptr_t)&a;game::tick();check(!game::generation(),"retrospective frozen node cannot arm extra reach");
     check(close(offense(guard,tip).y,135),"unowned frozen clock keeps ordinary reach");
     resetRuntime();const auto generation=createLesson();freshStroke();core.hn=7;

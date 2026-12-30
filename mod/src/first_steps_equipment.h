@@ -82,7 +82,7 @@ struct Equipment {
     Point bowForward{0,0,-1},bowUp{0,1,0};
     bowprop::Ax bowAttachment{{0,1,0},{1,0,0},{},1,true};
     bowprop::A bowGripTurn{{1,0,0,0,1,0,0,0,1},{}};
-    bow::AimFilter bowAim;
+    bow::BowAim bowAim;
     float bowWeight=.03f,steadyS=.14f,steadySlow=6,steadyFast=45;
     bool steadyBow=true;
     thr::Grip kunaiGrip{3,-2,0,10,-50,10},bombGrip{-1,-2,-2,0,0,0};
@@ -309,14 +309,7 @@ struct Equipment {
         auto axes=bowAttachment;axes.s=.01f*worldScale;
         if(!bowprop::aimPose(axes,f,u,p,pose))return false;
         pose=bowprop::mul(pose,bowGripTurn);
-        if(archery.arrow==bow::A_NOCKED&&bowAim.ready){
-            float current[3];copy(current,rotate(left.aim(),bowForward));
-            const auto turn=fbik::arc(current,bowAim.direction);
-            bowprop::A pivot{};
-            for(int i=0;i<9;++i)pivot.R[i]=turn.m[i];
-            for(int i=0;i<3;++i)pivot.t[i]=p[i]-bowprop::dot(turn.m+3*i,p);
-            pose=bowprop::mul(pivot,pose);
-        }
+        if(bowAim.ready&&bowAim.pivot())return bowprop::aimAtGrip(pose,axes,bowAim.direction);
         return true;
     }
     bool bowTick(const Sample &s,float dt,std::uint64_t now){
@@ -332,9 +325,8 @@ struct Equipment {
             flight={Item::Arrow,add(s.head,s.h[0].p),mul(aim,9.f),now};
         }
         if(archery.bowSt==bow::B_HELD){
-            float line[3];bow::aimLine(archery.arrow,in.hand[0],in.hand[1],in.bowFwd,.05f,line);
-            bowAim.step(line,dt,bowWeight,steadyBow&&archery.arrow==bow::A_NOCKED,steadyS,steadySlow,steadyFast);
-        }else bowAim.ready=false;
+            bowAim.update(archery,bowConfig,in,out.fired,bowWeight,steadyBow,steadyS,steadySlow,steadyFast);
+        }else bowAim={};
         return out.fired;
     }
     Point pouchLocation(bool back)const{

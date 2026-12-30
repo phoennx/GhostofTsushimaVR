@@ -725,6 +725,7 @@ constexpr std::uint32_t currentRva(std::uint32_t june) {
     case 0xB3D5C0: return 0xB3DAB0;
     case 0xB4E880: return 0xB4ED70;
     case 0xB58B60: return 0xB59050;
+    case 0xB59020: return 0xB59510; // NPC hit response (0x21D)
     case 0xB59E30: return 0xB5A320;
     case 0xB5A2A0: return 0xB5A790;
     case 0xB5A380: return 0xB5A870;

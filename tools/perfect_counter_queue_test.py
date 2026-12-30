@@ -30,7 +30,13 @@ body = body.replace("static bool activity=false", "static bool deferDeath=false;
 body += '''
 #include <algorithm>
 #include "fragment_runtime.h"
-namespace fp{static std::atomic<int> gameDrawn{1};}
+namespace fp{
+static std::atomic<int> gameDrawn{1};
+// This fixture owns no render surfaces. Count maintenance on every
+// simulation tick, including a tick with an empty fragment queue.
+static unsigned bloodTicks=0;
+static void maintainCombatBlood(){++bloodTicks;}
+}
 static std::atomic<u64> g_simTicks{1};
 namespace part_view{static void prime(){} static bool needsPrime(){return false;}namespace timing{static int simulation=0;}}
 namespace activity_sample{struct Measure{Measure(int){}};}
@@ -62,7 +68,10 @@ using SRWLOCK=int;
 #define SRWLOCK_INIT 0
 '''
 body += block(fx,"struct Pending {","static const char* exclusion").replace('StandoffEvent events','StandoffEvent standEvents')
-body += block(fx,"static void consumeResets()","static Victim identity")
+# The counter mock has no presented fragment or haptic receiver. Keep the
+# real accent storage and reset. Poll behavior has a separate feedback test.
+body += block(fx,"struct Accent {","static Victim identity")
+body += "static void pollAccent(){assert(nAccents==0);}\n"
 body += block(fx,"static bool prepareCounter(","static void nativeDeath(")
 body += '''
 static int make(Pending&p){
@@ -120,7 +129,9 @@ int main(){
         if(mode==HealthRecovered)hp=3.f;
         if(mode==NewScene)++fp::rigEpoch;
         for(int i=0;i<6;i++){
+          const auto before=fp::bloodTicks;
           ++g_simTicks;drain(core,pass);
+          assert(fp::bloodTicks==before+1);
           if(i==0 && mode==LateWound)state=2;
           if(i==1 && mode==DelayedDeath)state=3;
           tick+=int(1000.f/hz+.5f);

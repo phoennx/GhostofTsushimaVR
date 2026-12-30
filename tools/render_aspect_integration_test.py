@@ -62,7 +62,8 @@ int main() {
     field(camera,0x25c)=field(camera,0x264)=1.f;rsz::oCS=compute;
     for(const auto* basis:{L"2064x2208",L"3840x3552",L"square"}) {
         g_stepAspect=render_size_startup::StepAspect::parse(basis);
-        for(bool custom:{false,true})for(drop=0;drop<=2;++drop) {
+        for(bool afw:{false,true})for(bool custom:{false,true})for(drop=0;drop<=2;++drop) {
+            g_stepAspect.alignAfw=afw;
             rsz::want=custom?2496:2560;rsz::wantH=custom?2688:0;
             auto wanted=rsz::requestedSize();
             assert(!custom || (wanted.width==2496 && wanted.height==2688));

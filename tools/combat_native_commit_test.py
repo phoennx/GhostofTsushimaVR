@@ -19,11 +19,18 @@ def between(first, last):
 # Former near-body and direct-contact routes could both queue an untargeted
 # native attack. A moving zero-health body must have no route to that press.
 assert "crawlFinisher" not in source
-assert "!alive(reg[i]) || !hostile(i)" in between("static int vrBlade(", "if (nt < 16 && !dog && shieldCapsule")
+assert "!alive(reg[i]) || !hostile(i)" in between("static int vrBlade(", "&& !dog && shieldCapsule")
 
 native_block=between("if (v == gdg::V_BLOCK) { settleBlade(i);","if (v == gdg::V_MISS)")
 assert "guardImpact(en,feedbackAt,eg::rumble,true,ctc,true)" in native_block and "queueSilentClash" not in native_block
 assert "droppedClang" not in source and "clash_audio_output" not in source
+assert "queueSilentClash" not in source and "gotvr_sword_contact" not in source
+# The only fallback is on confirmed contacts. A dropped touch must stay silent.
+audio=(root / "mod/src/steel_audio_game.inc").read_text(encoding="utf-8")
+assert "0x25b59548u:0x02862143u" in audio and "postRaw(cue,obj)" in audio
+assert "r.confirmed && !r.plateHandled && !r.plateSound" in audio and "steelResults.record(" in source
+assert "ksnd::steelTick(tn);" in source and "steelEvent.result(playing)" in source
+assert "ksnd::" not in between("static void deflectFeedback(u8 *en, const float *ctc, u64 tn) {","static void request(int i, float mult")
 assert "PlaySoundW" not in between("namespace sfx {", "static u64 lastBlowAt")
 
 frame=between("static void combatFrame(bool bOk", "const bool heavy = cbt::intent.heavyReady();")
@@ -34,6 +41,7 @@ assert finish.index("cbt::judgeBlade(")<finish.index("afterSwingContact(response
 assert "vrin::guardButtonUntil=0" in between("static void noteBladeContact(", "static melee::Core core;")
 
 fixture = r'''
+#include "combat_style.h"
 #include <windows.h>
 #include <atomic>
 #include <algorithm>
@@ -47,14 +55,20 @@ fixture = r'''
 #include "chain_prompt.h"
 static std::atomic<uint64_t> c_present{};
 #include "combat_contact_identity.h"
+#include "melee.h"
 #include "combat_policy.h"
 #include "parry_recovery_walk.h"
 #include "blade_clash_policy.h"
+#include "shield_impact.h"
+#include "windup_cut.h"
 #include "guard.h"
+#include "guard_focus.h"
 #include "defense_recoil.h"
 #include "sword.h"
 using u8=unsigned char; using u32=uint32_t; using u64=uint64_t;
 alignas(16) static u8 jin[0x2000], enemy[0x2000], second[0x2000], playerAI[0x2000], enemyAI[0x2000], combat[0xb00], incoming[0xb00], result[0x300], cache[0x300];
+static guard_focus::Read testFocus=guard_focus::Read::Unknown;
+static guard_focus::Read outgoingGuardFocus(u8 *actor){return actor==enemy?testFocus:guard_focus::Read::Unknown;}
 static u8 *g_base=nullptr;
 static bool readable(const void *p,size_t){return p!=nullptr;}
 static u64 tick=1000;
@@ -77,6 +91,7 @@ static bool rdF3(u8 *actor,float *v){if(actor!=jin&&actor!=enemy&&actor!=second)
 static std::atomic<int> g_mythStandoff{},g_ghOn{};
 static std::atomic<u64> adultGuardPress{},g_jinActAt{},fbUntil{},ppAt{},g_plainTurnAt{},parAt{};
 static std::atomic<u64> g_mode16At{},g_jinActStopAt{},g_jinActId{};
+static std::atomic<u64> physicalStroke{}, defenseSampleStroke{};
 static std::atomic<u32> g_renderEpoch{};
 static std::atomic<int> g_jinMode{1};
 static std::atomic<u8*> g_jinAct{};
@@ -92,9 +107,10 @@ static bool enemyGuard=false;
 static bool g_playFlat=false,injecting=false,parryReplay=false,scripted=false;
 static bool activityBody(){return scripted;}
 static constexpr int NR=2;static u8 *reg[NR]={enemy,second};static u32 regGen[NR]={9,12};static u64 regBornAt[NR]={1,1};
+static int regIdx(const u8 *e){return e==enemy?0:e==second?1:-1;}
 static std::atomic<u8*> helperEnemy{}; static std::atomic<int> helperSlot{-1};
 static std::atomic<u32> helperGeneration{}; static std::atomic<u64> helperScene{},helperButtonEnd{};
-namespace gtr { static bool secondGuard=false; int enemyGuardNow(u8 *e){return (e==enemy && enemyGuard) || (e==second && secondGuard);} }
+namespace gtr { static void comboEndByParry(u8*,u64=0){} static bool secondGuard=false; int enemyGuardNow(u8 *e){return (e==enemy && enemyGuard) || (e==second && secondGuard);} }
 // The child observer has its own production chooser and cache replay. This
 // guard test verifies its boundary still forwards the game's selection once.
 namespace trainingNative {
@@ -131,11 +147,13 @@ static bool zero(u8*,u8 *msg){++zeroCalls;for(int i=0;i<5;++i)*(float*)(msg+0x94
 fixture += between("static bool retireComposed(u8 *record,u8 *message) {","// A native block can present")
 fixture += "namespace gdw { using ::retireComposed; }\n"
 fixture += between("struct GuardHitDispatch {","using ComposeHitFn=")
+fixture += "namespace eg {struct Flurry {static void reconcile(int,u64,const NativeTurn*){}};}\n"
 fixture += between("static void readCommittedDefense(u8 *att,u64 now) {", "static void parryImpactTick()")
 fixture += r'''
 namespace reactionFixture {
 static bool on=false;
-static int kindOf(u8*){return 0;}
+static int testKind=0;static u64 testKindAttack=0;
+static int kindOf(u8*,u64 *attack=nullptr){if(attack)*attack=testKindAttack;return testKind;}
 static const char *kindStr(int){return "";}
 static int nextState=3,calls=0;
 static void oParried(u8 *ai,int){++calls;if(ai)*(int *)(ai+0x500)=nextState;}
@@ -166,7 +184,7 @@ static void run() {
 }
 }
 namespace cbt { static u64 deliveringStroke=0; namespace sfx {static float vol=0;} namespace eg { static float vol=0.6f,rumble=1; }
-namespace gtr { namespace r6 {static int g_bfxVrHook=1;} }
+namespace gtr { namespace r6 {static int g_bfxVrHook=1;static void noteShieldSound(u32,u32){} } }
 namespace gdw {
 namespace fp {static std::atomic<u64> rigEpoch{3};}
 static u64 helperStroke=0,helperScene=0;static u8 *helperEnemy=nullptr;
@@ -177,29 +195,14 @@ fixture += r'''
 } }
 namespace audioFixture {
 namespace fp { using ::fp::heroPtr;static std::atomic<u64> rigEpoch{3}; }
-static bool queueSilentClash(u8*,u64,const float*,bool confirmedGuard=false,u64 stroke=0);
-static bool on=true,ok=true,oPost=true,accept=true,placed=true;
-static void (*onWeapon)()=nullptr,(*onPlacement)()=nullptr;
-static u64 lastObj,weaponObj,exemptObj;static u32 lastCue;static int posts;
-static u64 jinWeaponObj(){if(onWeapon)onWeapon();return weaponObj;}
-static std::atomic<u64> g_muteJinUntil{};
-static bool ourSndAudible(u64 object,u64){return object==exemptObj;}
-static std::atomic<u64> g_gameClangAt{},g_simTicks{50};
-namespace rigidst {static std::atomic<u64> bladeAt{0};static float guard[3]{1,2,3},tip[3]{1,3,4};}
-static int registerObject(u64,const char*){return 1;}
-static auto pReg=registerObject;
-static bool place(u64,const float*){if(onPlacement)onPlacement();return placed;}
-static void volume(u64,u64,float){} static auto pVol=volume;
-static u32 postRaw(u32 ev,u64 obj){++posts;lastObj=obj;lastCue=ev;return accept?1:0;}
+static std::atomic<u64> g_gameClangAt{};
+struct ObserveSteel {bool parked=false;void result(u32) const{}};
+static int posts;
 '''
-fixture += between("static constexpr u32 droppedGuardCue=", "static std::atomic<u32> evDraw")
+fixture += between("static bool guardCue(u32 event)", "static std::atomic<u32> evDraw")
 fixture += r'''
-static auto &silentClash=silentClashes[0];
-static u64 latestGuardPost(){
-    u64 at=0;for (auto &r:guardPosts) at=std::max(at,r.at.load());return at;
-}
-// Run the exact tail of the hooked PostEvent with a controlled result and completion time.
-static bool ours(u64 obj){return obj==OBJ_CLASH;}
+// Exercise the same Wwise return path as the game, including refused native posts.
+static bool ours(u64 obj){return obj==149;}
 // The production swing observer returns immediately for these guard events.
 // Check that assumption if the fixture is expanded to exercise other cues.
 static void noteNativeLight(u32 event,u64 object,u32 playing){
@@ -208,10 +211,10 @@ static void noteNativeLight(u32 event,u64 object,u32 playing){
 template<class During> static u32 gamePost(u32 ev,u64 obj,u32 result,During during) {
     const bool learnedGuard=ev==0x05fc0af6u && !ours(obj);
     u32 fl=0,n=0,pid=0;void *cb=nullptr,*ck=nullptr,*ext=nullptr;
-    auto oPost=[&](auto...){during();return result;};
+    auto oPost=[&](auto...){++posts;during();return result;};
+    const ObserveSteel steelEvent{};
 '''
-fixture += between("    const u32 playing=postWithGuardEvidence(ev,obj", "// ---- learning")
-fixture += between("static bool queueSilentClash(u8 *enemy,u64 impact,const float *world,bool confirmedGuard,u64 stroke) {", "static std::atomic<u64> nOwnThroughMute")
+fixture += between("    const u32 playing=oPost(ev,obj,fl,cb,ck,n,ext,pid);", "// ---- learning")
 fixture += r'''
 }
 namespace effectsFixture {
@@ -317,11 +320,13 @@ static unsigned gen[NR]{9,12};static u64 last[NR]{};static int cnt[NR]{},need[NR
 fixture += between("static u64 stunBlockHitAt(int i,u64 at) {","static int judge(int i,")
 fixture += r'''
 }
+static bool archerRole(u8*){return false;}
 static void swing(u64 now,u64 strokeID,bool fbForced,int best=0,int nearby=1,int guardOwner=-1) {
     tick=now;physicalStroke=strokeID;
     gdg::TelIn in{};in.now=now;in.swing=true;in.allowed=true;in.targetGate=true;in.target=best;in.targetHp=140;
     int strikeKind=0;float bestD=210,bestA=0;
 '''
+fixture += between("    if(best>=0 && archerRole(reg[best]))return;", "    if(best>=0 && timedLight(strikeKind)){")
 fixture += between("    const u64 soon=now+400;","static bool dropWanted(u8 *ch, u8 *d) {")
 fixture += r'''
 static void run() {
@@ -337,6 +342,11 @@ static void run() {
     pad::publishAssnOffers((u64)second,0,0,85087100,0);
     swing(85086937,102,true);assert(!nTel && !tel.at && !pad::guardButtonUntil);
     pad::publishAssnOffers(0,0,0,0,0);
+    for(auto focus:{guard_focus::Read::Other,guard_focus::Read::Rear,guard_focus::Read::DefendingOther}){
+        testFocus=focus;enemyGuard=true;
+        swing(85086937,102,true);assert(!nTel && !pad::guardButtonUntil);
+    }
+    testFocus=guard_focus::Read::Unknown;enemyGuard=false;
     swing(85086937,102,true);assert(nTel==1 && pad::guardButtonUntil==85086997);
     swing(85087515,103,true);assert(nTel==1); // No second native request for the same owed block.
     opening={};eg::cnt[0]=0;enemyGuard=true;swing(85088300,105,false);assert(nTel==2);
@@ -392,7 +402,8 @@ using physicalDamage::BladeDelivery;
 using physicalDamage::settleBlade;
 using physicalDamage::deliveringStroke;
 using physicalDamage::deliveringTouch;
-struct CtRec {u64 atk,queryBegan,first,at;int outcome;};
+static int pcMode=3;
+struct CtRec {u8 *att; u64 at,first,atk;bool parried;int outcome;u64 occurrence=0;bool physicalClock=false;u64 queryBegan=0;};
 static CtRec testRecord{};
 static const CtRec *ctRec(u8*){return &testRecord;}
 static std::atomic<u64> g_lastSwingBeganAt{},g_lastSwingAt{},g_lastSwingBeganTick{};
@@ -403,16 +414,19 @@ static bool blowDueRec(const CtRec *r,u8 *,u64 now){
     return combat_policy::blowDue(now,r->queryBegan,learnedLength,200,4);
 }
 '''
-fixture += "using physicalDamage::releasedTouch;\n"
+fixture += between("static thread_local combat_contact::DeferredTouch releasedTouch;","struct CtRec {")
+fixture += between("static const CtRec *resolvedDefense(", "static u64 confirmedPlainAt(")
 fixture += between("static bool adultDefenseBlocks(u8 *en, u64 now) {","static bool noDefDropFor(int i) {")
 fixture += r'''
 static void unhitAskFor(int slot,u64 pass){assert(slot==0 && pass);++returned;}
-static void request(int i,float mult,bool kill,int kind,const char *src,const float *c,u64 stroke,u64 at,u64 physicalBegan=0){
+static void request(int i,float mult,bool kill,int kind,const char *src,const float *c,u64 stroke,u64 at,u64 physicalBegan=0,int shieldSlot=0,const shield_impact::Witness* plate=nullptr,windup_cut::Stamp window={}){
     assert(!i && !kill && !kind && !strcmp(src,"katana") && c && c[4]==11.f && mult==1.02f);
+    assert(shieldSlot==(stroke==371462466?17:0));
+    assert(shieldSlot ? (plate && plate->slot==shieldSlot && plate->at[1]==32.f) : !plate);
     if(stroke==373658726) {
         const BladeDelivery delivery(stroke,at);
         const u64 later=at+63;
-        testRecord={0x5aaff71d1cecac23ULL,373652906,373652906,later,10};
+        testRecord={enemy,later,373652906,0x5aaff71d1cecac23ULL,true,10,0,false,373652906};
         assert(blowDueRec(&testRecord,enemy,later));
         assert(!adultDefenseBlocks(enemy,later));
         auto deferred=releasedTouch.forPass(enemy,stroke,at,fp::rigEpoch.load());
@@ -428,22 +442,77 @@ static void request(int i,float mult,bool kill,int kind,const char *src,const fl
         assert(!adultDefenseBlocks(enemy,later));
         assert(adultDefenseBlocks(second,later));
         { const BladeDelivery next(stroke+1,at);assert(adultDefenseBlocks(enemy,later)); }
-        ++testRecord.queryBegan;assert(adultDefenseBlocks(enemy,later));--testRecord.queryBegan;
+        ++releasedTouch.first;assert(adultDefenseBlocks(enemy,later));--releasedTouch.first;
+        ++testRecord.queryBegan;assert(!adultDefenseBlocks(enemy,later));--testRecord.queryBegan; // mismatched proposal cannot veto this pass
         realImpact=later;assert(adultDefenseBlocks(enemy,later));realImpact=0;
     } else assert((stroke==371462466 && at==371457875) || (stroke==376503336 && at==376499531));
     ++released;
 }
 '''
-fixture += between('struct Req { int i; float mult;', ' static Req q[8];')
+fixture += between('struct Req { int i; float mult;', 'static Req q[bladeQueueSize];')
+fixture += between("static bool upperOfferOnly(", "static int vrBlade(")
 fixture += between('struct InterceptQueue {','static std::atomic<int> swingArmed{0};')
 fixture += r'''
 static void run(){
+    {
+        // .266 E006: recognized +54.687, offer +54.750 and close pass
+        // +54.781. A native proposal is not a guard receipt.
+        constexpr u64 query=519341421,seen=519341687,offer=519341750,now=519341781;
+        constexpr u64 key=0x5aaff71d1cecac23ULL;
+        const combat_contact::AttackOwner owner{incoming,fp::rigEpoch.load(),7,11,regGen[0],547};
+        queryAttack(enemy,key,query,owner);
+        queryAttack(enemy,key,offer,owner);
+        acceptedAttack(enemy,key,10,offer,519348058);
+        auto& a=observedAttacks.forActor(enemy);
+        testRecord={enemy,offer,offer,key,true,10,7,false,query};
+        auto allowed=[&](){return upperOfferOnly(0,now,300,offer,offer,seen);};
+        assert(allowed());
+        assert(!upperOfferOnly(0,now,300,offer,offer,offer));
+        assert(!upperOfferOnly(0,offer+64,300,offer,offer,seen));
+        assert(!upperOfferOnly(1,now,300,offer,offer,seen));
+        ++a.owner.generation;assert(!allowed());--a.owner.generation;
+        ++a.owner.scene;assert(!allowed());--a.owner.scene;
+        ++a.owner.occurrence;assert(!allowed());--a.owner.occurrence;
+        a.nextWindup=true;assert(!allowed());a.nextWindup=false;
+        a.nativeBlock=now;assert(!allowed());a.nativeBlock=0;
+        a.nativePerfect=now;assert(!allowed());a.nativePerfect=0;
+        a.nativeParry=now;assert(!allowed());a.nativeParry=0;
+        a.crossAt=offer;assert(!allowed());a.crossAt=0;
+        testRecord.outcome=11;assert(!allowed());testRecord.outcome=10;
+        testRecord.physicalClock=true;assert(!allowed());testRecord.physicalClock=false;
+        combat_style::useClassic=true;assert(!allowed());combat_style::useClassic=false;
+        observedAttacks.committed.record({enemy,incoming,owner.scene,key,query,offer,7,regGen[0],547,10});
+        assert(!allowed());
+        observedAttacks={};testRecord={};
+    }
     constexpr u64 first=371455984,touch=371457875,commit=371457921,key=0x5aaff71d1cecac23ULL;
     put(playerAI,0x10b0,1);put(playerAI,0x10b8,enemy);put(playerAI,0x1644,547u);
     put(incoming,0x650,547u);put(incoming,0x678,result);put(result,0x28,10);
     for(u64 t=first;t<touch;t+=28)queryAttack(enemy,key,t);
     queryAttack(enemy,key,touch);acceptedAttack(enemy,key,10,touch);
     Req hit{0,1.02f,0,0,{0,0,0,0,11.f,0},true,regGen[0],371462466,touch};
+    hit.shieldSlot=17;hit.plate.slot=17;hit.plate.at[1]=32.f;
+    for(int heavy:{0,1}){
+        Req assisted=hit;assisted.shieldSlot=0;assisted.hasC=false;
+        Req order[]={assisted,hit};
+        order[0].kind=order[1].kind=heavy;
+        InterceptQueue::preferContact(order,2);
+        assert(order[0].shieldSlot==17 && order[0].hasC && !order[1].shieldSlot);
+        Req other[]={assisted,hit};++other[0].gen;
+        InterceptQueue::preferContact(other,2);
+        assert(!other[0].shieldSlot && other[1].shieldSlot==17);
+        // A later plate can replace an assist, never measured flesh.
+        Req body=hit;body.shieldSlot=0;body.hasC=false;
+        body.plate.exposed={enemy,fp::rigEpoch.load(),hit.stroke,touch,regGen[0]};
+        Req ordered[]={assisted,body,hit};
+        for(auto &r:ordered)r.kind=heavy;
+        InterceptQueue::preferContact(ordered,3);
+        assert(!ordered[0].shieldSlot && ordered[0].surface() &&
+               ordered[0].surface()->clears(body.plate.exposed));
+        Req withVelocity=assisted;withVelocity.hasC=true;
+        Req measured[]={withVelocity,hit};InterceptQueue::preferContact(measured,2);
+        assert(!measured[0].shieldSlot && measured[0].hasC);
+    }
     combat_contact::BladePass pass{};pass.id=hit.stroke;pass.recognizedPass=true;
     hit.intercept=combat_contact::LateIntercept::candidate(observedAttacks.forActor(enemy),
         enemy,key,first,touch,10,touch,pass,hit.stroke,touch-32,3.4f,8.4f,4.f);
@@ -454,10 +523,20 @@ static void run(){
     queue.drain(commit);assert(queue.count==1 && !returned);
     queue.drain(touch+63);queue.drain(touch+94);
     assert(!queue.count && released==1 && !returned);
+    hit.shieldSlot=0;
+    const auto expiredBefore=expiredIntercepts;
+    for(unsigned late:{151u,250u}){
+        assert(queue.hold(hit,touch+15));
+        queue.drain(touch+late);
+        queue.drain(touch+late+1);
+        assert(!queue.count && released==1 && !returned);
+    }
+    assert(expiredIntercepts==expiredBefore+2);
     assert(queue.hold(hit,touch+15));++regGen[0];queue.drain(touch+64);--regGen[0];
     assert(!queue.count && released==1 && !returned);
     assert(queue.hold(hit,touch+15));++fp::rigEpoch;queue.drain(touch+64);--fp::rigEpoch;
     assert(!queue.count && released==1 && !returned);
+    assert(expiredIntercepts==expiredBefore+4);
     assert(queue.hold(hit,touch+15));put(playerAI,0x1644,547u);
     readCommittedDefense(enemy,commit);
     queue.drain(touch+84);queue.drain(touch+128);
@@ -607,6 +686,14 @@ int main() {
     put(cache,0x28,0);run();assert(preselected==cache && chosen==0); // Queued X was never received.
     pad::guardButtonReadUntil=1010;run();
     assert(!preselected && chosen==9 && sawCache && *(u8**)(request+0x40)==cache);
+    // An earlier armed fallback cannot reorder the NPC's own choices
+    // after it switches targets, even with an animation guard tag.
+    for(auto focus:{guard_focus::Read::Other,guard_focus::Read::Rear,guard_focus::Read::DefendingOther}){
+        testFocus=focus;run();assert(!preselected && chosen==7);
+        enemyGuard=true;run();assert(!preselected && chosen==7);enemyGuard=false;
+    }
+    testFocus=guard_focus::Read::Hero;run();assert(!preselected && chosen==9);
+    testFocus=guard_focus::Read::Unknown;
     combat_contact::Reaction noKill[]={{1,0},{1,1},{1,3},{1,4},{1,7}};
     view.rows=noKill;view.count=5;run();assert(!preselected && chosen==7);
     view.count=4;run();assert(!preselected && chosen==-1); // No eligible native reaction.
@@ -724,6 +811,34 @@ int main() {
     reaction(4,2,3);assert(parAtt==enemy && parAt==1210 && nativeTurnMeleeAt==1210);
     tick=1220;reaction(4,3,3);assert(parAt==1210);
     tick=1230;put(enemyAI,0x56c,5);reaction(5,2,3);assert(!parAtt.load());
+    // .289 owner log 3195..3208, 3757..3770, 7294..7304: a red attack entered the
+    // same state with the sword 65 to 140 cm away and nothing offered. The mod
+    // confirmed a parry (recoil, combo end, opening), then the blow took health.
+    int falseReds=0,lostParries=0;
+    namespace rf=reactionFixture;
+    const auto parried=[&](u64 key,int kind,u64 kindKey,int offer,int hitResult,int native){
+        tick+=700;queryAttack(enemy,key,tick-60);
+        if(offer)acceptedAttack(enemy,key,offer,tick-30);
+        rf::testKind=kind;rf::testKindAttack=kindKey;
+        put(result,0x28,hitResult);put(enemyAI,0x56c,native);
+        reaction(native,2,3);
+        bool committed=false;
+        for(const auto &r:observedAttacks.rows)
+            if(r.actor==enemy && r.attack==key && r.activeAt(tick))committed=r.nativeParry || r.nativePerfect;
+        rf::testKind=0;rf::testKindAttack=0;
+        return committed;
+    };
+    u64 key=0x69089ad851ec761aull;
+    for(int hitResult:{0,7})for(int native:{4,5}){++key;falseReds+=parried(key,2,key,0,hitResult,native);}
+    // Valid: blue or normal with the same stale result, offered or parried by
+    // the game itself; red the game did accept; red kept from another attack.
+    for(int kind:{0,1,-1})for(int hitResult:{0,7})for(int offer:{0,10}){++key;lostParries+=!parried(key,kind,key,offer,hitResult,4);}
+    ++key;lostParries+=!parried(key,2,key,10,7,4);
+    ++key;lostParries+=!parried(key,2,key,0,10,4);
+    ++key;lostParries+=!parried(key,2,key-1,0,7,4);
+    printf("red reaction: %d false parry receipts, %d real parries lost\n",falseReds,lostParries);fflush(stdout);
+    assert(!lostParries && !falseReds);
+    put(result,0x28,9);tick=1230;
     namespace dh=defenseHapticFixture;
     dh::DefStream stream;stream.att=enemy;stream.atk=20;stream.queryFirst=2000;stream.got=10;stream.played=false;
     queryAttack(enemy,20,2000);acceptedAttack(enemy,20,10,2000);
@@ -745,57 +860,42 @@ int main() {
     namespace e=effectsFixture;namespace f=e::gtr::r6;namespace a=audioFixture;
     assert(a::guardCue(0x02862143) && a::guardCue(0x180ac5d1) && a::guardCue(0xe0c92435));
     assert(!a::guardCue(0x8072c8ac) && !a::guardCue(0x00a07c66)); // Haptics only, Jin's voice.
-    auto wait=[&](u64 ms){tick+=ms;a::finishSilentClash(tick);};
-    auto accepted=[](){assert(a::gamePost(a::droppedGuardCue,7331,217,[](){})==217);};
-    e::deflectFeedback(enemy,point,tick);
-    assert(a::silentClash.impact==tick && a::posts==0 && e::hapx::haptics==1);
-    wait(96);assert(a::posts==0);wait(8);assert(a::posts==1 && a::lastCue==a::droppedGuardCue && a::lastObj==a::OBJ_CLASH);
-    wait(16);assert(a::posts==1);
-    auto impact=[&](int made){wait(350);e::made=made;e::deflectFeedback(enemy,point,tick);};
-    impact(1);wait(110);assert(a::posts==1 && !a::silentClash.impact); // Existing native visual, including a silent one.
-    impact(0);wait(110);assert(a::posts==1 && !a::silentClash.impact);
-    impact(2);wait(55);accepted();wait(55);assert(a::posts==1);
-    wait(320);e::made=2;accepted();wait(30);e::deflectFeedback(enemy,point,tick);wait(110);assert(a::posts==1);
-    impact(2);wait(70);accepted();wait(40);assert(a::posts==1);
-    impact(2);a::nativeGuardPosting=1;wait(100);a::nativeGuardPosting=0;assert(a::posts==1);
-    impact(2);++a::fp::rigEpoch;wait(101);assert(a::posts==1);
-    impact(2);wait(375);assert(a::posts==1); // No catch-up after hitch.
-    impact(2);a::placed=false;wait(105);a::placed=true;assert(a::posts==1);
-    impact(2);assert(!a::queueSilentClash(enemy,tick-10,point));wait(110);assert(a::posts==1); // Ambiguous overlapping contacts.
-    wait(350);e::made=2;e::deflectFeedback(enemy,point,tick-375);assert(!a::silentClash.impact);
-    e::deflectFeedback(enemy,nullptr,tick);wait(110);assert(a::posts==1);
-    a::rigidst::bladeAt=49;wait(350);e::deflectFeedback(enemy,nullptr,tick);assert(a::silentClash.impact==tick);
-    assert(a::silentClash.world[1]==2.5f);accepted();wait(110);a::rigidst::bladeAt=0;
+    auto wait=[&](u64 ms){tick+=ms;};
+    const auto accepted=[](){assert(a::gamePost(0x02862143u,7331,217,[](){})==217);};
+    for(int made:{2,1,0})for(int ms:{0,32,96,109,125,190,375}){
+        wait(400);e::made=made;
+        const auto prev=e::hapx::haptics;
+        e::deflectFeedback(enemy,point,tick);wait(ms);
+        assert(a::posts==0 && e::hapx::haptics==prev+1);
+    }
+    e::made=2;wait(350);e::deflectFeedback(enemy,point,tick-375);wait(110);
+    assert(!a::posts);
     namespace g=cbt::gdw;
     wait(350);cbt::deliveringStroke=g::helperStroke=900;g::helperEnemy=enemy;g::helperScene=g::fp::rigEpoch;
     adultGuardPress=tel.at=tick-15;g::planAt=tick;g::planCode=9;
     const int beforeNative=e::attempts;
     assert(f::gameBlockFx(enemy,true,point,tick)==2 && e::attempts==beforeNative && !f::nGbAnim);
-    e::deflectFeedback(enemy,point,tick);wait(110);assert(a::posts==2); // Plan code 9 by itself is not sound evidence.
+    e::deflectFeedback(enemy,point,tick);wait(110);assert(!a::posts);
     wait(350);g::planAt=tick;adultGuardPress=tel.at=tick-15;
-    e::deflectFeedback(enemy,point,tick);wait(40);accepted();wait(70);assert(a::posts==2);
+    e::deflectFeedback(enemy,point,tick);wait(40);accepted();wait(70);assert(a::posts==1);
     assert(!g::maySupplyClash(second,900,tick) && !g::maySupplyClash(enemy,901,tick));
     g::planCode=0;assert(!g::maySupplyClash(enemy,900,tick));g::planAt=0;assert(g::maySupplyClash(enemy,900,tick));
     g::helperStroke=0;cbt::deliveringStroke=0;
     wait(350);f::animation=true;assert(f::gameBlockFx(enemy,true,point,tick)==1);
-    assert(!a::anySilentClash && f::nGbAnim==1);
-    wait(120);assert(a::posts==2); // Starting a guard animation alone cannot request a fallback.
-    f::animation=false;assert(f::gameBlockFx(enemy,false,point,tick-125)==2 && !a::silentClash.impact);
-    assert(f::gameBlockFx(enemy,false,point,tick)==2&&!a::silentClash.impact);
-    assert(a::queueSilentClash(enemy,tick,point,true));wait(105);assert(a::posts==3);
+    assert(f::nGbAnim==1);
+    wait(120);assert(a::posts==1);
+    f::animation=false;assert(f::gameBlockFx(enemy,false,point,tick-125)==2);
+    assert(f::gameBlockFx(enemy,false,point,tick)==2);wait(109);assert(a::posts==1);
     blade_clash::Defense defense{1000,3,enemy};
     assert(!defense.ready(1063,200) && defense.ready(1064,200));
     tick+=1000;f::g_defStream={enemy,0};f::bfxJinImpact(enemy,tick);tick+=65;f::bfxJinDueTick(tick);
-    assert(f::nBfxJinMod==0 && !a::silentClash.impact); // Query with no committed impact.
+    assert(f::nBfxJinMod==0 && a::posts==1); // Query with no committed impact.
     f::g_defStream.resolvedAt=tick;f::bfxJinImpact(enemy,tick);tick+=375;f::bfxJinDueTick(tick);
     assert(f::nBfxJinMod==0);
     f::g_defStream.resolvedAt=tick;f::bfxJinImpact(enemy,tick);tick+=64;f::g_bfxNativeParryAt=tick;f::bfxJinDueTick(tick);
-    assert(f::nBfxJinGame==1 && f::nBfxJinMod==0 && !a::silentClash.impact);
+    assert(f::nBfxJinGame==1 && f::nBfxJinMod==0 && a::posts==1);
     tick+=400;f::g_defStream.resolvedAt=tick;f::bfxJinImpact(enemy,tick);tick+=65;f::bfxJinDueTick(tick);
-    assert(f::nBfxJinMod==1 && !a::silentClash.impact); // Never add audio to an incoming native parry.
-    // The two ordinary incoming block sparks from the recording were 625 ms
-    // apart. Neither their native reaction nor their particle proves audio.
-    a::rigidst::bladeAt=50;
+    assert(f::nBfxJinMod==1 && a::posts==1);
     auto defenseSpark=[&](int result,int proof,int made,int latency){
         const u64 original=tick;
         f::g_defStream={enemy,original,73,original-420,original-415,result};
@@ -803,107 +903,19 @@ int main() {
         e::made=made;f::bfxJinImpact(enemy,original);tick+=latency;f::bfxJinDueTick(tick);
     };
     const int beforeDefense=a::posts;
-    wait(350);defenseSpark(9,9,2,78);
-    assert(a::anySilentClash&&a::silentClash.impact==tick-78);
-    wait(31);assert(a::posts==beforeDefense);wait(1);assert(a::posts==beforeDefense+1);
-    wait(515);defenseSpark(9,0,2,65);
-    assert(a::gamePost(a::droppedGuardCue,7331,0,[](){})==0);wait(36);
-    assert(a::posts==beforeDefense+2); // refused native event
-    wait(350);defenseSpark(9,9,2,65);accepted();wait(36);
-    assert(a::posts==beforeDefense+2&&!a::anySilentClash); // native Wwise supplied it
-    for(int outcome:{10,11}){
-        wait(350);defenseSpark(9,outcome,2,65);assert(!a::anySilentClash); // a parry won despite a stale block query
-        wait(350);defenseSpark(outcome,0,2,65);assert(!a::anySilentClash);
+    for(int result:{9,10,11})for(int proof:{0,9,10,11})for(int made:{0,1,2}){
+        wait(350);defenseSpark(result,proof,made,65);wait(109);
+        assert(a::posts==beforeDefense);
     }
-    for(int made:{0,1}){wait(350);defenseSpark(9,9,made,65);assert(!a::anySilentClash);}
-    a::rigidst::bladeAt=0;wait(350);defenseSpark(9,9,2,65);assert(!a::anySilentClash);
-    puts("PASS incoming ordinary guard sparks only, two blocks, refused and accepted posts, stale query parries exempt");
-    wait(350); e::made=2; a::weaponObj=7331;
-    e::deflectFeedback(enemy,point,tick-57);
-    const int beforeAudio=a::posts;
-    wait(32); assert(a::posts==beforeAudio);
-    wait(13); assert(a::posts==beforeAudio+1 && a::lastObj==7331);
-    // The owner's saved learned event contains movement_arm_lift_01..11.
-    // Passing it through on the learned joint still provides the separate sheath observation.
-    const auto nothing=[](){};
-    const u64 heroEmitter=7331;
-    const u32 regularBlock=0x02862143u,spearBlock=0x25b59548u,armLift=0x05fc0af6u;
-    auto guardContact=[&](){wait(400);assert(a::queueSilentClash(enemy,tick,point,true));};
-    auto exercise=[&](u32 ev,u64 obj,u32 value,int expected){
-        guardContact();const int previous=a::posts;
-        wait(95);const u32 actual=a::gamePost(ev,obj,value,[&]{wait(8);});
-        assert(actual==value);
-        wait(8);wait(12);
-        assert(!a::silentClash.impact);
-        return a::posts-previous==expected;
-    };
-    assert(exercise(armLift,heroEmitter,18,1));  // Arm motion during the guard has no acoustic ownership.
-    assert(a::g_gameClangAt.load());             // The existing sheath observation still ran.
-    assert(exercise(regularBlock,heroEmitter,0,1)); // A refused native request leaves one fallback.
-    assert(exercise(spearBlock,heroEmitter,83,0));  // Successful native request owns the sound.
-    assert(exercise(0x8072c8acu,heroEmitter,19,1)); // Haptics-only event.
-    assert(exercise(regularBlock,a::OBJ_CLASH,86,1)); // A mod emitter cannot veto its own fallback.
-    guardContact();
-    const int timingBase=a::posts;
-    a::gamePost(regularBlock,heroEmitter,0,[&]{wait(205);});
-    wait(1);assert(a::posts==timingBase && !a::silentClash.impact);
-    // An older request completed after a new contact. Match its original request time.
-    wait(400);const u64 oldRequest=tick;
-    a::gamePost(regularBlock,heroEmitter,93,[&]{
-        wait(90);assert(a::queueSilentClash(enemy,tick,point,true));wait(10);
-    });
-    wait(91);assert(a::posts==timingBase+1 && a::latestGuardPost()==oldRequest);
-    wait(400);
-    const u64 newRequest=tick+4;
-    a::gamePost(regularBlock,heroEmitter,44,[&]{
-        wait(4);a::gamePost(spearBlock,heroEmitter,48,nothing);wait(6);
-    });
-    assert(a::latestGuardPost()==newRequest); // A later, valid timestamp survives out-of-order completion.
-    for(int stage=0;stage<2;++stage){
-        guardContact();const int previous=a::posts;
-        auto pending=[](){a::nativeGuardPosting=1;};
-        a::weaponObj=stage==0?heroEmitter:0;
-        if(stage==0)a::onWeapon=pending;else a::onPlacement=pending;
-        wait(103);assert(a::posts==previous && a::silentClash.impact);
-        a::onWeapon=nullptr;a::onPlacement=nullptr;a::nativeGuardPosting=0;
-        wait(8);assert(a::posts==previous+1 && !a::silentClash.impact);
+    for(u32 event:{0x02862143u,0x25b59548u,0xe0c92435u,0x05fc0af6u}){
+        for(u32 returned:{0u,314u}){
+            int calls=0;const int prev=a::posts;
+            assert(a::gamePost(event,7331,returned,[&](){++calls;})==returned);
+            assert(calls==1 && a::posts==prev+1);
+        }
     }
-    a::weaponObj=heroEmitter;guardContact();a::g_muteJinUntil=tick+1000;
-    wait(104);assert(a::lastObj==a::OBJ_CLASH);
-    guardContact();a::exemptObj=heroEmitter;wait(104);assert(a::lastObj==heroEmitter);
-    a::g_muteJinUntil=0;a::exemptObj=0;
-    // Two newly made sparks within one observation window. One accepted native
-    // block must cover only the closest original impact and cannot silence both.
-    for(int who=0;who<3;++who){
-        wait(350);const int previous=a::posts;
-        const u64 first=tick;
-        assert(a::queueSilentClash(enemy,first,point,true,301));
-        if(who==0)accepted();
-        wait(45);assert(a::queueSilentClash(enemy,first,point,true,301)); // no deadline renewal
-        assert(a::queueSilentClash(enemy,tick,point,true,302));
-        if(who==1)accepted();
-        wait(56);assert(a::posts==previous+(who==0?0:1));
-        wait(46);assert(a::posts==previous+(who==2?2:1));assert(!a::anySilentClash);
-    }
-    // Delayed simulation ticks and a different actor. Accepted native posts for
-    // two different contacts survive out-of-order completion and scene changes.
-    wait(350);const int settled=a::posts;
-    assert(a::queueSilentClash(enemy,tick,point,true,401));
-    a::gamePost(regularBlock,heroEmitter,72,[&]{
-        wait(50);assert(a::queueSilentClash(second,tick,point,true,402));accepted();
-    });
-    wait(105);assert(a::posts==settled&&!a::anySilentClash);
-    // Both posts may cluster close to the second guard, e.g. on one long frame.
-    // A later strike must not reserve both while the earlier spark adds a third.
-    wait(350);assert(a::queueSilentClash(enemy,tick,point,true,410));
-    wait(45);assert(a::queueSilentClash(second,tick,point,true,411));
-    wait(4);accepted();wait(20);accepted();wait(35);wait(48);
-    assert(a::posts==settled&&!a::anySilentClash);
-    wait(350);accepted();++a::fp::rigEpoch;
-    assert(a::queueSilentClash(enemy,tick,point,true,403));wait(105);assert(a::posts==settled+1);
-    puts("PASS repeated confirmed guards, no animation-only clang, independent post receipts and scene reset");
-    puts("PASS authored guard audio: arm lift, refused/in-flight and stale native posts, real spear block, mute and emitter priority");
-    puts("PASS game audio only for a new silent mod-owned spark; native guard/parry, overlap, refused and late cases silent");
+    assert(a::g_gameClangAt==tick);
+    puts("PASS native audio forwarded once, guard visuals and recoil kept, no delayed katana cue on sparks");
     guardInput::run();
     recoilFixture::run();
     lateFixture::run();
@@ -913,6 +925,17 @@ int main() {
 '''
 cpp = args.output / "native-commit.cpp"
 exe = args.output / "native-commit.exe"
+# The real receipt records the final result outside of the attack lock.
+trace_source = (root / "mod/src/adult_intercept_game.inc").read_text(encoding="utf-8")
+trace = trace_source[trace_source.index("struct GuardPollTrace {"):trace_source.index("// Only transitions for the same attack")]
+fixture = '#include <mutex>\n#include "adult_intercept.h"\n' + fixture.replace(
+    "static void logf(const char*,...){}", "static void logf(const char*,...){}\n" + trace)
+fixture=fixture.replace("static void logf(const char*,...){}", """
+static int expiredIntercepts=0;
+static void logf(const char* fmt,...){
+    if(std::strstr(fmt,"STRIKE: expired intercept"))++expiredIntercepts;
+}
+""")
 cpp.write_text(fixture, encoding="utf-8")
 subprocess.run([str(args.compiler / "clang++.exe"), "-std=c++17", "-O2", "-static",
                 "-I", str(root / "mod/src"), str(cpp), "-o", str(exe)], check=True)

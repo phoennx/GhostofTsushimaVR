@@ -184,6 +184,31 @@ inline DrawInput drawInput(float nativeMagnitude, float nativeHeading, float nat
     d.restoreMagnitude = live || release || curve; d.restoreHeading = live || steer;
     return d;
 }
+// A draw, stow or bow gesture keeps the walking object alive. The action can end (Stop, a new
+// action, its time limit) before the game leaves mode 16 or deactivates that object, and the
+// object still holds the request from before the action. What one consume of that leftover may do:
+// Pass = leave it to the game, Neutral = nobody is asking to walk, Live = the current request.
+enum class KeptWalk { Pass, Neutral, Live };
+struct KeptWalkInput {
+    float kept = 0;                 // the request the object still holds
+    bool sampled = false;           // a controller sample of the last 100 ms
+    bool lost = false;              // no controller sample for 250 ms or more
+    float stick = 0;                // your stick in the last sample
+    bool padMoving = false;         // the mod passes a left stick to the game
+    bool assisted = false;          // room-scale walking or an assisted step
+    bool live = false;              // the game's own current request is known
+    float liveMagnitude = 0;
+    bool handoff = false;           // the first moments of normal walking: only a proven neutral counts
+};
+inline KeptWalk keptWalk(const KeptWalkInput& n) {
+    if (!(n.kept > 0.05f && n.kept <= 1.001f)) return KeptWalk::Pass;   // never adds a walk to a standing Jin
+    const bool neutral = n.sampled && n.stick <= 0.03f && !n.padMoving && !n.assisted;
+    if (neutral) return KeptWalk::Neutral;
+    if (n.handoff) return KeptWalk::Pass;
+    if (n.live && n.liveMagnitude > 0.05f) return KeptWalk::Live;
+    // A held stick, an assisted step and a short gap are not a release.
+    return n.lost && !n.assisted ? KeptWalk::Neutral : KeptWalk::Pass;
+}
 // The action-root speed boost belongs to the old frozen-magnitude path only; with the live
 // request in charge the engine's own acceleration already carries the speed.
 inline bool drawRootBoostAllowed(bool eligible, bool nativeInputEnabled, int afterMs, Time now, Time retained) {

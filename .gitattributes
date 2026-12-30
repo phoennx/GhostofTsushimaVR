@@ -5,6 +5,7 @@ launcher/ui/defaults/owner-defaults.ini text eol=crlf
 mod/gotvr.ini text eol=crlf
 # Unified diff context lines intentionally contain a single leading space.
 *.patch -whitespace
+mod/src/afw_presets/*.diff -whitespace
 
 *.wav binary
 *.jpg binary

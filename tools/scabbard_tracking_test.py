@@ -26,7 +26,12 @@ static u64 epoch=1;
 static float stabSpeed[2]{};
 static avatar_rig::Owner rigOwner(int,int count){return {uintptr_t(node),epoch,count};}
 }
+// The shared publication path also checks for a seated support hand.
+// Keep that independent source off while checking the carried sheath.
+static struct {bool ok[2]{};float w[2]{};} ap;
 namespace swd {
+static bool twoHand=false;
+static struct {bool rightTracked=false,squeezeActive=false;float squeeze=0;} supportInput;
 static bool swingStab(int){return false;}
 namespace carry {
 static bool held=true,visualReady=false,returningGrip=false;

@@ -90,6 +90,8 @@ int main(){
   auto i=(y*n+x)*4;
   expected[i]=expected[i+1]=expected[i+2]=x==11?225:x==12?4:x==14?2:0;
   expected[i+3]=x==13?185:x==14?255:119;
+  // Empty texels and one additive channel at a time. All four must replace the old target.
+  if(x>=15 && x<=18){expected[i+3]=0;if(x>15)expected[i+x-16]=119;}
  }
  OK(up->Map(0,nullptr,(void**)&p));memcpy(p,expected,sizeof expected);up->Unmap(0,nullptr);
  bar(src,(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE|D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE),D3D12_RESOURCE_STATE_COPY_DEST);
@@ -98,6 +100,7 @@ int main(){
  for(int mode=0;mode<4;++mode){
   key::on=mode!=3;
   bar(dst,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_RENDER_TARGET);
+  c->ClearRenderTargetView(handle,sentinel,0,nullptr);
   assert(key::draw(c,sources,0,1,handle,n,n,srgb.Format,false,mode==2,false,false,nullptr,mode!=0));
   bar(dst,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COPY_SOURCE);
   auto out=upload;out.pResource=rb;D3D12_TEXTURE_COPY_LOCATION target{dst,D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,{}};
@@ -109,7 +112,7 @@ int main(){
    auto i=(y*n+x)*4;auto alpha=p[i+3];
    for(int k=0;k<3;++k)assert(abs(int(p[i+k])-int(expected[i+k]))<=1);
    if(x==14)assert(alpha==(mode>=2?255:10)); // pre-existing opaque black key, never rimmed
-   else if(mode!=1 || (x>=11 && x<=13))assert(alpha==expected[i+3]);
+   else if(mode!=1 || (x>=11 && x<=18))assert(alpha==expected[i+3]);
    else {
     const float dx=40.f*(x<n/2?x:n-1-x)/n, dy=22.5f*(y<n/2?y:n-1-y)/n;
     const float d=fminf(1.f,fminf(dx,dy));
@@ -119,7 +122,7 @@ int main(){
   rb->Unmap(0,nullptr);OK(a->Reset());OK(c->Reset(a,nullptr));
  }
  key::on=true;
- puts("PASS AFW translucent dark rim only, edge strokes, interiors, cinematic passthrough and black-key opt-out");
+ puts("PASS AFW dark rim, empty texel overwrite, zero-alpha glow, edge strokes, interiors, cinematic passthrough and black-key opt-out");
  // Production's separate HUD must work even if XR cannot create an image
  // in the game's native 10-bit format. Simulate advertised lists independently
  // of which headset (if any) is attached to this machine.

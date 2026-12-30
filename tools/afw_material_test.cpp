@@ -162,6 +162,36 @@ static void mirror() {
     h.jitter={};plane(20);check(!lit(),"high attachment coverage");
     plane(16);c.su.x=.25f;check(!lit(),"outside attachment segment");c.su.x=.5f;
 
+    // Near the guard the old 4.5 percent cutoff split continuous steel.
+    // Only track an opaque moving blade with agreeing depth and ownership.
+    auto guard=[&](float along=.041f,float z0=.25f,u32 bits=16u) {
+        p=rig();c.fg=false;c.sz=z0;
+        p.j[3].f[0]=-.5f*along;p.j[3].h[0]=p.j[3].f[0]+.03125f;
+        p.tip[0]=p.j[3].f[0]+.5f;
+        p.j[3].f[2]=p.j[3].h[2]=p.tip[2]=-z0;
+        std::fill(da.begin(),da.end(),depth(bits,z0));db=da;
+    };
+    guard();check(lit() && close(strength,.875f) && close(uv.x,.5625f),"moving blade at guard");
+    check(lit(true) && strength<=1.f,"bounded attachment highlight");
+    check(!lit(false,true),"tracked still area at guard");
+    guard(-.02f);check(!lit(),"hilt remains outside blade");
+    guard(.041f,.59f);check(!lit(),"distant blade at guard");
+    guard();p.j[3].f[1]=p.tip[1]=.048f;check(!lit(),"off-axis material");
+    for(float age:{0.f,-1.f,51.f}) {
+        guard();p.j[0].h[3]=age;check(!lit(),"stale or unavailable guard attachment");
+    }
+    guard();p.j[1].h[3]=1;check(!lit(),"animation over guard attachment");
+    guard();kk[75]=0;check(!lit(),"unavailable transparent coverage");kk[75]=1;
+    for(u32 bits:{0u,17u,32u,48u}) {
+        guard(.041f,.25f,bits);check(!lit(),"fresh guard ownership");
+        guard();db[center+4]=depth(bits,.25f);check(!lit(),"held guard ownership");
+        for(int d:{-1,1,-W,W}) {
+            guard();db[center+4+d]=depth(bits,.25f);check(!lit(),"guard ring ownership");
+        }
+    }
+    guard();db[center+4+W]=depth(16,.36f);check(!lit(),"guard depth step");
+    p=rig();c.sz=z;plane(16);
+
     afwseed::SCfg cfg;
     cfg.heldMoveBit=true;cfg.movingHandsOwn=false;cfg.freshFirst=true;
     cfg.material=&p;cfg.surfaceAgeMs=p.j[0].h[3];

@@ -41,18 +41,19 @@ inline uint32_t budget(uint32_t configured,int64_t periodNs,uint64_t waitUs) {
     if (us>waitUs/2) us=uint32_t(waitUs/2);
     return us>=250 ? us : 0;
 }
-// Only reserve observed Windows timer wake latency, never time the game took
-// to signal its fence. Short, polling, fixed-eye and manual-lead waits retain
-// their full allowance. All candidates still go through the normal scan.
+// Schedule one early alarm based only on Windows timer latency. A fence may
+// still arrive all the way to the original deadline. On a precise timer the
+// wait remains entirely event driven. Otherwise, yield and sample briefly
+// after the alarm, bounded by both 450 us and 1/4 of the remaining budget.
 struct TimerWake {
     Context context{};
     int64_t period=0;
     uint32_t meanUs=0;
     uint32_t reserve(Context c,int64_t ns,uint64_t remainingUs) {
         if (!context.same(c) || ns!=period) {context=c;period=ns;meanUs=0;}
-        if (remainingUs<1200 || c.fixedEye || meanUs<=80) return 0;
-        const uint32_t us=meanUs>=260 ? 180 : meanUs-80;
-        return us>remainingUs/10 ? uint32_t(remainingUs/10) : us;
+        if (remainingUs<1200 || c.fixedEye || meanUs<=40) return 0;
+        const uint32_t us=meanUs>=225 ? 450 : 2*meanUs;
+        return us>remainingUs/4 ? uint32_t(remainingUs/4) : us;
     }
     void note(uint64_t target,uint64_t woke) {
         // Ignore early returns and scheduler stalls. Learn the overrun
@@ -62,6 +63,13 @@ struct TimerWake {
         meanUs=(7*meanUs+(late>500 ? 500 : late)+4)/8;
     }
 };
+// With no published fence, re-scan at most 250 us after each alarm. Reserve
+// time once at the end of the entire wait, never once per polling step.
+inline uint32_t alarmDelay(uint32_t remainingUs,uint32_t reserve,bool pending) {
+    if (remainingUs<=reserve) return 0;
+    const uint32_t step=remainingUs-reserve;
+    return !pending && step>250 ? 250 : step;
+}
 struct Scan {
     bool ready=false;
     uint64_t pending=0;

@@ -284,6 +284,14 @@ static int runFile(const char *path, const char *pngDir, int &refsOut, Score &to
                     scf.surfaceAgeMs=material.j[0].h[3];
                 } else scf.ownership&=~8u;
             }
+            // Older captures lack a fixed-shot decision. A raw XR pose
+            // match alone cannot recover it after a camera discontinuity.
+            if(!scf.ownership && R.reserved[7]==afwcap::fixedActorTag && okAll && hA && hB &&
+               R.reserved[0]==3 && !R.reserved[1] && R.hasB && r<tail.material.size() &&
+               r<tail.records.size() && tail.records[r].reason==0 && !tail.records[r].gripMask) {
+                scf.fixedActor=true;
+                scf.material=&tail.material[r];
+            }
             scf.edgeRefine=h.hostVer>=1891; scf.handsStill=h.hostVer>=1890 && !rx.empty() && rx[r].reserved[3]!=0; scf.safeFill = h.hostVer >= 1889; scf.worldEdges = h.hostVer >= 1887; if(const char* v=getenv("AFW_S_WORLD_EDGES")) scf.worldEdges=atoi(v)!=0; scf.heldMoveBit = h.hostVer >= 1886 && (R.reserved[2] & 1u); Out os; afwseed::SStats ss;
             const bool traceThis = int(r) == traceReference;
             afwseed::warpS(R.k, sa, sb, hA, hB, scf, os, ss, VS.w ? &VS : nullptr, fS, gt.mask ? &gt : nullptr,

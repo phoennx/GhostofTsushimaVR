@@ -6,6 +6,25 @@ using namespace render_size_startup;
 int main(){
     const auto portrait=StepAspect::parse(L"2064x2208");
     const auto landscape=StepAspect::parse(L"3840x3552");
+    auto warp=portrait;
+    warp.alignAfw=true;
+    assert(portrait.size(2432).width==2274 && warp.size(2432).width==2280);
+    assert(portrait.size(2880).width==2692 && warp.size(2880).width==2696);
+    assert(warp.size(2692,2880).width==2692 && warp.size(2692,2880).height==2880);
+    assert(warp.size(2692,-1).width==2692 && warp.size(2692,-1).height==2692);
+    assert(warp.size(0).width==0 && warp.size(0).height==0);
+    for(auto shape : {portrait,landscape,StepAspect{},StepAspect::parse(L"2048x2047")}) {
+        for(int side=512;side<=4096;side+=8) {
+            const EyeSize before=shape.size(side);auto afw=shape;afw.alignAfw=true;
+            const EyeSize after=afw.size(side);
+            assert(after.width%8==0 && after.height%8==0);
+            assert(after.width<=side && after.height<=side);
+            assert(after.width>=before.width && after.width-before.width<8);
+            assert(after.height>=before.height && after.height-before.height<8);
+            assert(afw.size(side+1).width==shape.size(side+1).width);
+            assert(afw.size(side+1).height==shape.size(side+1).height);
+        }
+    }
     for (const EyeSize request : {portrait.size(2208), landscape.size(3840)}) {
         const EyeSize square{request.width,request.width};
         assert(rectangleFits(request,request,request));

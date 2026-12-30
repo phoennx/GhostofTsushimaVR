@@ -1,6 +1,7 @@
 // Exercise the actual SL -> NGX projection bridge. No hooks or GPU calls.
 #include <windows.h>
 #include "../deps/minhook/include/MinHook.h"
+#include "../mod/src/cheeky_center.h"
 #include <atomic>
 #include <cassert>
 #include <cstdint>
@@ -16,6 +17,8 @@ static struct {int phase=0;u32 frame=9,epoch=2;bool valid=true,flat=false,afwRen
 static bool g_playFlat=false,g_cheekyNative=true;
 static std::atomic<int> g_afw{1},mode{1};
 static std::atomic<bool> g_flatRender{false},optsSecond{true},slCenterK{true};
+static std::atomic<int> slPreset{11};
+static int g_dlssPreset=11,dlssMajor=310,dlssMinor=9;
 static std::atomic<u32> t_tick{0},g_renderEpoch{2},slEpoch{5};
 static std::atomic<u64> slOptionsKey{(u64(3)<<32)|(u64(1600)<<16)|1200};
 static u32 frameCtr(){return 9;}
@@ -25,7 +28,9 @@ static std::atomic<bool> ready{true};
 static struct {bool foveated=true,autoCenterMotion=true;} cfg;
 static bool beginHostAfw=true,endHostAfw=true;
 struct AfwEvaluationScope {
-    AfwEvaluationScope(void*,void*,void*,int phase,u32 frame,u32 epoch,u32 w,u32 h,bool warp,int native=-1,bool center=false){
+    AfwEvaluationScope(void*,void*,void*,int phase,u32 frame,u32 epoch,u32 w,u32 h,bool warp,int native,cheeky_center::View model,unsigned grid=0){
+        assert(grid==0);
+        const bool center=cfg.foveated && cfg.autoCenterMotion && model.pack(0);
         ++begins;assert(w==1600 && h==1200 && phase==g_cur.phase);
         if(g_afw)assert(warp && center==(cfg.foveated && cfg.autoCenterMotion && slCenterK.load()) && native==-1 && frame==9 && epoch==2);
         else assert(!warp && center && native==phase && !frame && !epoch);

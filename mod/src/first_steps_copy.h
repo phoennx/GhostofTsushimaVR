@@ -95,8 +95,8 @@ static Page content(){
         break;
     case Lesson::BloodWipe:
         p.title=L"Wipe off blood";p.informational=true;mark(1,Control::Grip);
-        p.description=L"With the katana drawn, flick your right wrist to shake blood off the blade.";
-        p.note=L"Or wipe the blade across your left forearm near the elbow.";
+        p.description=L"Hold the katana in your right hand and draw the blade across your left sleeve near the elbow.";
+        p.note=L"Keep your left forearm raised as you wipe.";
         break;
     case Lesson::Swing:
         p.title=L"Light cut";p.description=L"Hold the katana and make one deliberate cut across your body.";mark(1,Control::Grip);break;

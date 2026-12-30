@@ -19,7 +19,7 @@ static GvShared shared{},*S=&shared;
 static void logf(const char *s,...){printf("%s\n",s);}
 static void ok(HRESULT h){if(FAILED(h)){fprintf(stderr,"D3D12 error %08lx\n",h);abort();}}
 struct Chain {XrSwapchain sc=XR_NULL_HANDLE;u32 w=0,h=0;ID3D12Resource *img[1]{};ID3D12DescriptorHeap *rtv=nullptr;u32 step=0;DXGI_FORMAT fmt=DXGI_FORMAT_UNKNOWN;bool broken=false;};
-struct Shown {bool valid=false;u32 epoch=0,localOrigin=0,flags=0,ancOk=0,frame=0,imgFrame=0,ticket=0;GvPose pose{},raw{},imgPose{};float fov[4]{},ancO[3]{},ancL[9]{};};
+struct Shown {bool valid=false;u32 epoch=0,localOrigin=0,flags=0,ancOk=0,frame=0,imgFrame=0,ticket=0;GvPose pose{},raw{},imgPose{};float fov[4]{},imgFov[4]{},ancO[3]{},ancL[9]{};};
 static D3D12_RESOURCE_BARRIER barrier(ID3D12Resource *r,D3D12_RESOURCE_STATES a,D3D12_RESOURCE_STATES b){D3D12_RESOURCE_BARRIER v{};v.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;v.Transition={r,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,a,b};return v;}
 static ID3D12Resource *resource(D3D12_RESOURCE_DESC d,D3D12_HEAP_TYPE type,D3D12_RESOURCE_STATES state){
  D3D12_HEAP_PROPERTIES h{};h.Type=type;ID3D12Resource *r=nullptr;ok(dev->CreateCommittedResource(&h,D3D12_HEAP_FLAG_NONE,&d,state,nullptr,IID_PPV_ARGS(&r)));return r;
@@ -34,7 +34,7 @@ static bool makeChain(Chain &c,u32 w,u32 h,DXGI_FORMAT format){
 }
 static void killChain(Chain &c){if(c.img[0])c.img[0]->Release();if(c.rtv)c.rtv->Release();c={};}
 static bool acquire(Chain &,u32 &index){index=0;return true;}
-static void release(Chain &){}
+static bool release(Chain &){return true;}
 // A runtime compiler/library lookup reintroduced into the actual header must
 // fail this fixture's compilation, even if an event path has not run yet.
 #define LoadLibraryW SPARK_RUNTIME_SHADER_COMPILER_IS_FORBIDDEN
@@ -45,7 +45,7 @@ static void release(Chain &){}
 #undef GetProcAddress
 #undef LoadLibraryW
 
-struct Measure {bool recorded=false;u64 colored=0,alpha=0,energy=0,red=0;double cx=0,cy=0;};
+struct Measure {bool recorded=false;unsigned maxRed=0;u64 colored=0,alpha=0,energy=0,red=0,opaqueRed=0;double cx=0,cy=0;};
 int main(){ setvbuf(stdout,nullptr,_IONBF,0); setvbuf(stderr,nullptr,_IONBF,0); puts("starting WARP fixture");
  IDXGIFactory4 *factory=nullptr;ok(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
  IDXGIAdapter *warp=nullptr;ok(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp)));
@@ -65,7 +65,7 @@ int main(){ setvbuf(stdout,nullptr,_IONBF,0); setvbuf(stderr,nullptr,_IONBF,0); 
  Shown eyes[2]{};
  for(int e=0;e<2;++e){auto &s=eyes[e];s.valid=true;s.ancOk=1;s.epoch=4;s.localOrigin=2;s.pose.q[3]=1;s.pose.p[0]=e?.032f:-.032f;s.pose.p[1]=1.3f;s.raw=s.imgPose=s.pose;
  s.ancL[0]=100;s.ancL[5]=-100;s.ancL[7]=100;
- const float f[2][4]={{-.75f,.95f,.85f,-.65f},{-.9f,.7f,.72f,-.78f}};memcpy(s.fov,f[e],16);}
+ const float f[2][4]={{-.75f,.95f,.85f,-.65f},{-.9f,.7f,.72f,-.78f}};memcpy(s.fov,f[e],16);memcpy(s.imgFov,f[e],16);}
  auto inactive=[&](const char *label,bool eligible,u64 now){
   world_sparks_host::Depth depths[2]{};
   auto f=world_sparks_host::record(cmd,eyes,depths,eligible,4,2,now,0);
@@ -82,9 +82,12 @@ int main(){ setvbuf(stdout,nullptr,_IONBF,0); setvbuf(stderr,nullptr,_IONBF,0); 
  inactive("expired-before-first-event",true,1300);
  eyes[1].valid=false;inactive("invalid-eye-before-first-event",true,1035);eyes[1].valid=true;
  u64 serial=0;int slot=0;
- Chain sceneEyes[2]{};
+ Chain sceneEyes[2]{},exposure{};
+ float gray=0;
+ world_sparks_host::SceneLight probe{};
  world_sparks_host::DirectEyes *direct=nullptr;
  bool depthCenter=false;
+ world_sparks_host::Frame last{};
  auto run=[&](const char *label,float depthValue,bool depthOn,u64 now,bool eligible,int depthEye=-1){
    auto &targets=direct?sceneEyes:world_sparks_host::chains;
    const float clear[4]={0,0,direct?.001f:0.f,direct?1.f:0.f};
@@ -98,7 +101,18 @@ int main(){ setvbuf(stdout,nullptr,_IONBF,0); setvbuf(stderr,nullptr,_IONBF,0); 
    auto db=barrier(depth,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COMMON);cmd->ResourceBarrier(1,&db);
    world_sparks_host::Depth depths[2]{};
    if(depthOn)for(int eye=0;eye<2;++eye)if(depthEye<0||eye==depthEye)depths[eye]={depth,D3D12_RESOURCE_STATE_COMMON,n,n,.1f};
-   auto frame=world_sparks_host::record(cmd,eyes,depths,eligible,4,2,now,slot++%3,direct);
+   D3D12_RESOURCE_BARRIER source{};
+   if(probe.image){
+     const float tone[]={gray,gray,gray,1.f};
+     cmd->ClearRenderTargetView(exposure.rtv->GetCPUDescriptorHandleForHeapStart(),tone,0,nullptr);
+     source=barrier(probe.image,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_COMMON);
+     cmd->ResourceBarrier(1,&source);
+   }
+   auto frame=world_sparks_host::record(cmd,eyes,depths,eligible,4,2,now,slot++%3,direct,&probe);
+   if(probe.image){
+     std::swap(source.Transition.StateBefore,source.Transition.StateAfter);cmd->ResourceBarrier(1,&source);
+   }
+   last=frame;
    if(direct){
     assert(frame.inScene==frame.recorded);
     for(int e=0;e<2;++e)assert(!frame.acquired[e]&&!frame.views[e].subImage.swapchain);
@@ -114,7 +128,11 @@ int main(){ setvbuf(stdout,nullptr,_IONBF,0); setvbuf(stderr,nullptr,_IONBF,0); 
    for(int e=0;e<2;++e){unsigned char *p=nullptr;ok(readback[e]->Map(0,nullptr,(void**)&p));
     for(UINT y=0;y<n;++y)for(UINT x=0;x<n;++x){const auto i=(size_t(y)*n+x)*4;const u32 energy=p[i]+p[i+1]+p[i+2];
      if(direct && (!x||!y||x==n-1||y==n-1))assert(!p[i]&&!p[i+1]&&p[i+2]&&p[i+3]==255);
-     if(p[i]>35&&p[i]>3u*p[i+1]&&p[i]>3u*p[i+2])++result[e].red;
+     if(p[i]>result[e].maxRed)result[e].maxRed=p[i];
+     if(p[i]>35&&p[i]>3u*p[i+1]&&p[i]>3u*p[i+2]){
+        ++result[e].red;
+        if(p[i+3]>192)++result[e].opaqueRed;
+     }
      if(energy){result[e].colored++;result[e].energy+=energy;result[e].cx+=double(x)*energy;result[e].cy+=double(y)*energy;}if(p[i+3])result[e].alpha++;}
     readback[e]->Unmap(0,nullptr);if(result[e].energy){result[e].cx/=result[e].energy;result[e].cy/=result[e].energy;}
     result[e].recorded=frame.recorded;
@@ -172,6 +190,117 @@ int main(){ setvbuf(stdout,nullptr,_IONBF,0); setvbuf(stderr,nullptr,_IONBF,0); 
  shared.wipeDroplet={};auto onlySpark=run("sparks-after-droplets",0,false,1035,true);
  for(int e=0;e<2;++e)assert(onlySpark[e].energy==visible[e].energy && concurrent[e].energy==both[e].energy);
  shared.worldSpark={};auto absent=run("no-event",0,false,1035,true);for(auto &m:absent)assert(m.colored==0&&m.alpha==0);
+ // A 31 ms crawler-to-cut gap occurred in a single fight. The two
+ // independent emitters must coexist without replacing a wipe or spark.
+ auto cut=contact;
+ cut.id=1;cut.issuedMs=1031;cut.point[1]=1.25f;cut.normal[0]=1;cut.normal[1]=0;cut.power=1;
+ shared.worldSparkSeq=0;shared.wipeDropletSeq=0;
+ gvPublishCombatBlood(S,cut);
+ auto solo=run("cut-only",0,false,1110,true);
+ for(int e=0;e<2;++e){
+   assert(solo[e].red>100 && solo[e].opaqueRed>20);
+   assert(last.blood[0].id==1 && last.blood[0].cut && last.blood[0].draws[e]>0);
+   assert(!last.wipeId && !last.dropDraws[e]);
+ }
+ assert(fabs(solo[0].cx-solo[1].cx)>10);
+ // Real GPU samples on the production pipeline. No encoded signal from
+ // another eye, an invalid anchor, a menu, the previous scene, or depth.
+ assert(!last.blood[0].sceneSample);
+ assert(!probe.bind(depth,eyes[0],0));
+ auto badView=eyes[0];badView.flags=GV_SLOT_THEATER;
+ assert(makeChain(exposure,n,n,DXGI_FORMAT_R8G8B8A8_UNORM));
+ assert(!probe.bind(exposure.img[0],badView,0));
+ badView=eyes[0];badView.ancOk=0;
+ assert(!probe.bind(exposure.img[0],badView,0));
+ assert(probe.bind(exposure.img[0],eyes[0],0));
+ gray=.025f;
+ auto night=run("night-spray",.02f,true,1110,true);
+ assert(last.blood[0].sceneSample);
+ gray=.80f;
+ auto sun=run("sunlit-spray",.02f,true,1110,true);
+ assert(last.blood[0].sceneSample);
+ for(int e=0;e<2;++e){
+   printf("exposure eye %d, red peak %u/%u/%u\n",e,night[e].maxRed,solo[e].maxRed,sun[e].maxRed);
+   assert(night[e].maxRed>8 && night[e].maxRed<44 && sun[e].maxRed<128);
+   assert(night[e].alpha==sun[e].alpha && night[e].alpha==solo[e].alpha);
+   assert(night[e].energy<solo[e].energy && sun[e].energy>solo[e].energy);
+   assert(sun[e].maxRed>2*night[e].maxRed);
+ }
+ auto covered=run("sunlit-near-wall",.4f,true,1110,true);
+ for(auto &m:covered)assert(m.colored==0 && m.alpha==0);
+ probe.camera.p[0]=100.f;
+ auto outOfFrame=run("offscreen-light-probe",0,false,1110,true);
+ assert(!last.blood[0].sceneSample);
+ for(int e=0;e<2;++e)assert(outOfFrame[e].energy==solo[e].energy);
+ probe={};killChain(exposure);
+ for(auto fmt:{DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,DXGI_FORMAT_R10G10B10A2_UNORM,DXGI_FORMAT_R16G16B16A16_FLOAT}){
+   assert(makeChain(exposure,n,n,fmt));
+   if(fmt==DXGI_FORMAT_R10G10B10A2_UNORM)assert(!probe.bind(exposure.img[0],eyes[0],0));
+   assert(probe.bind(exposure.img[0],eyes[0],200.f));
+   gray=.01f;auto dim=run("dim-exposure",0,false,1110,true);
+   gray=.62f;auto bright=run("bright-exposure",0,false,1110,true);
+   assert(last.blood[0].sceneSample);
+   for(int e=0;e<2;++e)assert(dim[e].energy<bright[e].energy && bright[e].maxRed<128);
+   probe={};killChain(exposure);
+ }
+ puts("PASS wound probe SDR/sRGB/HDR, dark, bright, offscreen, flat, behind occluder");
+ // Every velocity in a narrow forward cone remains inside the
+ // sleeve. Both cut faces can eject liquid. Exercise the return fan
+ // through the actual shader with an opaque plane 7 cm nearer than
+ // the joint, including a stroke pointing directly away from the eyes.
+ auto forwardCut=cut;forwardCut.normal[0]=0;forwardCut.normal[1]=1;
+ gvPublishCombatBlood(S,forwardCut);
+ auto exposed=run("forward-cut-clearing-sleeve",.1f/1.18f,true,1151,true);
+ for(auto &m:exposed)assert(m.red>35 && m.opaqueRed>8);
+ gvPublishCombatBlood(S,cut);
+ auto late=run("cut-tail",0,false,1305,true);
+ for(auto &m:late)assert(m.red>8);
+ auto nearCut=run("cut-behind-left-wall",.4f,true,1110,true,0);
+ assert(!nearCut[0].alpha && nearCut[1].energy==solo[1].energy);
+ auto farCut=run("cut-before-far-wall",.02f,true,1110,true);
+ auto gone=run("cut-expired",0,false,1391,true);
+ for(int e=0;e<2;++e)assert(farCut[e].energy==solo[e].energy && !gone[e].recorded && !gone[e].alpha);
+ eyes[0].ancOk=0;
+ auto bad=run("cut-missing-eye-anchor",0,false,1110,true);
+ for(auto &m:bad)assert(!m.recorded && !m.alpha);
+ eyes[0].ancOk=1;
+ for(auto &eye:eyes)eye.localOrigin++;
+ bad=run("cut-after-recenter",0,false,1110,true);
+ for(auto &m:bad)assert(!m.recorded && !m.alpha);
+ for(auto &eye:eyes){--eye.localOrigin;eye.epoch++;}
+ bad=run("cut-prior-scene",0,false,1110,true);
+ for(auto &m:bad)assert(!m.recorded && !m.alpha);
+ for(auto &eye:eyes)--eye.epoch;
+ ++shared.combatBloodSeq;
+ bad=run("cut-torn-write",0,false,1110,true);
+ for(auto &m:bad)assert(!m.recorded && !m.alpha);
+ ++shared.combatBloodSeq;
+ auto wound=cut;wound.id=2;wound.issuedMs=1000;wound.point[0]=-.3f;wound.power=.7f;
+ wound.normal[0]=0;wound.normal[2]=1;
+ gvPublishCombatBlood(S,wound);
+ auto two=run("cut-and-wound",0,false,1110,true);
+ for(int e=0;e<2;++e){
+   assert(last.blood[0].draws[e]>0 && last.blood[1].draws[e]>0 && !last.blood[1].cut);
+   assert(two[e].red>solo[e].red && two[e].energy>solo[e].energy);
+ }
+ auto farBurst=cut;farBurst.id=3;farBurst.point[1]=2.3f;farBurst.point[2]=.85f;
+ gvPublishCombatBlood(S,farBurst);
+ gvPublishWipeDroplets(S,spray);gvPublishWorldSpark(S,contact,2);
+ auto all=run("three-bursts-wipe-shield",0,false,1110,true);
+ for(int e=0;e<2;++e){
+   assert(last.blood[2].draws[e]>0 && last.dropDraws[e]>0 && all[e].energy>two[e].energy);
+   assert(last.wipeId==spray.id && all[e].red>two[e].red);
+ }
+ for(auto &b:shared.combatBlood)b={};
+ shared.worldSpark={};shared.wipeDroplet={};
+ auto eyeCut=cut;eyeCut.point[1]=.1f;
+ gvPublishCombatBlood(S,eyeCut);
+ auto close=run("cut-near-eye-suppressed",0,false,1070,true);
+ for(auto &m:close)assert(!m.recorded && !m.alpha);
+ shared.combatBloodSeq=0;
+ printf("PASS paired cut red pixels %llu/%llu, high opacity %llu/%llu, concurrent wounds, stale/torn rejection, per-eye depth and near-eye suppression\n",
+       (unsigned long long)solo[0].red,(unsigned long long)solo[1].red,
+       (unsigned long long)solo[0].opaqueRed,(unsigned long long)solo[1].opaqueRed);
  // Actual both-eye game images of packet 7959, archived capture afwcap_7.bin.
  // Guard and tip are a controlled blade pose across the right frustum edge.
  // The old single emitter at 85% produces no pixels in either image, although
@@ -212,8 +341,8 @@ int main(){ setvbuf(stdout,nullptr,_IONBF,0); setvbuf(stderr,nullptr,_IONBF,0); 
   printf("partial creation failure %d: every owned chain/heap/pipeline released PASS\n",failure);
  }
  // The second partial allocation above occurred before any XR work was
- // submitted to these targets. It may be retried on a distinct visible wet
- // gesture only. Repeated frames and ordinary sparks cannot allocate again.
+ // submitted to these targets. A distinct visible shield impact, wipe
+ // or cut may retry. Ordinary scenery must not trigger allocation.
  shared.worldSpark={};shared.wipeDroplet={};
  world_sparks_host::Depth emptyDepths[2]{};
  auto idleTick=[&](u64 at){return world_sparks_host::record(cmd,eyes,emptyDepths,true,4,2,at,0);};
@@ -233,6 +362,26 @@ int main(){ setvbuf(stdout,nullptr,_IONBF,0); setvbuf(stderr,nullptr,_IONBF,0); 
  assert(recoveredDrop[0].red>20 && recoveredDrop[1].red>20 && chainCalls==6);
  world_sparks_host::stop();
 
+ // Simulate a failed warm-up followed by a shield-only fight.
+ world_sparks_host::tried=false;chainCalls=0;failChainAt=2;
+ assert(!world_sparks_host::init() && chainCalls==2);
+ auto savedWipe=shared.wipeDroplet;shared.wipeDroplet={};
+ shared.worldSpark=contact;shared.worldSparkSeq=2;
+ shared.worldSpark.id=(1ull<<63)|71u;shared.worldSpark.issuedMs=9000;
+ failChainAt=4;
+ auto failed=idleTick(9035);
+ assert(failed.shield.id==shared.worldSpark.id && !failed.recorded && chainCalls==4);
+ for(u64 t=9040;t<9180;t+=10)assert(!idleTick(t).recorded && chainCalls==4);
+ ++shared.worldSpark.id;shared.worldSpark.issuedMs=10000;
+ assert(!idleTick(10035).recorded && chainCalls==4);
+ ++shared.worldSpark.id;shared.worldSpark.issuedMs=15000;
+ auto recoveredShield=run("shield after transient eye allocation refusal",0,false,15035,true);
+ assert(last.shield.id==shared.worldSpark.id && last.shield.draws[0] && last.shield.draws[1]);
+ for(auto& m:recoveredShield)assert(m.recorded && m.colored>20);
+ assert(chainCalls==6);
+ shared.worldSpark={};shared.wipeDroplet=savedWipe;
+ world_sparks_host::stop();
+
  // A projection-only recorder sees the last projection. In a mirror session
  // there must be no second scene, no extra XR acquisitions, no transparent
  // clear, and the published eye viewports must drive the depth lookup.
@@ -246,11 +395,24 @@ int main(){ setvbuf(stdout,nullptr,_IONBF,0); setvbuf(stderr,nullptr,_IONBF,0); 
   direct->rt[e]=sceneEyes[e].rtv->GetCPUDescriptorHandleForHeapStart();
   direct->rect[e]={0,0,LONG(n),LONG(n)};
  }
+ assert(makeChain(exposure,n,n,DXGI_FORMAT_R8G8B8A8_UNORM));
+ assert(probe.bind(exposure.img[0],eyes[0],0));gray=.54f;
  const auto calls=chainCalls;
+ auto sceneCut=cut;sceneCut.issuedMs=8000;sceneCut.id=4;sceneCut.point[2]=1.6f;
+ gvPublishCombatBlood(S,sceneCut);
+ auto heldWipe=shared.wipeDroplet;shared.wipeDroplet={};
+ auto inlineCut=run("OBS cut",0,false,8075,true);
+ for(auto &m:inlineCut)assert(m.recorded&&m.red>40&&m.alpha==n*n&&m.colored==n*n);
+ assert(last.inScene && last.blood[0].id==4 && last.blood[0].sceneSample && !last.wipeId);
+ auto inlineWall=run("OBS cut behind wall",.4f,true,8075,true);
+ for(auto &m:inlineWall)assert(!m.red&&m.alpha==n*n);
+ shared.wipeDroplet=heldWipe;shared.combatBloodSeq=0;
  auto inlineBlood=run("OBS droplets",0,false,8035,true);
  for(auto &m:inlineBlood)assert(m.recorded&&m.red>20&&m.alpha==n*n&&m.colored==n*n);
  shared.worldSpark=contact;shared.worldSparkSeq=2;shared.wipeDroplet={};
+ shared.worldSpark.id|=1ull<<63;
  auto inlineSpark=run("OBS sparks",0,false,1035,true);
+ assert(last.shield.id==shared.worldSpark.id && last.shield.draws[0] && last.shield.draws[1]);
  for(auto &m:inlineSpark)assert(m.recorded&&m.alpha==n*n&&m.colored==n*n);
  auto held=direct->rt[1];direct->rt[1]={};
  auto skipped=run("OBS missing right image",0,false,1035,true);
@@ -269,6 +431,7 @@ int main(){ setvbuf(stdout,nullptr,_IONBF,0); setvbuf(stderr,nullptr,_IONBF,0); 
  }
  assert(chainCalls==calls);
  world_sparks_host::stop();
+ probe={};killChain(exposure);
  for(auto &eye:sceneEyes)killChain(eye);
  puts("PASS OBS scene blend, no clear, no auxiliary projection, distinct subrect depth, paired ownership");
  for(auto &r:readback)r->Release();depthRtv->Release();depth->Release();cmd->Release();allocator->Release();fence->Release();queue->Release();CloseHandle(finished);dev->Release();

@@ -131,10 +131,12 @@ static u64 nSync = 0, nSyncFail = 0;
 static float gripForceFull = 0.45f;   // 0.22.250 index_grip_force_full: the grip force that reads as a full squeeze (0 = use the capacitive value as before)
 
 // before xrCreateInstance: which optional controller extensions the runtime offers (enabled when present)
-static void pickExtensions(PFN_xrGetInstanceProcAddr gpa) {
+static void pickExtensions(PFN_xrGetInstanceProcAddr gpa, bool *hasVisibility=nullptr) {
     PFN_xrEnumerateInstanceExtensionProperties en = nullptr; gpa(XR_NULL_HANDLE, "xrEnumerateInstanceExtensionProperties", (PFN_xrVoidFunction *)&en);
     if (!en) return; u32 n = 0; if (XR_FAILED(en(nullptr, 0, &n, nullptr)) || !n) return;
     std::vector<XrExtensionProperties> ep(n, {XR_TYPE_EXTENSION_PROPERTIES}); en(nullptr, n, &n, ep.data());
+    if(hasVisibility)for(const auto& e:ep)
+        if(!strcmp(e.extensionName,XR_KHR_VISIBILITY_MASK_EXTENSION_NAME))*hasVisibility=true;
     for (const char *w : kWantExt) for (auto &e : ep) if (!strcmp(e.extensionName, w)) { enabledExt.push_back(w); break; }
     std::string l; for (auto *e : enabledExt) { l += " "; l += e; } logf("controllers: optional profile extensions offered and enabled:%s", l.empty() ? " none" : l.c_str());
     // WRIST_HUD.md W1/W3: every extension the runtime offers, logged once (does it have XR_FB_composition_layer_depth_test /

@@ -1,5 +1,5 @@
 // Only for a missing native wipe emitter. Never substitute a generic hit effect.
-static void emitWipeSpray(uintptr_t hero, uintptr_t blade, bool elbow) {
+static void emitWipeSpray(uintptr_t hero, uintptr_t blade) {
     if (!game_layout::updated || GetCurrentThreadId() != t_tick.load() ||
         !S || !blade || !hero || (uintptr_t)fp::heroPtr() != hero) return;
     const auto owner = fp::rigOwner(reinterpret_cast<u8*>(hero), 655);
@@ -25,7 +25,7 @@ static void emitWipeSpray(uintptr_t hero, uintptr_t blade, bool elbow) {
         return;
     }
     const auto axis=contact_constraints::sub(steel.tip,steel.guard);
-    float bladeT=elbow?.5f:.85f;
+    float bladeT=.5f;
     afwanc::Anc anchor;
     if(g_cur.valid && !g_cur.flat && g_cur.tracking.valid && g_cur.epoch==g_renderEpoch.load() &&
        g_cfg.unitsPerM>0 && afwanc::get(g_cur.frame,anchor)){
@@ -44,8 +44,7 @@ static void emitWipeSpray(uintptr_t hero, uintptr_t blade, bool elbow) {
     }
     const auto point=contact_constraints::add(steel.guard,contact_constraints::mul(axis,bladeT));
     alignas(16) float position[]{point.x,point.y,point.z,1.f};
-    // A wrist snap throws blood across the blade. Its previous and current
-    // orientations recover that motion even when Jin himself is running.
+    // Use the blade’s change of orientation during the wipe to exclude movement of the player.
     auto travel=axis;
     if(trackedHere(g_previousWipeBlade,g_previousWipeSpace) && trackedHere(g_recoilBlade,g_wipePoseSpace)){
         const auto swingAxis=contact_constraints::sub(g_recoilBlade.tip,g_recoilBlade.guard);

@@ -30,7 +30,17 @@ assert "if(fresh&&ready)copyFrame(frame,&drawn)" in game and "if(!drawn)replayDe
 assert "g_cfg.mirrorWide" in replay and "swapchain_queue::sameObject(verified.Get(),q)" in replay
 assert not any(token in replay for token in ("imageLease","nativePairWrite","borrowed_images","->Wait(","WaitForSingleObject","g_ring","producerOrder.before"))
 assert "useGame&&gameFresh&&!presentationHold&&!fgRepeat&&!first_steps_host::room.active" in section(host,"spectator_host::captureEyes(","submitCl();")
-assert section(host,"spectator_host::captureEyes(","submitCl();").count(";")==1
+# Only the optional timestamp marker may separate capture from submission.
+# Keep the tail explicit so a mirror wait or new copy still fails this check.
+queue_tail = section(host, "spectator_host::captureEyes(", "submitCl();")
+assert "".join(queue_tail.split()) == (
+    "spectator_host::captureEyes(c,pick,acq,afwA,mirrorFlat,"
+    "useGame&&gameFresh&&!presentationHold&&!fgRepeat&&!first_steps_host::room.active,displayOrigin);"
+    "constintheadsetSlot=ring;"
+    "constboolafwListMarked=afwA>=0&&afw_trace::tailProbe.due(frameWaitDone)&&"
+    "afw::trace[1-afwA].success&&!afw::trace[1-afwA].reused&&"
+    "afw_trace::tailProbe.mark(c,headsetSlot);constboolheadsetListQueued="
+)
 assert "pick[0].ticket==pick[1].ticket" in spectator and "pick[0].imgFrame==pick[1].imgFrame" in spectator
 assert "!S->afwOn&&" in spectator and "k.fa==fresh.fence" in spectator
 prefix = gpu[:gpu.index("static bool nearShape")].replace('../mod/src/spectator_gpu.h','spectator_gpu.h')

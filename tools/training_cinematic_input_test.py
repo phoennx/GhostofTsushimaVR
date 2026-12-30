@@ -113,7 +113,7 @@ struct {bool on=false;} snap;
 static bool catching=false,atHeadWas[2]{},headingReset=false,trigWas[2]{},turnArmed=false,trigFist[2]{};
 static u64 trigFrom[2]{},lessonKunaiUntil=0;
 static menu_gesture::Cinematic cinematicMenu;static menu_gesture::Hold mg;
-static u32 prevBtn[2]{};static float stickMag=0;static u64 rsDriveUntil=0,lungeUntil=0,lastPoll=0;
+static u32 prevBtn[2]{};static float stickMag=0;static int padOutLX=0,padOutLY=0;static u64 rsDriveUntil=0,lungeUntil=0,lastPoll=0;
 static input_context::HorseCharge horseCharge;
 static input_context::StandoffTrigger standoffTrigger;
 static std::atomic<u64> forceUntil{0},forceFrom{0},guardButtonUntil{0},nForced{0};static std::atomic<u32> forceMask{0};

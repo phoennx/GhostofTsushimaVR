@@ -28,6 +28,9 @@ struct Sample {
     int recoveryEntry=0;float command=0,forward=-100;
 };
 struct Summary { uint32_t pushedMs = 0, heldMs = 0, longestMs = 0, from = 0, to = 0; int i0 = -1, i1 = -1; int samples = 0; uint32_t largestGap=0; };
+// .290 (owner: "stuck directional movement when I let go of the bow itself"): the opposite of a hold. Neither your stick nor the mod asks for a
+// step, long enough for Jin to have stopped, and he still travels.
+struct Drift { uint32_t longestMs = 0, from = 0; float speed = 0; int i0 = -1; };
 struct Win {
     // Store a complete three-second window even at 165 Hz. The previous
     // 192-sample cap lost the end of a recovery after 1.16 s at that rate.
@@ -57,6 +60,21 @@ struct Win {
             if(gap>r.largestGap)r.largestGap=gap;
         }
         return r;
+    }
+    Drift drift(float speedMin = 0.6f, uint32_t restFor = 600) const {
+        Drift d; int rest = -1, run = -1;
+        for (int i = 0; i < n; i++) {
+            const Sample& v = s[i];
+            const bool still = std::isfinite(v.stick) && v.stick <= 0.05f && v.pad <= 0.05f && !v.block && v.mode != 15;   // riding and scenes move him themselves
+            if (!still) { rest = run = -1; continue; }
+            if (rest < 0) rest = i;
+            if (v.t - s[rest].t < restFor || !std::isfinite(v.speed) || v.speed < speedMin) { run = -1; continue; }
+            if (run < 0) run = i;
+            const uint32_t len = v.t - s[run].t;
+            if (len > d.longestMs) { d.longestMs = len; d.from = s[run].t; d.i0 = run; }
+            if (d.i0 == run && v.speed > d.speed) d.speed = v.speed;
+        }
+        return d;
     }
 };
 } // namespace move_trace

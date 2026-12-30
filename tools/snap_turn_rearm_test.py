@@ -43,7 +43,7 @@ struct {bool on=false;}snap;
 static std::atomic<u64> lookTgtAt{0};
 static bool turnArmed=true,catching=false,stickBusy=false;
 static int nGameCamPolls=0,nSnaps=0,turnSeq=0,nBowArrowType=0,bowArrowDir=0,dartItem=0,arrowItem=0;
-static u64 turnAt=0,bowArrowUntil=0,blowEventAt=0,stickMag=0,rsDriveUntil=0,lungeUntil=0;
+static u64 turnAt=0,bowArrowUntil=0,blowEventAt=0,stickMag=0,rsDriveUntil=0,lungeUntil=0;static int padOutLX=0,padOutLY=0;
 static std::atomic<int>g_gameCamView{0},bowHeld{0},blowgunOn{0};static bool blowOnCfg=false;
 static constexpr int XB_B=2,XB_X=4,XB_Y=8,XB_A=1;
 struct {bool turnSmooth=false;float smoothGain=1,snapDeg=30,dead=.2f;}cfg;

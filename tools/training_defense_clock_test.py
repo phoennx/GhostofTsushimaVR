@@ -3,6 +3,7 @@ from pathlib import Path
 import argparse,re,subprocess
 root=Path(__file__).resolve().parents[1]
 p=argparse.ArgumentParser(description=__doc__);p.add_argument('--compiler',type=Path,required=True)
+p.add_argument('--output',type=Path)
 p.add_argument('--source',type=Path,default=root/'mod/src/gotvr.cpp');a=p.parse_args();s=a.source.read_text()
 def block(start):
     first=s.index('{',start);depth=0
@@ -12,7 +13,7 @@ def block(start):
 ct=s[s.index('struct CtRec {'):s.index('// a queued touch at its release:')]
 adult=block(s.index('static bool adultDefenseBlocks(u8 *en, u64 now) {'))
 if "releasedTouch.early" in adult:
-    adult="static u64 deliveringStroke=0,deliveringTouch=0;static combat_contact::DeferredTouch releasedTouch;\n"+adult
+    ct="static u64 deliveringStroke=0,deliveringTouch=0;static combat_contact::DeferredTouch releasedTouch;\n"+ct
 latches=s[s.index('struct Latch {'):s.index('static u64 childDefenseAt(') if 'static u64 childDefenseAt(' in s else s.index('static thread_local bool t_eoOn')]
 sample=block(s.index('static u64 childDefenseAt(')) if 'static u64 childDefenseAt(' in s else ''
 cts_start=s.index('struct CtS {');cts=s[cts_start:s.index('// 0.22.117 GUARD RESEARCH',cts_start)]
@@ -34,11 +35,15 @@ impact_marker='    if(g_parryImpact && d.resolvedAt && fp::rigKind.load()==634)'
 impact=s[s.index(impact_marker):s.index('\n    if (g_parryImpact && d.resolvedAt && !d.restamped',s.index(impact_marker))] if impact_marker in s else ''
 restamp=re.search(r'for \(int i = 0; i < 8; i\+\+\) if \(ctTab\[i\]\.att == a[^\n]+',s[s.index('static void parryImpactTick()'):]).group()
 touch=block(s.index('static u64 outgoingTouchAt('))
-proof=s[s.index('struct AttackProof {'):s.index('static DefStream g_defStream;')]
+proof=s[s.index('static bool defenseOwnerCurrent('):s.index('static void queryAttack(u8 *actor,')]+s[s.index('struct AttackProof {'):s.index('static DefStream g_defStream;')]
 impact_select=s[s.index('    const bool training=contact && contact->physicalClock;'):s.index('    if (!d.resolvedAt && impact',s.index('static void parryImpactTick()'))]
 line_branch=block(s.index('                if(lesson) {',s.index('const auto enemyChest=',s.index('static int vrWant('))))
 pre=r'''
+#include "combat_style.h"
 #include "training_defense.h"
+#include "shield_gadget.h"
+#include "adult_parry.h"
+#include "adult_intercept.h"
 #include "training_contact.h"
 #include "combat_contact_identity.h"
 #include <atomic>
@@ -46,6 +51,7 @@ pre=r'''
 #include <cstdio>
 #include <cstdlib>
 using u8=unsigned char;using u32=uint32_t;using u64=uint64_t;
+static int enemyGripRole(u8*,bool){return shield_gadget::Separate;} // Training fixtures carry no pole.
 static u64 now=1000,clockStep=0;static u64 GetTickCount64(){u64 t=now;now+=clockStep;return t;}
 static bool g_playFlat=false,g_parryImpact=true;static int pcPostDefMs=300,ppInvulnMs=100,pcMode=3,pcHybridCm=45;
 static float clashCm=18,pcEnhHoldCm=20,pcEnhCrossDeg=25;
@@ -73,20 +79,24 @@ static void AcquireSRWLockExclusive(int*){}static void ReleaseSRWLockExclusive(i
 struct AttackBookGuard {};
 static combat_contact::AttackBook observedAttacks;
 @FIRST_QUERY@
-@PROOF@
-static void acceptedAttack(u8*,u64,int,u64){}
+static std::atomic<u64> physicalStroke{0},defenseSampleStroke{0};static void acceptedAttack(u8*,u64,int,u64,u64=0){}
 static u8 enemy[8],other[8];static u8*reg[1]={enemy};static constexpr int NR=1;
 namespace fp{static std::atomic<int>rigKind{634};static std::atomic<u64>rigEpoch{1};static u8*heroPtr(){return other;}static void heightDefended(int){}}
+static u64 regBornAt[NR]{};static u32 regGen[NR]={1};static int regIdx(const u8 *e){return e==enemy?0:-1;}
+@PROOF@
 namespace vrin{static std::atomic<u64>nForced{0};static bool manualThird(){return false;}}
 static std::atomic<u64> g_mode16At{0};static std::atomic<int>g_ghOn{0},g_mythNoHits{0};
 static int ppOpenMs=2000,ripMinMs=250;
 namespace trainingNative{static int lock;static training_contact::Gate contactGate;static std::atomic<u64>recognizedStroke{0};
 @TOUCH@
 }
-namespace gtr{static u64 occurrence=1;static int activePhase=2;static int phase(u8*){return activePhase;}
+namespace gtr{static u64 occurrence=1;static int activePhase=2;static int phase(u8*,u64* = nullptr,float* = nullptr,u64* = nullptr,u64* began = nullptr){
+    if(began)*began=0; // Scripted training contacts have no adult movement clock.
+    return activePhase;
+}
 static void comboEndByParry(u8*){}static u64 attackOccurrence(u8*){return occurrence;}}
 static float g_latchViewDeg=90.f;static thread_local float t_vrViewOff=0.f;static float viewOffDeg(u8*){return -1.f;}   // 30 Nov: a kept answer is not given for an attacker behind the view (the view itself is not part of this check)
-namespace icpt{struct Track{bool moving=false;u64 moveStart=0;void rearm(){}};static Track trk;static int leadMs=245;}
+namespace icpt{static int on=1;struct Track{bool moving=false;u64 moveStart=0;void rearm(){}};static Track trk;static int leadMs=245;}
 namespace gtr{namespace icpt=::icpt;}
 static u64 defAt=0,defTail=0;static u8*defAtt=nullptr;
 static float parryRumble=1;namespace hapx{enum{PARRY,BLOCK};static void play(int,float){}}
@@ -98,7 +108,16 @@ static u8 *ctAtt=nullptr;static u64 ctAt=0,nLatched=0;
 static std::atomic<int>sigParryCode{10};static std::atomic<u64>sigParryUntil{0},sigBlockUntil{0};
 static std::atomic<int>g_mythStandoff{0};static int parryEngine=5,parryOn=1;
 static int rawWant=2,rawCode=10;
-static int vrWant(u8*,int*pc,u64){*pc=rawCode;return rawWant;}
+// Input is a scripted verdict here. adult_defense_test.py exercises live steel and motion.
+static bool adultBladeDefense(u8*){return fp::rigKind.load()==655 && pcMode==3;}
+static int guardPoseGraceMs=120;
+using gtr::phase;
+static bool adultGuardView(u8*){return true;}
+static adult_intercept::Witness adultIntercept(u8*,u64,u64){adult_intercept::Witness w;w.held=true;return w;}
+static void noteAdultGuard(u8*,u64,u64,u64,const adult_intercept::Witness&,int,int){}
+static adult_parry::Motion readAdultParryMotion(){return {};}
+static u64 qpcMs(){return now;}
+static int vrWant(u8*,int*pc,u64,adult_intercept::Witness* = nullptr,bool* = nullptr){*pc=rawCode;return rawWant;}
 namespace grd{static void onBlock(u8*,u64,const char*){}static bool spendNow(u8*,u64){return false;}}
 static int contactKind=0;static u8*vic=other;
 static int defenseCandidates(u8*,u64,u8*,u8*,int,int want,int pc,int*codes){codes[0]=want==1?9:pc;return 1;}
@@ -318,7 +337,7 @@ boundary_test=r'''
 '''
 pre=pre.replace('@BOUNDARY_TEST@',boundary_test if sample else '')
 for key,value in {'FIRST_QUERY':block(s.index('static u64 firstAttackQuery(u8 *actor,u64 key,u64 now) {')),'PROOF':proof,'TOUCH':touch,'IMPACT_SELECT':impact_select,'LINE_BRANCH':line_branch,'RECORDS':ct,'ADULT':adult,'LATCHES':latches,'SAMPLE':sample,'CTS':cts,'TAIL':tail,'COMMIT':commit,'GATE':gate,'PREFIX':prefix,'ORDINARY':ordinary,'IMPACT':impact,'SAMPLE_TEST':sample_test if sample else ''}.items():pre=pre.replace('@'+key+'@',value)
-out=root/'build/tests/training-defense-clock';out.mkdir(parents=True,exist_ok=True)
+out=a.output or root/'build/tests/training-defense-clock';out.mkdir(parents=True,exist_ok=True)
 cpp=out/'test.cpp';exe=out/'test.exe';cpp.write_text(pre)
 compiler=a.compiler/'clang++.exe' if a.compiler.is_dir() else a.compiler
 subprocess.run([str(compiler),'-std=c++17','-O2','-static','-I',str(root/'mod/src'),str(cpp),'-o',str(exe)],check=True)

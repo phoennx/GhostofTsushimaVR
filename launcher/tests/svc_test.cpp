@@ -12,6 +12,21 @@ static json::Value J(const std::string &t) { json::Value v; if (!json::parse(t, 
 int wmain(int argc, wchar_t **argv) {
     setvbuf(stdout,nullptr,_IONBF,0);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    // UI-only process status. This test executable can represent either
+    // service without starting the launcher, game or headset host.
+    {
+        wchar_t file[1024]{};
+        const DWORD n = GetModuleFileNameW(nullptr, file, 1024);
+        const auto leaf = n && n < 1024 ? wcsrchr(file, L'\\') : nullptr;
+        CHECK(leaf && leaf[1]);
+        if (leaf && leaf[1]) {
+            const auto missing = L"absent-test-5cb9d2c1.exe";
+            win::ProcessWatch neither(missing, missing), game(leaf+1, missing), host(missing, leaf+1);
+            CHECK(!neither.running());
+            CHECK(game.running() && game.running());
+            CHECK(host.running() && host.running());
+        }
+    }
     std::wstring root = win::exeDir();
     std::wstring game = win::join(root, L"fakegame\\Ghost of Tsushima DIRECTOR'S CUT");
     std::wstring liveCopy = argc > 1 ? argv[1] : L"";

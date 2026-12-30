@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <math.h>
+#include <string.h>
 #include "presentation_transition.h"
 #include "world_spark_event.h"
 #include "controller_prompts.h"
@@ -15,7 +16,9 @@
 #define GV_WUI_N 16
 #define GV_WUI_INVESTIGATE 16u   // kinds 12 through 15 are configured marker classes
 // 54: append the final AFW render joints, with the lifetime of their source image.
-#define GV_VERSION 54u   // 33: 0.22.186 / host 0.18.61 R3-3 the grips each eye image's hands were posed from (GvSlotX::grip / gripOk; guide 4.7, rule 2's rigid move); 32: 32: 0.22.183 / host 0.18.55 R3-2 each eye image's raw XR pose and its world anchor (GvSlot::raw / ancO / ancL / ancOk - afwmotion.h); 31: 0.22.157 / host 0.18.32 W2 each eye image's motion vectors (mvOn, mvW/H/Frame, names _mv<i>, R16G16_FLOAT); 30: 30: 0.22.108 / host 0.18.27 the other eye's layer (GvLayer, Plan B transparents / the near pass); 29: 0.22.89 the world-UI element set holds 16 (GV_WUI_N)
+// 55: append independent, short-lived wound and severance bursts.
+// 56: tracked blade path under poseSeq. No replay of button events.
+#define GV_VERSION 56u   // 33: 0.22.186 / host 0.18.61 R3-3 the grips each eye image's hands were posed from (GvSlotX::grip / gripOk; guide 4.7, rule 2's rigid move); 32: 32: 0.22.183 / host 0.18.55 R3-2 each eye image's raw XR pose and its world anchor (GvSlot::raw / ancO / ancL / ancOk - afwmotion.h); 31: 0.22.157 / host 0.18.32 W2 each eye image's motion vectors (mvOn, mvW/H/Frame, names _mv<i>, R16G16_FLOAT); 30: 30: 0.22.108 / host 0.18.27 the other eye's layer (GvLayer, Plan B transparents / the near pass); 29: 0.22.89 the world-UI element set holds 16 (GV_WUI_N)
 #define GV_LAYCOUNT 3        /* v30: other-eye layer images (round-robin like the eye images), names Local\GoTVR_<pid>_g<gen>_lay<i> (RGBA16F) and _lzd<i> (R32F) */
 #define GV_TEXCOUNT 6        /* 2 eyes x 3 buffers (game writes round-robin, never waits on the host) */
 #define GV_UITEX 3           /* v8: UI-layer images, own size (the UI target's), names Local\GoTVR_<pid>_u<uiGen>_ui<i> */
@@ -45,6 +48,9 @@ static constexpr uint32_t GV_SLOT_FINE_MOTION = 4096u;
 // motion marker in bit 5 survived intact. Never valid with either
 // HEROBIT or FINE_MOTION, and never evidence of foreground ownership.
 static constexpr uint32_t GV_SLOT_SCENE_MOTION = 8192u;
+// Per-image AFW render grid with equal focal lengths and opposite centers.
+// The flag follows the native image even after its display record is warped.
+static constexpr uint32_t GV_SLOT_AFW_VIEW_GRID = 16384u;
 struct GvPose { float q[4]; float p[3]; };   // OpenXR LOCAL space: x right, y up, -z forward, metres
 // LOCAL transforms of the left/right wrists, upper torso, drawn item and
 // elbows after the final render solve. A zero mask means no usable solve.
@@ -123,6 +129,21 @@ struct GvLayer {
 };
 enum : uint32_t { GV_LAYER_TRANS = 1u, GV_LAYER_NEAR = 2u, GV_LAYER_HERO = 4u };   // 0.22.166 HERO (nhero.h): colour .r = eye B's own depth of Jin / what he holds (B's game camera poseB / fovB, reversed-Z nearM / z), drawn natively this tick
 
+// Physical XR samples only. These describe an interrupted blade path,
+// never a request to repeat a game input. Same seqlock as displayTime.
+enum : uint32_t { GV_BLADE_LEFT=1u, GV_BLADE_RIGHT=2u, GV_BLADE_VALID=4u };
+inline constexpr uint32_t GV_BLADE_HISTORY=64;
+struct GvBladeSample {
+    int64_t time;                // XrTime of this grip and head, LOCAL
+    GvPose grip[2],head;         // physical left, right, head
+    uint32_t origin,epoch,center,flags;
+    float squeeze[2],trigger;    // physical right trigger, no button edges
+};
+struct GvBladePath {
+    uint32_t sequence,count;     // newest index (sequence-1u)%64, count may be zero
+    GvBladeSample poses[GV_BLADE_HISTORY];
+};
+inline constexpr unsigned GV_COMBAT_BLOOD=3;
 struct GvShared {
     uint32_t magic, version;
     uint32_t gamePid, hostPid;
@@ -258,7 +279,7 @@ struct GvShared {
     // v24 (owner: "Have the screen edge flash silver from the direction an enemy is coming to attack"): game -> host, bumped when a hostile
     // enemy begins an attack off your front (gotvr.ini fx_attack_flash); atkDirDeg = where it is from where your head looks (+ = left,
     // - = right, +-180 = behind), atkAmp 0..1
-    volatile LONG atkSeq; float atkDirDeg; float atkAmp;
+    volatile LONG atkSeq; volatile float atkDirDeg; volatile float atkAmp; // Live bearing. Sequence changes only on a new attacker/blow.
     // v25 (0.22.54, owner: "implement an AFW rendering mode"; PureDark's Alternate Frame Warping): game -> host. depthW / depthH[i] = the valid region
     // of depth image i (the depth is the render's own size, top-left of the image - smaller than the eye image under DLSS); depthLayer = 1: the host
     // may also hand the depth to the runtime (xr_depth_layer, only when the depth is the image's size). afwOn = 1: alternate-eye frames, every tick
@@ -321,9 +342,72 @@ struct GvShared {
     // Guarded by the corresponding slot[e][b].seq, like slotX.
     GvSurface surface[2][3];
 
+    // Single simulation writer. A cut can follow a crawler strike before
+    // its burst expires. Neither may replace a shield spark or a blade wipe.
+    alignas(8) volatile LONG combatBloodSeq;
+    volatile LONG combatBloodUntilMs; // low 32 bits, fast rejection only
+    world_spark_event::Event combatBlood[GV_COMBAT_BLOOD];
+
+    GvBladePath bladeHistory;
 };
+// Host writer inside poseSeq, immediately after the matching input commit.
+// A reset discards the contiguous run without touching the write serial.
+// Ignore old array entries outside [sequence-count, sequence).
+inline void gvPublishBladeSample(GvShared& shared,bool tracked,uint32_t epoch,uint32_t center){
+    auto& ring=shared.bladeHistory;
+    const auto pose=[](const GvPose& p){
+        float n=0;
+        for(float x:p.q)n+=x*x;
+        for(float x:p.p)if(!(fabsf(x)<10000.f))return false;
+        return n>.98f && n<1.02f;
+    };
+    const auto live=[&](const GvHand& h){
+        // Require a real position, actively tracked grip and active squeeze.
+        // An inferred aim ray is never substituted for an occluded hand.
+        if((h.poseValid&21u)!=21u || !pose(h.grip) || !(h.squeeze>=0 && h.squeeze<=1))return false;
+        float d=0;
+        for(int i=0;i<3;i++){float x=h.grip.p[i]-shared.head.p[i];d+=x*x;}
+        return d<=2.5f*2.5f; // impossible controller jumps, independent of playspace origin
+    };
+    const auto& right=shared.hand[1];
+    const auto& left=shared.hand[0];
+    if(!tracked || !shared.poseValid || !shared.inActive || shared.inTime<=0 ||
+       shared.inTime!=shared.displayTime || epoch!=uint32_t(shared.renderEpoch) ||
+       center!=uint32_t(shared.theaterRecenter) || !pose(shared.head) ||
+       !live(right) || !(right.trigger>=0 && right.trigger<=1)){
+        ring.count=0;return;
+    }
+    GvBladeSample x{};
+    x.time=shared.inTime;x.head=shared.head;
+    x.origin=uint32_t(shared.hostRecenterSeq);x.epoch=epoch;x.center=center;
+    x.flags=GV_BLADE_VALID|GV_BLADE_RIGHT;
+    x.grip[1]=right.grip;x.squeeze[1]=right.squeeze;x.trigger=right.trigger;
+    if(live(left)){
+        x.flags|=GV_BLADE_LEFT;
+        x.grip[0]=left.grip;x.squeeze[0]=left.squeeze;
+    }
+    if(ring.count){
+        const auto& last=ring.poses[(ring.sequence-1u)%GV_BLADE_HISTORY];
+        if(x.time<=last.time){
+            // Turbo may republish the very same prediction. Different
+            // data for one instant is ambiguous, never a second motion.
+            if(x.time!=last.time || memcmp(&x,&last,sizeof x))ring.count=0;
+            return;
+        }
+        if(x.origin!=last.origin || x.epoch!=last.epoch || x.center!=last.center ||
+           x.flags!=last.flags || x.time-last.time>60000000)ring.count=0;
+    }
+    ring.poses[ring.sequence%GV_BLADE_HISTORY]=x;
+    ++ring.sequence;
+    if(ring.count<GV_BLADE_HISTORY)++ring.count;
+}
+
 // v30: the old fields keep their v29 offsets (host and DLL ship together, but a reordered field would still be read wrong by a stale tool)
 #ifndef GV_NO_LAYOUT_ASSERT
+static_assert(offsetof(GvShared,combatBloodSeq)==9920 && offsetof(GvShared,bladeHistory)==10096,
+              "v56 appends after the entire v55 event queue");
+static_assert(sizeof(GvBladeSample)==120 && offsetof(GvBladeSample,flags)==104 &&
+              sizeof(GvBladePath)==7688 && sizeof(GvShared)==17784,"v56 blade path ABI");
 static_assert(offsetof(GvShared,uiOk)==1328 && offsetof(GvShared,uiPanelSerial)==1332 &&
               offsetof(GvShared,uiFollowLimit)==1333 && offsetof(GvShared,uiFollowRate32)==1334 &&
               offsetof(GvShared,hostUi)==1336,
@@ -341,6 +425,55 @@ static_assert(offsetof(GvShared, ui) == 1024 && offsetof(GvShared, inSeq) == 142
 static_assert(offsetof(GvShared, depthW) == 4636 && offsetof(GvShared, afwOn) == 4688 && offsetof(GvShared, hostAfwWarps) == 4704 && offsetof(GvShared, poseFrame) == 4744 && sizeof(GvSlot) == 96, "GvShared v29 tail moved");
 static_assert(offsetof(GvShared, layerOn) >= 4748 && offsetof(GvShared, layer) % 8 == 0 && sizeof(GvLayer) % 8 == 0, "GvShared v30 layer block");
 #endif
+
+// The optional display overlays (hud_katana_v2, hud_ranged_v2, hud_sight_v2). This
+// tail follows the last byte of GvShared in the same mapping and has its own magic,
+// version and size. GvShared keeps version 56 and every offset, so nothing that reads
+// it can tell the tail exists. The game fills the header only with an overlay turned
+// on. A host that finds any other header draws no overlay and changes nothing else.
+// Later additions go at the end, with a new GV_DISPLAY_VERSION on both sides.
+static constexpr uint32_t GV_DISPLAY_MAGIC = 0x44565447u; /* 'GTVD' */
+static constexpr uint32_t GV_DISPLAY_VERSION = 1u;
+static constexpr uint32_t GV_DISPLAY_IMAGES = 16u;
+enum : uint32_t {
+    GV_DISPLAY_BLADE = 1u,   // guard / tip: the drawn blade in this image
+    GV_DISPLAY_BOW   = 2u,   // bowHand / bowDirection: the bow or blowgun aim in this image
+    GV_DISPLAY_DRAWN = 4u,   // an arrow is on the string and drawn far enough to be shot
+    GV_DISPLAY_TUBE  = 8u    // the blowgun, whose flight is not measured
+};
+// One published eye image, found by its fence. The points are in the LOCAL space of
+// that image's own raw pose. Both eyes of a same-frame pair share a record.
+struct GvDisplayImage {
+    volatile LONG seq;
+    uint32_t mask;
+    uint64_t fence;
+    uint32_t generation, frame, epoch, localOrigin;
+    float guard[3], tip[3];
+    float bowHand[3], bowDirection[3];
+    float bowPower;          // launch speed at this draw as a fraction of a full draw's
+    float bowZeroM;          // bow_zero_m; 0 = the game chooses the distance
+    float arrowZeroM;        // what an arrow let go at this draw is sighted in at: bow_zero_m at full draw, nearer at partial draw
+    uint32_t reserved;
+};
+struct GvDisplayItem { int32_t kind, count, capacity; };   // count or capacity -1 = unknown
+struct GvDisplayStatus {
+    volatile LONG seq;
+    uint32_t stampMs;        // GetTickCount64, low 32 bits
+    int32_t stance;          // stn::Stance, -1 = unknown
+    GvDisplayItem item[2];   // the hip's quick throw, the pouch's selection
+};
+struct GvDisplayTail {
+    uint32_t magic, version, bytes, reserved;
+    GvDisplayImage image[GV_DISPLAY_IMAGES];
+    GvDisplayStatus status;
+};
+struct GvSharedBlock { GvShared base; GvDisplayTail display; };
+static_assert(sizeof(GvDisplayImage)==96 && offsetof(GvDisplayImage,fence)==8 && sizeof(GvDisplayStatus)==36 &&
+              offsetof(GvDisplayTail,image)==16 && offsetof(GvDisplayTail,status)==16+96*GV_DISPLAY_IMAGES,"display tail v1");
+static_assert(offsetof(GvSharedBlock,display)==sizeof(GvShared),"the display tail must follow the whole shared block");
+static inline bool gvDisplayReady(const GvDisplayTail *t) {
+    return t && t->magic==GV_DISPLAY_MAGIC && t->version==GV_DISPLAY_VERSION && t->bytes==sizeof(GvDisplayTail);
+}
 // 0.22.58 / host 0.18.4 (docs/AFW_REVIEW_0_22_56.md 2.1): GvShared::depthLayer - bit 0 = xr_depth_layer (every image's depth to the runtime), bit 1 =
 // vr_afw (the depth layer for AFW frames: without it the runtime's timewarp is rotation-only on AFW frames and the W1 wobble returns)
 static inline long gvDepthLayerBits(int xrDepthLayer, int vrAfw) { return (xrDepthLayer ? 1L : 0L) | (vrAfw ? 2L : 0L); }
@@ -433,8 +566,10 @@ inline void gvPublishWorldSpark(GvShared *shared,world_spark_event::Event event,
     gvWriteEnd(&shared->worldSparkSeq);
 }
 static_assert(offsetof(GvShared,wipeDropletSeq)==8608 && offsetof(GvShared,motionRequest)==8612 && offsetof(GvShared,wipeDroplet)==8616 && offsetof(GvShared,surface)==8672 &&
-              sizeof(GvShared)==8672+6*sizeof(GvSurface),
-              "v53 independent blade wipe effect must append after v52");
+              offsetof(GvShared,combatBloodSeq)==8672+6*sizeof(GvSurface),
+              "v53 blade wipe and v54 AFW surfaces must retain their layout");
+static_assert(offsetof(GvShared,combatBlood)==9928 && offsetof(GvShared,bladeHistory)==10096,
+              "v55 combat blood must follow all v54 fields");
 // Use explicit signatures. An older host or unknown value retains the original copies.
 static constexpr LONG GV_MOTION_DEMAND = 0x47564D01, GV_MOTION_CAPTURE = 0x47564D02;
 // Resolve 3 never samples the temporal maps. Only a host that has actually
@@ -452,6 +587,20 @@ inline void gvPublishWipeDroplets(GvShared *shared,const world_spark_event::Even
     gvWriteBegin(&shared->wipeDropletSeq);
     shared->wipeDroplet=event;
     gvWriteEnd(&shared->wipeDropletSeq);
+}
+inline void gvPublishCombatBlood(GvShared *shared,const world_spark_event::Event &event){
+    if(!shared || !event.id || !event.issuedMs)return;
+    gvWriteBegin(&shared->combatBloodSeq);
+    shared->combatBlood[(event.id-1)%GV_COMBAT_BLOOD]=event;
+    shared->combatBloodUntilMs=LONG(event.issuedMs+world_spark_event::bloodDurationMs);
+    gvWriteEnd(&shared->combatBloodSeq);
+}
+inline bool gvCombatBloodPending(const GvShared *shared,uint64_t now){
+    // The host samples its display time before reading this field. Leave
+    // room for a newer publication so an older live burst stays visible.
+    // Only the full per-event 64-bit timestamps can admit a draw.
+    return shared && shared->combatBloodSeq &&
+           uint32_t(shared->combatBloodUntilMs)-uint32_t(now)-1u<world_spark_event::bloodDurationMs+500u;
 }
 struct GvWriteLease {
     GvShared *shared; int index=-1; uint32_t generation;

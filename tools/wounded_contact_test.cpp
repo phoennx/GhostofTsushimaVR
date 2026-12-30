@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include "../mod/src/melee.h"
+#include "../mod/src/sword_rhythm.h"
 #include "../mod/src/combat_contact_identity.h"
 #include "../mod/src/fragment_runtime.h"
 using u64=uint64_t;using u32=uint32_t;using u8=uint8_t;
@@ -72,6 +73,7 @@ static void pulseHeld(int,float,u32){++cues;}
 namespace ksnd {static void hitPlay(const float *){++sounds;}}
 static melee::Core core;static melee::Cfg mcfg;
 static combat_contact::BladePass physicalPass;
+static struct { strike_motion::SwordRhythm rhythm; } contactSamples;
 static std::atomic<u64> g_lastSwingBeganAt{1200};
 static struct {u64 motionAt=0,lastNow=0;int n=0;} intent;
 static void release(u8 *msg,u64){assert(msg==memory);++releases;}
@@ -234,6 +236,12 @@ int main(){
         };
         path(0,180,7);assert(!count);
         path(180,0,0);assert(!count);
+        contactSamples.rhythm.tick=1600;contactSamples.rhythm.reason=2;
+        path(180,0,7);assert(!count && !ne);
+        contactSamples.rhythm.reason=0;
+        contactSamples.rhythm.refuse(physicalStroke.load());
+        path(180,0,7);assert(!count && !ne);
+        contactSamples.rhythm={};
         path(180,0,7);assert(count==1 && pending[0].at.y==0);
         drain();assert(state==3 && events==1 && cues==(two?2:1));
         assert(fragments::shown==reactions);

@@ -738,7 +738,7 @@ static void woundChecks(){
     api.decals=[](Address p,float scale,Hash h,const float* pos,float radius,
                   const float* dir,float,float,float,bool,float){
         CHECK(p==actor && scale==1.f && radius==16.f && h==name("c_spine2"));
-        CHECK(fabsf(pos[0]-131.f)<.01f && fabsf(pos[1])<.01f && fabsf(pos[2]-19.f)<.01f && pos[3]==1);
+        CHECK(fabsf(pos[0]-131.f)<.01f && fabsf(pos[1])<.01f && fabsf(pos[2]-25.f)<.01f && pos[3]==1);
         CHECK(fabsf(dir[0])+fabsf(dir[1])<.01f && fabsf(dir[2]+1.f)<.01f && dir[3]==0);
         ++paint;
     };
@@ -757,10 +757,19 @@ static void woundChecks(){
         CHECK(!find({95,-4,200}).site && !find({NAN,0,0}).site);
         CHECK(find({50,0,-5}).site==name("l_forearm"));
         CHECK(find({145,0,8}).site==name("c_head"));
+        // A shoulder shares the upper-spine endpoint. Resolve the skin
+        // depth from the selected joint irrespective of span iteration.
+        setJoint(35,"r_shoulder",{115,10,0});
+        CHECK(r.load(stub,def,actor));
+        const auto back=find({95,10,25});
+        CHECK(back.site==name("c_spine3") && back.skin==16.f);
         CHECK(find({95,-4,0}).direction.z==-1.f);
+        // A confirmed contact can lack two consecutive motion samples.
+        CHECK(WoundMark::locate(stub,r,{95,-4,0},{},51.f).direction.z==-1.f);
+        CHECK(!WoundMark::locate(stub,r,{95,-4,0},{NAN,0,0},51.f).site);
         auto mark=find({95,-4,30});
         CHECK(mark.site==name("c_spine2") && mark.index==6 && mark.other==33);
-        CHECK(fabsf(mark.fraction-.3f)<.001f && mark.bias==8.f);
+        CHECK(fabsf(mark.fraction-.3f)<.001f && mark.skin==16.f);
         mark.victim={actor,def,root,4,7};mark.model=actor;mark.scene=2;
         auto v=mark.victim;
         CHECK(mark.current(v,actor,2) && !mark.current(v,actor,3) && !mark.current(v,root,2));
@@ -790,7 +799,179 @@ static void woundChecks(){
         CHECK(blood==(mode==Both || mode==OnlySpray));
         CHECK(paint==(mode==Both || mode==OnlyPaint || mode==NoManager));
         CHECK(test.emitted==bool(blood) && test.painted==bool(paint));
+        CHECK(test.woundLocated==(mode<=NoManager));
+        CHECK(!test.actorStampQueued && !test.sprayBound && !test.sprayChannel);
+        if(test.woundLocated){
+            CHECK(len(sub(test.woundPoint,{131,0,27}))<.01f && test.woundAway.z>.99f);
+        }
         CHECK(!test.spawned && !makes && !visits && !destroyed && !detachCount && !bodies);
+    }
+    // A side cut, a descending strike and a low near-underside hit all
+    // start on the hand, not at the broad capsule or inside the ground.
+    setup();
+    setJoint(13,"r_forearm",{20,5,9});setJoint(15,"r_hand",{20,25,9});
+    api.joint=[](Address p,Hash h){CHECK(p==actor && h==name("r_hand"));return 15;};
+    Rig rigView{};CHECK(rigView.load(stub,def,actor));
+    for(const auto site:{V3{26,22,9},V3{20,22,39},V3{20,22,0},V3{20,22,9}}){
+        auto mark=WoundMark::locate(stub,rigView,site,{3,9,-15},51.f);
+        CHECK(mark.site==name("r_hand") && mark.skin==8.f);
+        mark.victim={actor,def,root,4,7};mark.model=actor;
+        Presentation test{stub,api,layout,base,actor,def,actor,false,false};
+        test.woundBlood(mark);
+        CHECK(test.woundLocated && !test.painted && !test.emitted);
+        const auto delta=sub(test.woundPoint,{20,22,9});
+        CHECK(fabsf(len(delta)-8.f)<.01f && delta.z>5.6f);
+        CHECK(test.woundAway.z>.35f && test.woundAway.y>0 && dot(delta,test.woundAway)>0);
+        CHECK(fabsf(len(test.woundAway)-1.f)<.001f);
+    }
+}
+static void nativeBloodReceipts(){
+    const Memory stub{effectsCopy,nullptr};
+    auto api=calls;
+    api.decals=[](Address p,float,Hash,const float*,float,const float*,float,float,float,bool,float){
+        CHECK(p==actor);++paint;
+        const Address bank=base+0x22000;
+        put(renderer+0xa8,bank);
+        const int i=mem.number(bank+0x700);
+        if(i<0 || i>=16)return;
+        put(bank+0x700,i+1);
+        const Address stamp=bank+0x70*i;
+        put(stamp+8,actor);put(stamp+0x10,22);put(stamp+0x58,1.f);
+    };
+    api.bloodStart=[](Address emitter,int mode){
+        CHECK(emitter==fx+0x100 && mode==-1);++blood;
+        put(emitter+0x38,actor);put(emitter+0xf0,22);
+        put(emitter+0x150,fx+0x400);put(fx+0x438,emitter);
+        put(fx+0x458,fx+0x700);put(fx+0x730,fx+0x400);
+    };
+    for(int n:{0,3,15,16}){
+        setup();
+        if(n){put(renderer+0xa8,base+0x22000);put(base+0x22700,n);}
+        Presentation test{stub,api,layout,base,actor,def,actor,true,true};
+        test.bloodAt(name("l_forearm"),22,{50,0,-6},{0,0,1});
+        CHECK(test.actorStampQueued==(n<16));
+        CHECK(test.sprayBound && test.sprayChannel && paint==1 && blood==1);
+    }
+    setup();
+    api.bloodStart=[](Address emitter,int){
+        put(emitter+0x38,actor);put(emitter+0xf0,22);
+        put(emitter+0x150,fx+0x400);put(fx+0x438,emitter);
+        put(fx+0x458,fx+0x700);put(fx+0x730,fx+0x900);
+    };
+    api.decals=[](Address,float,Hash,const float*,float,const float*,float,float,float,bool,float){
+        put(renderer+0xa8,base+0x22000);put(base+0x22700,1);
+        put(base+0x22008,actor);put(base+0x22010,21);put(base+0x22058,1.f);
+    };
+    Presentation wrong{stub,api,layout,base,actor,def,actor,true,true};
+    wrong.bloodAt(name("l_forearm"),22,{50,0,-6},{0,0,1});
+    CHECK(wrong.emitted && wrong.sprayBound && !wrong.sprayChannel && wrong.painted && !wrong.actorStampQueued);
+}
+static void animationSprays(){
+    // Mock the animation event separately from the old weapon-blood path.
+    // The event, resource, typed root, and owning joint must all agree.
+    enum Case { Live, Cleanup, Silent, BadChannel, BadCleanup, Retiring, Idle, BadParent, BadJoint, Disabled,
+        Replaced, BloodChanged, NoRoot, NoSpawn, WrongKey, WrongBuild, BadCount, NoData,
+        UnknownEvent, NoBlood, Living, Second, RepeatEmitter, Wound, Cases };
+    static int mode=0,created,typed,started;
+    static const Address dir=base+0x26000,assembly=fx+0x1000,emitter=fx+0x1200;
+    static const Hash tag=name("authored");
+    const Memory stub{effectsCopy,nullptr};
+    CHECK(spurt::primary(name("c_neck"))==spurt::neck);
+    CHECK(spurt::primary(name("l_forearm"))==spurt::left);
+    CHECK(spurt::primary(name("r_forearm"))==spurt::right);
+    CHECK(spurt::primary(name("hair"))==0);
+    for(unsigned i=1;i<=regions;++i)CHECK(spurt::primary(jointName(Part(i))));
+    auto api=calls;
+    api.spawnAttached=[](Address resource,Address parent,int index,const float* local,Hash id){
+        CHECK(++created==1 && resource==fx && parent==actor && id==tag);
+        CHECK(index==(mode==Wound?8:22) && (Address(local)&15)==0);
+        for(int j=0;j<16;++j){
+            float expected=j%5==0?1.f:0.f;
+            if(mode==Wound && j==13)expected=-6.f;
+            if(mode==Wound && j==14)expected=16.f;
+            CHECK(fabsf(local[j]-expected)<.001f);
+        }
+        if(mode==NoSpawn)return Address{};
+        put(emitter+0x38,mode==BadParent?piece:actor);
+        put(emitter+0xf0,index+(mode==BadJoint));
+        put(emitter+0xe2,uint8_t(mode==Disabled?0x10:0));
+        return assembly;
+    };
+    api.particleRoot=[](Address resource,int id,Address target){
+        CHECK(++typed==1 && resource==fx && target==assembly && id==0x102);
+        if(mode==Replaced)put(actor+0x28,root);
+        if(mode==BloodChanged)put(base+layout.preference,uint8_t(0));
+        return mode==NoRoot?Address{}:emitter;
+    };
+    api.bloodStart=[](Address p,int how){
+        if(p==fx+0x100){start(p,how);return;}
+        CHECK(p==emitter && how==-1 && ++started==1);
+        if(mode==Silent)return;
+        if(mode==Cleanup || mode==BadCleanup){
+            put(emitter+0x158,fx+0x1600);put(emitter+0x191,uint8_t(1));
+            put(fx+0x1648,mode==Cleanup?emitter:piece);
+            return;
+        }
+        put(emitter+0xe2,uint8_t(mode==Idle?0:4));
+        if(mode==Retiring){put(emitter+0x158,fx+0x1600);put(fx+0x1648,emitter);}
+        put(emitter+0x150,fx+0x1800);put(fx+0x1838,emitter);
+        put(fx+0x1858,fx+0x1a00);put(fx+0x1a30,mode==BadChannel?piece:fx+0x1800);
+    };
+    for(mode=0;mode<Cases;++mode){
+        setup();created=typed=started=0;
+        layout.animationEvent=0x800;layout.animationFactories=0x600;
+        layout.spawnAttached.offset=0xa00;layout.particleRoot.offset=0xc00;
+        layout.spawn.offset=0x500;layout.root.offset=0x520;layout.bloodStart.offset=0x540;
+        const auto jump=[](uint32_t src,NativeTarget dest){
+            put(base+src,uint8_t(0xe8));put(base+src+1,dest.offset-(src+5));
+        };
+        const auto a=layout.animationEvent;
+        put(base+a+0x11,0x05634cu);put(base+a+0x14,layout.animationFactories+8-(a+0x18));
+        put(base+a+0x24,0x158b4cu);put(base+a+0x27,layout.animationFactories-(a+0x2b));
+        put(base+a+0xdd,uint8_t(0xba));put(base+a+0xde,0x102);
+        jump(a+0xd5,layout.spawnAttached);jump(a+0xe5,layout.particleRoot);jump(a+0xf4,layout.bloodStart);
+        jump(layout.spawnAttached.offset+0x93,layout.spawn);jump(layout.particleRoot.offset+0x2a,layout.root);
+        for(auto* fn:{&layout.spawnAttached,&layout.particleRoot})fn->signature=signature32(heap+fn->offset);
+        CHECK(verifiedAnimationSpray(stub,base,layout));
+        const auto map=base+layout.animationFactories;
+        put(map,dir);put(map+8,66);put(fx+0x28,fx+0x900);put(fx+0x918,tag);
+        put(dir,spurt::Factory{fx,spurt::slashA});
+        put(dir+65*16,spurt::Factory{fx,spurt::left});
+        if(mode==WrongKey){put(dir+8,Hash(11));put(dir+65*16+8,Hash(22));}
+        if(mode==WrongBuild)put(base+a+0xd5,uint8_t(0));
+        if(mode==BadCount)put(map+8,4097);
+        if(mode==NoData)put(fx+0x28,Address(0));
+        if(mode==NoBlood)put(base+layout.preference,uint8_t(0));
+        if(mode==Living)put(actor+0x3dfc,2);
+        Presentation test{stub,api,layout,base,actor,def,actor,true,false};
+        if(mode==Wound){
+            setJoint(8,"c_spine3",{100,35,-11});setJoint(7,"c_spine2",{120,35,-11});
+            const auto q=pose+64*9;
+            put(q,V3{0,1,0});put(q+16,V3{-1,0,0});put(q+32,V3{0,0,1});
+            const WoundMark wound{{actor,def,root,4,7},actor,2,name("c_spine3"),8,7,.3f,16,{0,0,-1},{}};
+            jointIndex=8;test.woundBlood(wound);test.woundBlood(wound);
+            CHECK(test.woundLocated && test.sprayEvent==spurt::slashA);
+            float local[16]{};
+            put(q,V3{0,0,0});
+            CHECK(!spurt::place(stub,actor,8,test.woundPoint,local));
+        }else if(mode==Second || mode==RepeatEmitter){
+            test.hit.part=Part::Left;test.jointKey=jointName(Part::Left);
+            test.afterSpray(mode==Second?fx+0x200:emitter);
+            CHECK(test.sprayEvent==spurt::slashA);
+        }else{
+            test.bloodAt(mode==UnknownEvent?name("hair"):name("l_forearm"),22,{50,0,-6},{0,0,1});
+            if(mode==Live)CHECK(test.sprayEvent==spurt::left);
+        }
+        const bool fallback=mode>=WrongKey && mode<=UnknownEvent;
+        const bool made=!fallback && mode!=NoBlood && mode!=Living;
+        const bool active=mode==Live || mode==Second || mode==Wound;
+        const bool linked=active || mode==Retiring || mode==Idle;
+        const bool ran=linked || mode==Silent || mode==BadChannel || mode==Cleanup || mode==BadCleanup;
+        CHECK(blood==int(fallback) && !paint && !makes && !destroyed);
+        CHECK(created==int(made) && typed==int(made && mode!=NoSpawn));
+        CHECK(started==int(ran) && test.emitted==(ran || fallback));
+        CHECK(test.sprayChannel==linked && test.sprayCleanup==(mode==Cleanup || mode==Retiring));
+        CHECK(test.authorSpray==active);
     }
 }
 static Match choice(const Sweep& s){
@@ -842,11 +1023,34 @@ static void verifyLifecycle() {
     const Memory stub{effectsCopy,nullptr};
     Sweep s{};
     CHECK(s.sample(track(14),hit()));
+    {
+        setup();
+        Presentation extra{stub,calls,layout,base,actor,def,actor,true,true};
+        CHECK(extra.apply(choice(s))==Presentation::Shown);
+        CHECK(blood==1 && extra.firstEmitter==fx+0x100);
+        extra.afterSpray(extra.firstEmitter);
+        CHECK(blood==1 && paint==1);
+        Presentation follow{stub,calls,layout,base,actor,def,actor,true,false};
+        follow.jointKey=extra.jointKey;follow.hit=extra.hit;
+        follow.afterSpray(0);
+        follow.afterSpray(fx+0x100);
+        CHECK(blood==1);
+        put(base+layout.preference,uint8_t(0));
+        follow.afterSpray(fx+0x200);
+        CHECK(blood==1);
+        put(base+layout.preference,uint8_t(1));
+        follow.afterSpray(fx+0x200);
+        follow.afterSpray(fx+0x200);
+        CHECK(blood==2 && paint==1 && makes==1 && angular==1 && linear==1);
+    }
     for (int mode=0;mode<2;++mode){
         setup(mode);
         Presentation test{stub,calls,layout,base,actor,def,actor,true,true};
         CHECK(test.apply(choice(s))==Presentation::Shown);
         CHECK(test.committed && test.hit.part==(mode?Part::Head:Part::Left));
+        CHECK(test.cutLocated && test.cut.start.x==50.f && test.cut.start.y==0);
+        CHECK(fabsf(test.cut.start.z-(mode?-3.f:-6.f))<.001f);
+        CHECK(test.cut.away.y>0 && (!mode || test.cut.away.z>0));
         CHECK(makes==1 && visits==3 && bodies==1 && linear==1 && angular==1 && blood==1 && paint==1);
         CHECK(mem.get<uint64_t>(parentBits)==3 && mem.get<uint64_t>(childBits)==0);
         CHECK(mem.number(piece+0x5c8)==15634);
@@ -874,7 +1078,24 @@ static void verifyLifecycle() {
         CHECK(childStamps==1 && claimed.piecePainted && claimed.stampQueued);
         test.rollback();CHECK(!destroyed);
         Presentation duplicate{stub,calls,layout,base,actor,def,actor,true,true};
-        CHECK(duplicate.apply(choice(s))==Presentation::NoPiece && makes==1);
+        CHECK(duplicate.apply(choice(s))==Presentation::NoPiece && makes==1 && !duplicate.cutLocated);
+        // Native stamps and particle channels can both be unavailable.
+        // The same confirmed seam must follow the moved actor, not hit.at.
+        setup(mode);
+        Presentation moved{stub,calls,layout,base,actor,def,actor,false,false};
+        CHECK(moved.apply(choice(s),false)==Presentation::Shown && !moved.cutLocated);
+        setJoint(jointIndex,mode?"c_head":"l_forearm",{53.f,7.f,mode?10.f:-6.f});
+        setJoint(14,"c_neck",{53.f,7.f,-10.f});
+        moved.blood();
+        CHECK(moved.cutLocated && moved.cut.start.x==53.f && moved.cut.start.y==7.f);
+        CHECK(!paint && !blood && makes==1);
+        moved.cutLocated=false;
+        put(base+layout.preference,uint8_t(0));
+        moved.blood();
+        CHECK(!moved.cutLocated);
+        put(base+layout.preference,uint8_t(1));put(actor+0x280,1);
+        moved.blood();
+        CHECK(!moved.cutLocated);
     }
     setup();
     put(vis+128+0x48,base+0x19000);
@@ -901,7 +1122,13 @@ static void verifyLifecycle() {
     setup();
     noCap=true;
     Presentation cancel{stub,calls,layout,base,actor,def,actor,true,true};
-    CHECK(cancel.apply(choice(s))==Presentation::Rejected);
+    CHECK(cancel.apply(choice(s))==Presentation::Rejected && !cancel.cutLocated);
+    CutSpray cut{};
+    CHECK(cut.make({123,45,89},{1,0,0},{123,95,89}));
+    CHECK(cut.start.x==123 && cut.start.y==45 && cut.away.x==1 && cut.away.y>.67f);
+    CHECK(!cut.make({123,45,89},{},{123,95,89}));
+    CHECK(!cut.make({123,45,89},{1,0,0},{123,215,89}));
+    CHECK(!cut.make({123,NAN,89},{1,0,0},{123,95,89}));
     put(base+200,uint8_t(0));
     cancel.rollback();
     CHECK(mem.get<uint64_t>(parentBits)==4 && destroyed==1 && !paint && !blood);
@@ -944,7 +1171,7 @@ static void verifyLifecycle() {
 }
 } // namespace fake
 int main(){
-    fake::woundChecks();
+    fake::woundChecks();fake::nativeBloodReceipts();fake::animationSprays();
     geometry();recordedPath();confirmedContact();trackedContact();jointCoverage();authoredStandoffs();forgivingContacts();perfectCounters();receipts();fake::frozenContact();fake::verifyLifecycle();
     std::printf("Dismemberment: %d checks passed (sweep, lifetime, filters, rollback, stock slots, 17 rates)\n",tests);
 }

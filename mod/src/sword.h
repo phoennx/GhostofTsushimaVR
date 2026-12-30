@@ -120,10 +120,13 @@ struct In { bool carrySheath=false; bool noSword = false;   /* 0.22.277 no sword
             bool combatLeftReturn = false; // Worn, free off hand, no ongoing or fading support grip.
             bool preserveHilt = false; // Scripted hilt holds (e.g. standoff).
             float roomHiltCm = 1e9f; // Distance to the chosen body-relative center, in real centimetres.
+            // The riding hand can offer a competing target. Only a new
+            // pickup on the seated rail is affected, never an existing hold.
+            float hiltPriorityCm = 1e9f;
             bool ownHipGrab = false; // Independent admission for the left hand. Does not enable a second hilt.
             float roomHipCm = 1e9f; // LOCAL reach distance only, never a socket.
             float outDir[3] = {0, 0, 0}; bool outOk = false; };   // 0.22.68 outDir: unit, from Jin's body out through the sheath mouth (his left, level) - the catch is wider that way   // dir: the blade's unit direction tip -> pommel (= the rail axis when it is in the sheath)
-struct Out { int pulseHand[2]; float pulseAmp[2]; int pulseMs[2]; float rumble; bool event; const char *what; };
+struct Out { int pulseHand[2]; float pulseAmp[2]; int pulseMs[2]; float rumble; bool event; const char *what; bool yieldedGrip = false; };
 struct Sys {
     int state = S_SHEATHED; bool onSheath = false, onHilt = false, hoverSheath = false, hoverHilt = false, homing = false;
     float s = 0.0f, speed = 0.0f, dSheath = 0.0f, dHilt = 0.0f;   // s: how far the blade is out (cm)
@@ -171,6 +174,7 @@ struct Sys {
     void resetForScene() { reset(); interruptGrabs(); requireGripRelease = true; }
     void pauseGeometry() { if(state!=S_SHEATHED)seatStill=false; interruptGrabs(); awayS = 0; tipNear = false; trackingPaused = true; prevTipOk = false; tipInVel = speed = 0.0f; tipA.prevOk = tipB.prevOk = false; tipA.cancelEnd(); tipB.cancelEnd(); }
     void step(const In &in, const Cfg &c, Out &o) {
+        o.yieldedGrip = false;
         o.pulseHand[0] = o.pulseHand[1] = 0; o.pulseAmp[0] = o.pulseAmp[1] = 0; o.pulseMs[0] = o.pulseMs[1] = 0; o.rumble = 0; o.event = false; o.what = ""; refused = 0;
         // Consume each squeeze before testing reach, occupancy, unlocks or
         // state. Moving the hand, changing modes or widening the volume while
@@ -283,7 +287,12 @@ struct Sys {
         const float s1 = s;
         // ---- the right hand on the hilt (sheathed / being drawn) ----
         if (state == S_SHEATHED || state == S_DRAWING) {
-            const bool hh = !lostHilt && !in.noSword && dHilt < reach; if (hh && !hoverHilt && !onHilt && !in.noGrab && in.valid[1]) pulse(1, 0.12f, 10); hoverHilt = hh;
+            const bool yield = state==S_SHEATHED && !onHilt && in.hiltPriorityCm < 1e9f &&
+                (lostHilt || in.noSword || in.noGrab || !(dHilt < reach && dHilt < in.hiltPriorityCm));
+            o.yieldedGrip = yield && pressed[1];
+            const bool hh = !yield && !lostHilt && !in.noSword && dHilt < reach;
+            if (hh && !hoverHilt && !onHilt && !in.noGrab && in.valid[1]) pulse(1, 0.12f, 10);
+            hoverHilt = hh;
             if (!onHilt && hh && !in.noGrab && pressed[1]) {
                 // Let an intentionally distant grab stay seated. Subsequent
                 // withdrawal is still measured against the moving real handle.

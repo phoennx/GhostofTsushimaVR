@@ -154,7 +154,9 @@ static inline bool selfTestVerdict() {
 // 0.22.174 (owner: "Only ignore the enemy's block for the enemy the player just parried UNTIL they hit them twice, or 4 seconds have passed"; "OF COURSE A PLAIN
 // BLOCK SHOULD NOT OPEN IT"): one record - the enemy whose attack you last PLAIN-parried (outcome 10). Its later contacts of the same attack (within 2 s) do not
 // restart it. A block opens nothing; a perfect parry keeps its own rules (not here)
-struct ParOpen { const void *en = nullptr; u64 at = 0, atk = 0; int hits = 0; u64 lastSeen = 0, lastHit = 0, occurrence = 0; unsigned generation = 0; bool guardDue = false; };
+struct ParOpen { const void *en = nullptr; u64 at = 0, atk = 0; int hits = 0; u64 lastSeen = 0, lastHit = 0, occurrence = 0; unsigned generation = 0; bool guardDue = false;
+    u64 scene = 0, query = 0; // Only native-confirmed adult openings carry a query.
+};
 static inline void parNote(ParOpen &o, const void *en, u64 atk, u64 now, u64 occurrence = 0) {
     if (!en) return;
     const u64 last = o.lastSeen ? o.lastSeen : o.at;

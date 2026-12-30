@@ -17,6 +17,13 @@ int main() {
     auto& a=p[1]; auto& b=p[0];
     a.imgFlags|=GV_SLOT_AFW_SECOND; a.tex=2; a.fence=41;
     assert(source(p,4,false)==1 && age(a,b)==1 && history(a,b,false));
+    a.imgFlags|=GV_SLOT_AFW_VIEW_GRID;
+    assert(!history(a,b,false));
+    b.imgFlags|=GV_SLOT_AFW_VIEW_GRID;
+    assert(history(a,b,false));
+    a.imgFlags^=GV_SLOT_AFW_VIEW_GRID;
+    assert(!history(a,b,false));
+    b.imgFlags^=GV_SLOT_AFW_VIEW_GRID;
     assert(source(p,4,true)==0 && !history(a,b,true));
     bool jump=true;
     auto turn=a;

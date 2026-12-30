@@ -16,7 +16,8 @@ static constexpr int NR=3;
 static constexpr u64 startMs=107313656;
 static u64 nowMs;
 static u64 GetTickCount64(){return nowMs;}
-static u8 actors[NR],clips[NR],databases[NR],hero;
+static u8 actors[NR],clips[NR],databases[NR];
+alignas(16) static u8 hero;
 static u8 *reg[NR];
 static unsigned regGen[NR];
 static struct {int xr=4;} g_cfg;
@@ -309,9 +310,18 @@ static void safety(){
     }
     reset();auto k=contact(0,1,startMs);
     assert(requestBlockResponse(0,k,false)&&!responsePending);
-    fnOk=false;assert(requestBlockResponse(0,k,true)&&!responsePending);
-    fnOk=true;pSeq=false;assert(requestBlockResponse(0,k,true)&&!responsePending);
-    pSeq=true;assert(requestBlockResponse(1,k,true)&&!responsePending);
+    for(int mode=0;mode<4;++mode){
+        reset();brace::scheduleCount=0;
+        fnOk=mode!=0;pSeq=mode==0;state[0].attacking=mode==2;
+        assert(requestBlockResponse(0,k,true)&&responsePending);
+        tick(startMs+16);assert(!brace::scheduleCount);
+        tick(startMs+(mode==3?86:32));
+        assert(!responsePending&&!state[0].attempts&&!nGbAnim);
+        assert(brace::scheduleCount==(mode<2?1:0));
+        if(mode<2)assert(brace::lastIntent==guard_brace::Intent::Passive);
+        requestBlockResponse(0,k,true);assert(!responsePending);
+    }
+    reset();assert(requestBlockResponse(1,k,true)&&!responsePending);
     ++k.generation;assert(requestBlockResponse(0,k,true)&&!responsePending);
     assert(!requestBlockResponse(-1,k,true)&&!requestBlockResponse(NR,k,true));
     assert(!requestBlockResponse(0,contact(0,0,startMs),true));

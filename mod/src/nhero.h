@@ -548,7 +548,7 @@ static int record(ID3D12Device *dv, ID3D12GraphicsCommandList *gl, int k, u32 fr
     GvWriteLease layerWrite(S); int li=-1;
     if(layer) {
         li=layerWrite.reserve(ob::nextLay,GV_TEXCOUNT,GV_LAYCOUNT);
-        if(li<0)return -1;
+        if(li<0 || li>=GV_LAYCOUNT || !ob::lay[li])return -1;
         gvWriteBegin(&S->layer[li].seq);S->layer[li].fence=0;gvWriteEnd(&S->layer[li].seq);
     }
     const auto base=heap->GetCPUDescriptorHandleForHeapStart();

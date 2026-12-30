@@ -25,8 +25,8 @@ mapping=between(host,'        const Shown &scene=shown[afwA>=0?afwA:0];','      
 prefer=between(mirror,'static bool afwPreferred(', 'static void captureEyes(')
 request=between(exchange,'inline int newestEye(', 'struct Image {')
 reading=between(exchange,'inline bool readRequest(', 'template<class Resource> inline bool namedObject(')
-idle=between(mirror,'static bool hudIdle(', 'static UiTarget hudBegin(')
-assert 'partsStamp.matches(priorParts) && spectator_host::hudIdle(afwPanel)' in host
+idle=between(mirror,'static bool hudIdle(', 'static bool afwMirrorReady(')
+assert 'partsStamp.matches(priorParts) && spectator_host::hudIdle(afwPanel,&mirrorRequest)' in host
 staging=between(mirror,'        const auto &s=pick[e];','        auto &dst=captures[e];','static void captureEyes(')
 assert 'const bool readyPreferred=afwA>=0 ? afwPreferred(pick[pref],fresh) && im[pref].color.tex' in mirror
 assert 'borrowed_images::owns(s.tex)' in mirror
@@ -199,12 +199,15 @@ void minimize(){
             for(bool afw:{false,true}){
                 const bool valid=age>=0 && age<=180;
                 assert(hudIdle(afw)==(valid?accepted:(age>180 && afw)));++decisions;
+                bool pending=true;
+                assert(hudIdle(afw,&pending)==(valid?accepted:(age>180 && afw)));
+                assert(pending==(afw && valid && !accepted));
                 for(int n:{1,2}){
-                    race=n;assert(!hudIdle(afw));x.requestSeq=4;++decisions;
+                    race=n;pending=true;assert(!hudIdle(afw,&pending) && !pending);x.requestSeq=4;++decisions;
                 }
-                ++x.requestSeq;assert(!hudIdle(afw));--x.requestSeq;++decisions;
+                ++x.requestSeq;pending=true;assert(!hudIdle(afw,&pending) && !pending);--x.requestSeq;++decisions;
                 for(auto w:{0u,8u,4096u}){
-                    x.request.w=w;assert(!hudIdle(afw));x.request.w=1920;++decisions;
+                    x.request.w=w;pending=true;assert(!hudIdle(afw,&pending) && !pending);x.request.w=1920;++decisions;
                 }
             }
         }

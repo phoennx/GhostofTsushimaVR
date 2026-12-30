@@ -33,6 +33,8 @@ pre=r'''
 #include "manual_third_person.h"
 #include "pad_recovery.h"
 #include "grab_zone.h"
+#include "bow_samples.h"
+static int bowOn=1;
 #include <atomic>
 
 // Dormant observer dependency; the tutorial fixture tests its real implementation.
@@ -91,6 +93,7 @@ struct Out{u32 m;};
 static struct{bool enabled=true;float dead=.2f;Out out[3]={{XB_A},{XB_B},{XB_START}};}cfg;
 static bool everActive=false,headingReset=false,atHeadWas[2]{},trigWas[2]{},wasFlat=false;
 static bool trigFist[2]{},catching=false,turnArmed=true;
+static float stickMag=0;static int padOutLX=0,padOutLY=0;
 static u64 trigFrom[2]{},lessonKunaiUntil=0;
 static constexpr bool menuReleaseEnabled=true;
 static std::atomic<unsigned> deliveredInput{0};
@@ -195,10 +198,12 @@ int main(){
  vrin::snap.on=vrin::catching=vrin::turnArmed=vrin::trigWas[0]=vrin::trigFist[1]=vrin::atHeadWas[0]=true;
  vrin::mg.from=vrin::mg.pressUntil=vrin::lessonKunaiUntil=vrin::trigFrom[0]=100;
  vrin::cinematicMenu.owns=true;shared.ovActivity=1;const auto cancelled=vrin::cancelCount;
+ vrin::stickMag=.9f;vrin::padOutLX=-20000;vrin::padOutLY=27000; // .290: a push held as the controller goes away
  shared.inActive=0;check(XInputGetState(0,(u64)&state,0,0)==0,"focus loss remains connected");neutral(state);check(!shared.padPollMs,"unfocused levels expire");
  check(!vrin::snap.on&&!vrin::catching&&!vrin::turnArmed&&!vrin::trigWas[0]&&!vrin::trigFist[1]&&!vrin::atHeadWas[0]&&
        !vrin::mg.from&&!vrin::mg.pressUntil&&!vrin::lessonKunaiUntil&&!vrin::trigFrom[0]&&!vrin::cinematicMenu.owns&&
        !shared.ovActivity&&vrin::cancelCount==cancelled+1,"interrupted menu, gesture, trigger and turn state retired");
+ check(!vrin::stickMag&&!vrin::padOutLX&&!vrin::padOutLY,"no walk request outlives the controller");
  shared.inActive=1;++shared.inSamples;clockNow+=10;XInputGetState(0,(u64)&state,0,0);
  clockNow+=250;check(XInputGetState(0,(u64)&state,0,0)==0,"stale host connected");neutral(state);
  ++shared.inSamples;shared.hand[1].buttons=GV_BTN_SECONDARY;

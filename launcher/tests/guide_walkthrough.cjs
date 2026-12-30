@@ -51,7 +51,7 @@ const mk = size => ({gameRunning: false, installation: {dir, source: 'steam', ga
     await pg.click('#guide-next'); await pg.waitForTimeout(150);
     check((await pg.textContent('#guide-title')) === 'TIPS AND TRICKS' && (await pg.textContent('#guide-next')) === 'Done', `${w}: page 4, the button says Done`);
     const tips = await pg.textContent('#guide-body');
-    check(tips.includes('IN-GAME TUTORIAL') && tips.includes('double-tapping the left trigger') && tips.includes('at the right angle') && tips.includes('blood off your blade') && tips.includes('native stereo'), `${w}: final page includes the requested play tips`);
+    check(tips.includes('IN-GAME TUTORIAL') && tips.includes('double-tapping the left trigger') && tips.includes('at the right angle') && tips.includes('Wipe blood off your katana by drawing the blade across your left sleeve near the elbow.') && !/flick[^.]*blood/i.test(tips) && tips.includes('native stereo'), `${w}: final page includes the requested play tips`);
     check(!tips.includes('@everyone') && !tips.includes('Turn CheekyDLSS on.'), `${w}: final page omits the mention and superseded advice`);
     const fit = await pg.evaluate(() => { const d = document.getElementById('guide').getBoundingClientRect(); return d.top >= 0 && d.bottom <= innerHeight && d.left >= 0 && d.right <= innerWidth; });
     check(fit, `${w}: the dialog fits in the window`);

@@ -17,7 +17,7 @@ GoTVR is an unofficial PC VR mod for **Ghost of Tsushima DIRECTOR'S CUT**. The g
 
 ## What you can do
 
-- **Fight as a samurai or a ghost.** Motion controls cover sword combat, standoffs, Mythic techniques and Ghost weapons. Lift the sheath from your hip, draw your katana and flick blood off the blade.
+- **Fight as a samurai or a ghost.** Motion controls cover sword combat, standoffs, Mythic techniques and Ghost weapons. Lift the sheath from your hip, draw your katana and wipe blood off the blade on your left sleeve.
 - **Shoot a bow in VR.** Reach for an arrow, nock it, draw the string and release.
 - **Explore Tsushima and Iki Island.** Movement and traversal have been reworked for VR across the full story and DLC.
 - **See your whole body.** Full-body VRIK follows your headset and controllers. Hands and swords collide with scenery, and a fast swing can break objects such as doors and pots.
@@ -42,10 +42,16 @@ You need the Steam version on Windows, a PC VR headset, motion controllers and a
    | [**Launcher only**](https://github.com/YouBungy/GhostofTsushimaVR/releases/latest/download/GoTVRLauncher.exe) | Run `GoTVRLauncher.exe`, select your game folder and install. The launcher includes the mod. |
    | [**Launcher + manual install**](https://github.com/YouBungy/GhostofTsushimaVR/releases/latest/download/GoTVR-Manual.zip) | Extract the ZIP contents beside `GhostOfTsushima.exe`, then open `GoTVRLauncher.exe`. Keep your existing `GoTVR/gotvr.ini` when updating. |
 
-3. Connect your headset, start your OpenXR runtime, read **First steps** in the launcher and start in **Native Stereo**.
+3. Connect your headset and start your OpenXR runtime. Choose your combat style and VR timing difficulty, read **First steps** and start in **Native Stereo**. You can change both combat options later in **Settings → Combat**.
 4. At the main menu, hold the button shown in your headset for one second (**Y** on Quest) to enter the VR tutorial.
 
 The launcher can install WebView2 if needed. Internet access is required for that setup, updates and optional downloads. To remove GoTVR, open **Updates → Uninstall mod & launcher**.
+
+## Combat setup
+
+**Realism** asks you to meet the incoming weapon with your blade and move deliberately to parry. **Realism/arcade-y** keeps the more forgiving style from 0.4. The opening training fight uses its own combat system.
+
+**VR combat timing difficulty** applies to both styles. Default keeps your current timings. Easy widens the timing windows by 25% and requires 5° less blade crossing. Hard shortens them by 20% and requires 5° more. This setting leaves the base game's difficulty alone.
 
 ## Graphics settings
 
@@ -53,7 +59,7 @@ Start with the shipped settings. **Make changes in the GoTVR launcher with the g
 
 | Setting | Recommended | Why |
 | --- | --- | --- |
-| Rendering mode | **Native Stereo** | Best-tested image quality. Try alternate-eye rendering (AER) for performance. For more performance, try AFW. It can show noise and outlines around moving objects. |
+| Rendering mode | **Native Stereo** | Best-tested image quality. Try alternate-eye rendering (AER) for performance. For AFW, try Quality first, then Balanced or Performance for more speed. |
 | Display mode | **Windowed** | Lets the launcher set the headset render size. |
 | Dynamic resolution | **Off** | Changing render size during play can break DLSS in VR. |
 | VSync | **Off** | The headset controls frame timing. |

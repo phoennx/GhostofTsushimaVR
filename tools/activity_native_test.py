@@ -89,6 +89,7 @@ namespace ui{
     bool flat(){return paused;}
     bool layerOn(){return layer;}
 }
+static scripted_activity::ClashLead g_clashLead;
 static bool ladderBody(){return false;}
 ''' + body + '\n' + mat + '\n' + local + '\n' + scene + '\nnamespace afwanc{\n'+anc+'\n}\nnamespace ui{\n'+spring+r'''
 }

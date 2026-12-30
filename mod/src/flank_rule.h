@@ -21,7 +21,7 @@ inline bool open(bool on, uint64_t dodgeAt, uint64_t now, uint32_t windowMs, flo
 // when he dodged (marked in the first markMs after the dodge press). For such an enemy only:
 //  - while the dodge itself plays (busyMs after the press) a blade touch on it is not delivered at all (no accidental hit in the dodge);
 //  - after that, until windowMs after the press, a touch from its side or behind ignores its attack invulnerability.
-// Every other enemy, and every touch without a dodge, is exactly as before. dodge_mark_ms 400 / dodge_no_hit_ms 700 (gotvr.ini, read only).
+// Every other enemy, and every touch without a dodge, is exactly as before. dodge_mark_ms 400 / dodge_no_hit_ms 400 (gotvr.ini, read only).
 inline bool marks(uint64_t dodgeAt, uint64_t now, uint32_t markMs, bool attackingPlayer) {
     return dodgeAt && now >= dodgeAt && now - dodgeAt <= markMs && attackingPlayer; }
 // 23 Nov 02:06 (owner: "WHY WERE THE FOUR TOUCHES AFTER DODGING DROPPED I TOLD YOU TO FUCKING HAVE IT KILL"): the "no hit in the dodge" part is for the

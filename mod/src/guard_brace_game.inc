@@ -18,6 +18,7 @@ struct Watch {
     float moved=0,peak=0;
     unsigned samples=0;
     bool playback=false;
+    u64 passiveStart=0;
 };
 static Watch slots[8]{};
 static Palette history[8][2]{};
@@ -36,6 +37,24 @@ static int attack(u8 *en){
     return live==1||live==2?live:observed;
 }
 
+// A reported native start can have no visible arm motion. Observe only
+// its own live defence instance, or a genuinely idle actor if playback
+// bindings are unavailable. Never rely on a cached attack phase here.
+static bool passiveAllowed(int index,const GuardKey &key,u64 start){
+    const auto &r=responses[index];
+    if(!r.key.same(key))return false;
+    const auto en=Address(key.actor),cb=reader.pointer(en+0x9c8);
+    if(!cb || reader.pointer(cb+0x28)!=en || reader.get<int>(cb+0x500,-2)!=-1)return false;
+    const int defense=reader.get<int>(cb+0x10B0,-2);
+    if(!start)return defense==-1 && !r.observed;
+    const auto &n=r.native;
+    return defense>=0 && defense<=2 && start==r.consumed && start==r.observed &&
+           n.component==(const void*)cb && n.attacker && n.attacker==fp::heroPtr() &&
+           n.resource && n.hash && n.instance!=0xffffffffu &&
+           reader.pointer(cb+0x10B8)==Address(n.attacker) &&
+           reader.pointer(cb+0x10D0)==Address(n.resource) &&
+           reader.get<std::uint32_t>(cb+0x1644,0xffffffffu)==n.instance;
+}
 static void schedule(int index,const GuardKey &key,Intent intent,u64 now){
     u8 *en=reg[index];
     if(!en||en!=key.actor||regGen[index]!=key.generation||fp::rigEpoch.load()!=key.scene||
@@ -44,6 +63,10 @@ static void schedule(int index,const GuardKey &key,Intent intent,u64 now){
        activityBody()||g_cineCur.load()||g_gameCamView.load()||cbt::eg::brokenFor(index,now)||
        !blade_clash::recent(now,key.at,120))return;
     Watch w{};
+    if(intent==Intent::Passive){
+        w.passiveStart=responses[index].consumed;
+        if(!passiveAllowed(index,key,w.passiveStart))return;
+    }
     w.key=key;w.index=index;w.intent=intent;w.at=now;
     const auto model=Address(en);
     const auto def=part_view::effectiveDefinition(reader,model);
@@ -85,7 +108,8 @@ static void service(u64 now){
         const bool current=reg[i]==en && regGen[i]==w.key.generation &&
             w.key.scene==fp::rigEpoch.load() && fp::heroPtr()!=en && alive(en) &&
             !g_playFlat && !vrin::manualThird() && !activityBody() && !g_cineCur.load() &&
-            !g_gameCamView.load() && !cbt::eg::brokenFor(i,now);
+            !g_gameCamView.load() && !cbt::eg::brokenFor(i,now) &&
+            (w.intent!=Intent::Passive || passiveAllowed(i,w.key,w.passiveStart));
         const int state=current?attack(en):2;
         const bool stop=!current || state==2 || (state && w.intent!=Intent::Windup) ||
                         !blade_clash::recent(now,w.at,probeMs+riseMs+fallMs+20);
@@ -102,7 +126,7 @@ static void service(u64 now){
             ReleaseSRWLockExclusive(&lock);
             logf("GUARD POSE: stroke %llu %s, replay handle at probe %d, %u render samples, arm motion %.1f cm, brace %.1f cm, end state %d",
                 (unsigned long long)done.key.stroke,done.intent==Intent::Windup?"wind-up":
-                done.intent==Intent::Monitor?"recorded":"no clip",int(done.playback),done.samples,
+                done.intent==Intent::Monitor?"recorded":done.intent==Intent::Passive?"passive":"no clip",int(done.playback),done.samples,
                 done.moved,done.peak,state);
         }else{
             any=true;ReleaseSRWLockExclusive(&lock);
@@ -133,7 +157,7 @@ static void render(u8 *nd,u8 *job){
                 auto &copy=history[j][b];
                 copy.begin(w.rig,pose);
                 if(w.motion.read(w.rig,pose,w.moved)){
-                    const bool monitor=w.intent==Intent::Monitor;
+                    const bool monitor=w.intent==Intent::Monitor || w.intent==Intent::Passive;
                     if(!w.seen && (!monitor || age>=probeMs))w.seen=now;
                     // A late native start blends out a fallback already in
                     // progress. A working native clip never gets an overlay.

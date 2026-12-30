@@ -31,6 +31,7 @@ struct CapImg {
     uint32_t mvSpan;           // ticks the vectors span (2 = an AFW eye chain)
     uint32_t reserved[7];
 };
+constexpr uint32_t fixedActorTag=0x46414331u;  // FAC1 in CapRef.reserved[7] only on a fixed shot
 constexpr uint32_t ownershipTag=0x52434F31u;  // RCO1
 struct CapRef {
     int32_t dstEye, imgA, imgB, imgT;   // indices into the images: the source (the other eye), this eye's own last image (-1 none), the native image it is scored against

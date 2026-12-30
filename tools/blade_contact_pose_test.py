@@ -18,21 +18,32 @@ assert game.index('cbt::bladeQuery.publish(sp);') < game.index('fp::swordPublish
 assert game.count('swd::finishBladeContact();')==1
 assert game.index('swd::finishBladeContact();') < game.index('deliverSceneryContacts();')
 sig = (src/'blade_contact_game.inc').read_text().split('static int judgeBlade(')[1].split(';')[0]
+sig=sig.replace('samplePath=nullptr','samplePath').replace('sampleTime=0','sampleTime')
 cpp=r'''
+#include "combat_style.h"
 #include <atomic>
 #include <array>
 #include <cassert>
 #include <cstdio>
+#define NOMINMAX
+#include "blade_hitch_intent.h"
 #include "blade_contact_pose.h"
 #include "wipe_steel.h"
-using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;using LONG=int32_t;
+using u8=uint8_t;using u32=uint32_t;using u64=uint64_t;
 std::atomic<u64> g_simTicks{8};
 std::atomic<u32> g_renderEpoch{1},g_consumedLocalOrigin{3};
 std::atomic<int> g_freezeNow{},g_zPhase{},g_mythStandoff{},g_flatRender{};
 constexpr float g_nativeUnitsPerM=100;
 bool g_playFlat=false;
-struct {float unitsPerM=100;} g_cfg;
-struct Shared {LONG theaterRecenter=7;} shared,*S=&shared;
+struct {float unitsPerM=100;int xr=4;} g_cfg;
+struct Shared {LONG theaterRecenter=7;LONG poseSeq=0;GvBladePath bladeHistory{};} shared,*S=&shared;
+std::atomic<u64> g_ghOn{},g_mythNoHits{},g_onSheathNow{},g_lastSwingBeganAt{},g_lastSwingAt{},
+    g_drawnAt{},g_dodgeAt{};
+namespace vrin {std::atomic<u64> turnSeq{},jumpAt{};}
+namespace ksnd {struct{bool valid=false;u64 epoch=0;melee::V3 primary{};}audioBladeFit;}
+grip_relative::Trim handTrimNow(){return {};}
+grip_relative::Trim g_gripBase{};
+bool g_gripRelative=false;
 static void logf(const char*,...){}
 namespace vrin {bool manualThird(){return false;}}
 namespace sword {enum{S_DRAWN=2};}
@@ -61,9 +72,19 @@ struct {const float*source=nullptr;int sourceFrame=4;
 #include "blade_contact_job.inc"
 }
 namespace cbt {
+combat_contact::BladePass physicalPass;
+atk::Intent intent;atk::Cfg acfg;
+bool bladeClaimed(int,u64){return false;}
+bool bladeStepActive(){return false;}
+bool dodgeProtected(u64){return false;}
+bool ordinaryParryProtected(int,u64,u64,const char*){return false;}
+namespace gtr {bool phase(int){return false;} bool inCombo(int){return false;}}
+namespace eg {bool guardedFollowUp(int,u64){return false;}}
 constexpr int NR=2;
+const char* enemyLabel(int actor){assert(actor==1 || actor==2);return "test";}
 u32 regGen[NR]={3,6}; int reg[NR]={1,2};
 bool alive(int actor){return actor>0;} bool hostile(int){return true;}
+void readHeldShield(melee::Target&,int){assert(false && "no shield read for an ordinary body");}
 bool hitOn=true,strikeOk=true;
 float bladeCutCm=70;
 std::atomic<u64> physicalStroke{1};
@@ -91,12 +112,18 @@ static int judgeBlade(@SIG@{
 }
 }
 namespace swd {
-struct {int state=sword::S_DRAWN;}sys;
+struct {int state=sword::S_DRAWN;float hiltT=26.5f;}sys;
+struct {float guardCm=17.5f,gripOff=.3f;bool releaseHome=true;}cfg;
+bool intentValid=false;
+LONG intentRecenter=7;
+float intentBasis[16]{},twoSteerK=.5f;
+float gestureLengthCm(){return 32.f;}
 bool activityBody(){return false;}
 struct {struct{bool beganSwing=true;}action;bool heavy=false;int first=0;u64 now=0;}response;
 int swings=0,feedback=0;
 template<class... T> void afterSwingContact(T...){++swings;}
 template<class... T> void impactCue(T...){++feedback;}
+#include "blade_hitch_game.inc"
 @FINISH@
 }
 static fing::Aff translated(float x,float y,float z){
@@ -190,6 +217,18 @@ int main(){
     }
     steel.wall=true;
     assert(r.fit({0,0,17.5f},{0,0,84.5f},steel,true,e) && fabsf(e.tip.z-76)<.001f);
+    cbt::BladeTraceLog trace{};
+    assert(!trace.take(10,900,false,trace.Near));
+    assert(trace.take(10,1000,true,0));
+    assert(!trace.take(10,1001,false,0));
+    assert(trace.take(10,1050,false,trace.Near));
+    assert(!trace.take(10,1051,false,trace.Near));
+    assert(trace.take(10,1060,false,trace.Overlap));
+    assert(trace.take(10,1070,false,trace.Proposal));
+    assert(!trace.take(10,1080,false,trace.Proposal));
+    assert(!trace.take(10,1351,false,trace.Discard));
+    assert(!trace.take(11,1352,false,trace.Proposal));
+    assert(trace.take(11,1353,true,trace.Proposal));
     int cases=0;
     for(int hz:{30,36,40,45,49,60,72,80,90,120,144,165})
     for(int joint:{592,637}) for(int mode=0;mode<4;mode++) for(bool two:{true,false})

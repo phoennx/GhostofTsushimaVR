@@ -53,6 +53,7 @@ template<class...T>static void tutorialTracePad(T&&...){}
 #include <cstring>
 #include <initializer_list>
 #include "ladder_policy.h"
+#include "bow.h"
 #include "scripted_activity.h"
 #include "world_ui_pieces.h"
 static std::atomic<uint64_t> lookUse{1},lookTgtUse{1},lookTgtConfirm{0},lookConfirmSeq{0};
@@ -75,7 +76,7 @@ static void promptPhysicalPad(const XINPUT_GAMEPAD&){}
 @CONSTANTS@
 @WHEEL@
 static Wheel wheel;
-static u64 gestUntil[2]{},gestStart[2]{},actionStickUntil=0,kickAt=0,chordTurnAt=0;
+static bool chordNeedsTurnKick=false;static u64 gestUntil[2]{},gestStart[2]{},actionStickUntil=0,kickAt=0,chordTurnAt=0;
 static u32 gestMask[2]{};static bool wheelPrevious=false,wheelNeedsRelease=false;
 static u64 wheelPressedAt=0;
 static std::atomic<u32>extReqMask{0};static std::atomic<u64>extReqSeq{0},nExt{0};
@@ -115,6 +116,8 @@ static u64 lessonKunaiUntil=0;
 static float lessonKunaiX=.6f,lessonKunaiY=.8f;
 @LESSON_PRESS@
 static bool selectionY=false;
+static int bowOn=1;
+static bow::CancelGate bowCancel;
 static bool build(XINPUT_GAMEPAD&g,bool ctxFlat){
  g=physical;const u64 now=clockNow;
  // Context cancellation uses the actual helper. Native ownership and menu
@@ -194,6 +197,15 @@ int main(){
  check(!(released.g.wButtons&XB_RIGHT)&&!released.g.sThumbRX&&!(poll(7140).g.wButtons&XB_RIGHT),"reissue has a release edge");
  check(poll(7141).g.wButtons&XB_RIGHT,"reissued lead");
  check(poll(7261).g.sThumbRX==32767,"new request supplies full fresh swipe");
+ for(int hz:{30,45,60,72,80,90,120,144}){
+  reset();viewTurn.setHold(0);requestChord(XB_RIGHT|OX_RSR);
+  const auto before=nKicks.load(),seq=turnSeq.load();
+  for(int tick=0;tick<=hz*2;tick++){
+   const u64 ms=tick*1000/hz;auto out=poll(7500+ms);
+   if(ms>=450)check(!out.g.sThumbRX && !out.g.sThumbRY && !kickAt,"no delayed turn after a hidden sword command");
+  }
+  check(nKicks==before && turnSeq==seq && !chordTurnAt,"sword does not impersonate a snap turn");
+ }
  for(int at:{62,198,425}){
   reset();requestChord(XB_RIGHT|OX_RSR);poll(9000);lateEnabled=true;
   gwFreezeView=1;late.bLeftTrigger=255;
@@ -210,6 +222,16 @@ int main(){
  check(ranged.g.bLeftTrigger==255&&(ranged.g.wButtons&XB_RIGHT)&&!ranged.g.sThumbRX&&!ranged.g.sThumbRY&&!extUntil,"long bow keeps its own Right without a swipe");
  // Verify the final game-visible controller, including combat masks,
  // last action arbitration, physical pad merge and duplicated stereo read.
+ reset();forcedStop=true;bowHeld=1;lateEnabled=true;late.bLeftTrigger=255;
+ bowCancel.phase=bow::CancelGate::AimOff;
+ const auto aimOff=poll(7810);
+ check(!aimOff.g.bLeftTrigger && aimOff.g.bRightTrigger==255,"let-down drops aim before draw despite a late selector");
+ bowCancel.phase=bow::CancelGate::BothOff;
+ const auto bothOff=poll(7870);
+ check(!bothOff.g.bLeftTrigger && !bothOff.g.bRightTrigger,"neither late stance nor aim survives cancellation");
+ bowCancel={};
+ const auto reAim=poll(7930);
+ check(reAim.g.bLeftTrigger==255 && !reAim.g.bRightTrigger,"stance trigger stays off while holding the bow");
  reset();forcedStop=true;lessonKunaiUntil=8120;blockMask=XB_RB|OX_RT;
  physical.bRightTrigger=255;
  const auto nativeLesson=poll(8000,true,{});
@@ -237,7 +259,7 @@ parts = {'CONSTANTS':v[v.index('enum : u32 {'):v.index('struct Out {')],
          'CANCEL':function(v,'static void cancelContextActions('),
          'FINISH':function(v,'static void finishActionStick('),
          'LESSON_PRESS':function(v,'static bool lessonKunaiPress('),
-         'LESSON_OUTPUT':v[v.index('    if (lessonKunaiPress(now,'):v.index('    if (challengePulse &&',v.index('    if (lessonKunaiPress(now,'))],
+         'LESSON_OUTPUT':v[v.index('    if (bowOn && !ctxFlat && (bowCancel.phase'):v.index('    if (challengePulse &&',v.index('    if (bowOn && !ctxFlat && (bowCancel.phase'))],
          'EXTERNAL':external,'CAMERA':camera,'ARBITRATION':arbitration,
          'FLAT':function(s,'static bool padFlatCtx('),'MERGE':function(s,'static bool padImpl('),
          'PROXY':'\n'.join(function(s,n) for n in ['static u64 padGet(', 'extern "C" u64 WINAPI XInputGetState(', 'extern "C" u64 WINAPI Ord100('])}

@@ -27,14 +27,24 @@
 #pragma once
 #include "afwmath.h"
 #include "afw_cache_inputs.h"
-#include "afw_nasal.h"
+#include "afw_visibility.h"
+#include "afw_repeat.h"
 #include "afw_seed_row.h"
 #include "afw_layer_view.h"
+#include "afw_shader_variant.h"
+#include "afw_grip_slide.h"
 namespace afw {
 static bool tried = false, ready = false; static DXGI_FORMAT psoFmt = DXGI_FORMAT_UNKNOWN;
 static ID3D12PipelineState *psoTClr = nullptr, *psoTSplat = nullptr, *psoTIdx = nullptr, *psoHSplat = nullptr; static u64 nHeroWarps = 0, nHeroNoPso = 0, nGripWarps = 0;   /* 0.18.61 nGripWarps: resolve 3 warps with rule 2's rigid move */   /* 0.18.43 nh: the hero layer's splat */ static ID3D12Resource *mtT = nullptr, *miT = nullptr, *tfT = nullptr; static int &g_tOn = g_afwTemporalH; static float &g_tNearM = g_afwTNearH, &g_tIgnPx = g_afwTIgnH; static u64 nTemporal = 0, nNoMv = 0, nTClr = 0; static u32 tGen = 0;   // 0.18.32 W2 (afw_temporal, afw_mv_object_range_m, afw_mv_ignore_px)
 static ID3D12PipelineState *psoR3Guard = nullptr;
-static u64 guardDraws=0, guardColumns=0, fullColumns=0;
+static ID3D12PipelineState *psoUpright=nullptr,*psoFree=nullptr;
+static ID3D12PipelineState *psoUprightStill=nullptr;
+static ID3D12PipelineState *psoUprightDrawn=nullptr,*psoUprightStillDrawn=nullptr;
+static ID3D12PipelineState *psoDownBlade=nullptr,*psoDownMove=nullptr;
+static ID3D12PipelineState *psoDownEmpty=nullptr,*psoDownEmptyStill=nullptr;
+static ID3D12PipelineState *psoNoBlade=nullptr;
+static ID3D12PipelineState *psoUprightEmpty=nullptr,*psoUprightEmptyStill=nullptr;
+static u64 guardDraws=0, guardColumns=0, fullColumns=0, maskDraws=0, maskPixels=0, framePixels=0;
 static ID3D12RootSignature *rs = nullptr; static ID3D12PipelineState *psoR2 = nullptr; static ID3D12PipelineState *psoR3 = nullptr, *psoS3 = nullptr, *psoR3Default = nullptr, *psoR3Common = nullptr;   /* 0.18.53 resolve 3 */   /* 0.18.49 resolve 2 (afw_resolve 2) */ static ID3D12PipelineState *psoR = nullptr, *psoClr = nullptr, *psoSplat = nullptr, *psoDup = nullptr, *psoEm = nullptr, *psoId = nullptr;   /* 0.18.12 psoEm: the edge-mask prepass */ static u64 nDepthOut = 0; static u64 outNFence = 0; static int outNTex = -1; static float outNUV[2]{}; static u32 outNBarRows = 0;
 static ID3D12DescriptorHeap *srv = nullptr, *rtvH = nullptr; static u32 srvStep = 0, rtvStep = 0; static LONG srvGen = -1;
 static constexpr int kWarpKinds=3;
@@ -52,7 +62,10 @@ static bool r3BenchReady(); static bool r3BenchResult(double &sa, double &sb, do
 // self eyes. They need distinct query and readback offsets. The command
 // allocator fence retires a whole slot. Counts at bytes [64,128) belong
 // to synthesis, so the second self eye starts at byte 128.
-static_assert(kWarpKinds*kTs*sizeof(u64)<=256,"warp timestamp readback");
+// The last three heap indices are reserved for a bounded AFW stall
+// diagnostic. Each ring slot has room after all three warp ranges.
+static constexpr u32 kListStamp=kWarpKinds*kTs;
+static_assert((kListStamp+1)*sizeof(u64)<=256,"warp and list timestamp readback");
 static constexpr UINT64 countOffset(int w){return w==2?128u:UINT64(w)*32u;}
 static ID3D12QueryHeap *qh = nullptr; static ID3D12Resource *tsRb[3] = {}; static u64 *tsPtr[3] = {}; static bool tsUsed[3][kWarpKinds] = {}; static u64 tsFreq = 0;
 static TicketStats tk; static inline void noteTicket(uint32_t ticket, uint32_t nowFrame) { ticketNote(tk, ticket, nowFrame); }   // 0.18.4
@@ -67,9 +80,26 @@ static u64 nResolve2 = 0, nOtherReused = 0, nR3Lean = 0, nEmSkip = 0;   /* 0.18.
 // (0.18.8's "no depth, the FOV all weird, glitching" - misread as a space mismatch in 0.18.9). The simulator's two eyes share one frustum, so its
 // proofs passed. Now each slot has three blocks: the other eye's warp, the native depth, the late warp
 struct EmKey { int tex = -1; u64 fence = 0; float k[4] = {}; }; static EmKey emLast;
-struct Key { int resolved=0; afw_cache::Inputs inputs; u64 fa = 0, fb = 0; GvPose dst{}, displayDst{}; int mode = -1; float agree = 0; bool ok = false; int guarded = 0; }; static Key lastKey[2];
+static repeat::Stats repeatStats;
+static int repeatTiming[3]{}; // Same lifetime as tsUsed[slot][0].
+static void repeatReport(){
+    using namespace repeat;
+    auto& s=repeatStats;
+    if(s.repeated || s.fresh) {
+        const unsigned *r=s.why;
+        logf("AFW/10s: repeated A %u / fresh %u, hits %u, first cache miss key %u A %u B %u mode %u agree %u dst %u camera A/B %u/%u output %u layer %u grips %u material %u policy %u invalid %u nasal %u mesh %u both %u",
+             s.repeated,s.fresh,r[hit],r[noKey],r[srcA],r[srcB],r[mode],r[agree],r[dst],r[cameraA],r[cameraB],
+             r[output],r[hero],r[repeat::grips],r[material],r[policy],r[invalid],r[nasalOnly],r[meshOnly],r[both]);
+        const auto &f=s.time[0],&a=s.time[1],&p=s.time[2];
+        logf("AFW/10s: repeat upgrades %u, shared seed hits %u, %u rectangles, %.3f %% drawn. GPU ms fresh %u %.3f, repeat full %u %.3f, upgrade %u %.3f (seed %.3f resolve %.3f)",
+             s.patched,s.seedHits,s.rects,s.frame?100.*s.pixels/s.frame:0.,
+             f.n,f.ms(f.ticks,tsFreq),a.n,a.ms(a.ticks,tsFreq),p.n,p.ms(p.ticks,tsFreq),p.ms(p.seeds,tsFreq),p.ms(p.resolve,tsFreq));
+    }
+    s={};
+}
+struct Key { u64 seedSerial=0; int resolved=0; afw_cache::Inputs inputs; u64 fa = 0, fb = 0; GvPose dst{}, displayDst{}; int mode = -1; float agree = 0; bool ok = false; int guarded = 0; visibility::Bands bands{}; }; static Key lastKey[2];
 static const char kSrc[] =
-    "cbuffer K : register(b0) { float4 aP, aR0, aR1, aR2, aT, bP, bR0, bR1, bR2, bT, dP, dR0, dR1, dR2, dT, sz, sz2, prm, prm2, prm3, prm4, prm5, tprm, tprm2, tprm3, hP, hR0, hR1, hR2, hT, hprm, hprm2; float4 skin[19]; };\n"   // 0.18.43 nh (game nhero.h, afw_native_hands): hP..hT = eye B's game camera of the hero layer (putCam), hprm = (layer present, A's hero bit valid, B's hero bit valid, -), hprm2 = (its width, height, colour depth tolerance, search radius)
+    "cbuffer K : register(b0) { float4 aP, aR0, aR1, aR2, aT, bP, bR0, bR1, bR2, bT, dP, dR0, dR1, dR2, dT, sz, sz2, prm, prm2, prm3, prm4, prm5, tprm, tprm2, tprm3, hP, hR0, hR1, hR2, hT, hprm, hprm2; float4 skin[19];\n#if defined(AFW_R3_NO_QUIET) && !defined(AFW_R3_UNGRIPPED) && !defined(AFW_R3_STILL) && !defined(AFW_R3_NO_BLADE)\nfloat4 gripMotion,gripAxis,gripBounds,gripHeld[3],gripFresh[3];\n#endif\n};\n"   // 0.18.43 nh (game nhero.h, afw_native_hands): hP..hT = eye B's game camera of the hero layer (putCam), hprm = (layer present, A's hero bit valid, B's hero bit valid, -), hprm2 = (its width, height, colour depth tolerance, search radius)
    // 0.18.32 tprm (W2 temporal source, after the 88 constants): x = forward factor (ticks / span), y = near m, z = ignore px, w = on
 
     "cbuffer W : register(b1) { uint which; };\n"
@@ -159,7 +189,11 @@ static const char kSrc[] =
     GOTVR_HDR_EYE_HLSL
     // aR0.w is unused rotation padding. Decode the chosen PQ sample exactly
     // once, using the same curve and paper white as the directly shown eye.
-    "float3 afwDisplay(float3 c) { if (aR0.w>=40.0) return eyeHDR(float4(c,1),aR0.w).rgb; return (which&1u)!=0u ? lin(c) : c; }\n"
+    "float3 afwDisplay(float3 c) {\n"
+"#ifndef AFW_R3_SDR\n"
+"    if (aR0.w>=40.0) return eyeHDR(float4(c,1),aR0.w).rgb;\n"
+"#endif\n"
+"    return (which&1u)!=0u ? lin(c) : c; }\n"
     "struct PO { float4 c : SV_Target0; float d : SV_Target1; };\n"   // the colour and the destination's reversed-Z depth (for the runtime's depth layer)
     "PO po(float3 c, float d) { PO o; o.c = float4(c, 1.0); o.d = d; return o; }\n"
     "uint farther(uint l, uint r) { return l == 0u ? r : r == 0u ? l : min(l, r); }\n"
@@ -435,7 +469,30 @@ typedef HRESULT (WINAPI *FnCompileA)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_M
 // descriptor heap: [2 i] colour i, [2 i + 1] depth i (i < GV_TEXCOUNT), then the map's UAV, the map's SRV, the counters' UAV
 enum : u32 { kMapUav = 2 * GV_TEXCOUNT, kMapSrv = 2 * GV_TEXCOUNT + 1, kCnt = 2 * GV_TEXCOUNT + 2, kEUav = 2 * GV_TEXCOUNT + 3, kESrv = 2 * GV_TEXCOUNT + 4, kOutSrv = 2 * GV_TEXCOUNT + 5, kOutDSrv = 2 * GV_TEXCOUNT + 7, kLaySrv = 2 * GV_TEXCOUNT + 9, kMvSrv = 2 * GV_TEXCOUNT + 15, kMTUav = 3 * GV_TEXCOUNT + 15, kMTSrv = 3 * GV_TEXCOUNT + 16, kMIUav = 3 * GV_TEXCOUNT + 17, kMISrv = 3 * GV_TEXCOUNT + 18, kPTUav = 3 * GV_TEXCOUNT + 19, kPTSrv = 3 * GV_TEXCOUNT + 20, kPDUav = 3 * GV_TEXCOUNT + 21, kPDSrv = 3 * GV_TEXCOUNT + 22, kTFUav = 3 * GV_TEXCOUNT + 23, kPyU0 = 3 * GV_TEXCOUNT + 24, kPyU1 = 3 * GV_TEXCOUNT + 25, kPyS0 = 3 * GV_TEXCOUNT + 26, kPyS1 = 3 * GV_TEXCOUNT + 27, kHSrv = 3 * GV_TEXCOUNT + 28, kS3A = 3 * GV_TEXCOUNT + 31, kS3B = 3 * GV_TEXCOUNT + 32, kHeap = 3 * GV_TEXCOUNT + 33 };   /* 0.18.53 resolve 3's two seed maps */   /* 0.18.43 nh: the hero layer's view per ring slot */   /* 0.18.34 + the temporal source's 8 x 8 tile flags */   /* 0.18.34 the pair warp's nearest-depth tiles (afwp) */   /* 0.18.32 W2: B's vectors per image, the temporal map and its index */   /* 0.18.27 + the two warp depths' views and, per ring slot, the other eye's layer colour / depth (afwl) */   /* + the two kept results (the identity check) */   /* 0.18.12 + the edge mask */
 static D3D12_CPU_DESCRIPTOR_HANDLE cpuAt(u32 i) { D3D12_CPU_DESCRIPTOR_HANDLE h = srv->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)i * srvStep; return h; }
-static D3D12_GPU_DESCRIPTOR_HANDLE gpuAt(u32 i) { D3D12_GPU_DESCRIPTOR_HANDLE h = srv->GetGPUDescriptorHandleForHeapStart(); h.ptr += (UINT64)i * srvStep; return h; }
+// Never patch a descriptor used by an outstanding list. While the
+// temporal maps are absent, bind two permanent typed null descriptors.
+// Each temporal table is one descriptor wide. The tile UAV is bound
+// only when all three resources exist.
+enum : u32 { kNullTemporalUav=kHeap, kNullTemporalSrv=kHeap+1 };
+static u32 temporalDescriptor(u32 i) {
+    if(i>=kMTUav && i<=kMISrv && !mtT)
+        return i==kMTUav || i==kMIUav ? kNullTemporalUav : kNullTemporalSrv;
+    return i;
+}
+static void nullTemporalViews(){
+    D3D12_UNORDERED_ACCESS_VIEW_DESC u{};u.Format=DXGI_FORMAT_R32_UINT;
+    u.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;
+    D3D12_SHADER_RESOURCE_VIEW_DESC s{};s.Format=DXGI_FORMAT_R32_UINT;
+    s.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;s.Texture2D.MipLevels=1;
+    s.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    dev->CreateUnorderedAccessView(nullptr,nullptr,&u,cpuAt(kNullTemporalUav));
+    dev->CreateShaderResourceView(nullptr,&s,cpuAt(kNullTemporalSrv));
+}
+static D3D12_GPU_DESCRIPTOR_HANDLE gpuAt(u32 i) {
+    D3D12_GPU_DESCRIPTOR_HANDLE h = srv->GetGPUDescriptorHandleForHeapStart();
+    h.ptr += (UINT64)temporalDescriptor(i) * srvStep;
+    return h;
+}
 static D3D12_CPU_DESCRIPTOR_HANDLE rtvAt(int e) { D3D12_CPU_DESCRIPTOR_HANDLE h = rtvH->GetCPUDescriptorHandleForHeapStart(); h.ptr += (SIZE_T)e * rtvStep; return h; }
 static ID3D12Resource *buffer(D3D12_HEAP_TYPE ht, UINT64 n, D3D12_RESOURCE_STATES st, D3D12_RESOURCE_FLAGS fl) {
     D3D12_HEAP_PROPERTIES hp{}; hp.Type = ht; D3D12_RESOURCE_DESC d{}; d.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER; d.Width = n; d.Height = 1; d.DepthOrArraySize = 1; d.MipLevels = 1; d.SampleDesc.Count = 1; d.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR; d.Flags = fl;
@@ -443,6 +500,23 @@ static ID3D12Resource *buffer(D3D12_HEAP_TYPE ht, UINT64 n, D3D12_RESOURCE_STATE
 static bool gpuIdle() { if (!queue || !ownFence) return false; const u64 v = ownNext++; if(FAILED(queue->Signal(ownFence,v))) return false; if(ownFence->GetCompletedValue()<v) { if(FAILED(ownFence->SetEventOnCompletion(v,ownEv))) return false; WaitForSingleObject(ownEv,1000); } return ownFence->GetCompletedValue()>=v && SUCCEEDED(dev->GetDeviceRemovedReason()); }
 static bool srgbTarget(DXGI_FORMAT f) { return f == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || f == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || f == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB; }   // 0.18.12 rubric 3.3
 #include "afw_shader_cache.inc"
+#include "afw_sm6_cache.inc"
+// Paired SM6 programs 9..16 match the DXC jobs and the
+// offline replay order. Each source family has its own verified table.
+struct PresetPrograms {
+    const char* name;
+    D3D12_SHADER_BYTECODE slots[9]; // Paired 9..16, then optional common slot 3.
+};
+#include "afw_preset_cache.inc"
+#include "afw_hdr_preset_cache.inc"
+static_assert(sizeof(kPresetPrograms)/sizeof(*kPresetPrograms)==static_cast<unsigned>(afw_preset::Choice::Count));
+static_assert(sizeof(kHdrPresetPrograms)/sizeof(*kHdrPresetPrograms)==static_cast<unsigned>(afw_preset::Choice::Count));
+static const PresetPrograms* presetFor(bool wantR3, bool sm6, bool pqSource) {
+    if (!wantR3 || !sm6) return nullptr;
+    const auto i=static_cast<unsigned>(g_afwPreset);
+    if (pqSource) return kHdrPresetBaseHash==kAfwSm6Hash ? &kHdrPresetPrograms[i] : nullptr;
+    return kPresetBaseHash==kAfwSm6Hash ? &kPresetPrograms[i] : nullptr;
+}
 static uint64_t shaderSourceHash() {
     uint64_t h=14695981039346656037ull;
     for(size_t i=0;i<sizeof(kSrc)-1;i++){h^=(unsigned char)kSrc[i];h*=1099511628211ull;}
@@ -452,9 +526,18 @@ static uint64_t shaderSourceHash() {
 // first world image. No command list, queue, shared mapping or frame resources
 // are touched here. The frame thread acquires worker completion before use.
 static DXGI_FORMAT preparedFmt = DXGI_FORMAT_UNKNOWN;
-static bool preparePipelines(ID3D12Device* dev,DXGI_FORMAT rtFmt,bool active,long depthFlags,bool prewarm) {
+// Converted HDR10 uses the same headset format as SDR. Key the pipeline set
+// on the source and the target. Native-pair callers still use shared shaders.
+static bool preparedPq=true, psoPq=true;
+static bool prewarmTarget(DXGI_FORMAT target,bool pqSource) {
+    // A direct HDR eye is the game's unconverted PQ image. A runtime
+    // fallback to a different format must match a supported sRGB path.
+    return srgbTarget(target) ||
+           (pqSource && target==DXGI_FORMAT_R10G10B10A2_UNORM);
+}
+static bool preparePipelines(ID3D12Device* dev,DXGI_FORMAT rtFmt,bool active,long depthFlags,bool prewarm,bool pqSource=true) {
     const bool verified=shaderSourceHash()==kAfwSourceHash;
-    if(prewarm && (!dev || !(depthFlags&2L) || !srgbTarget(rtFmt) || !verified))return false;
+    if(prewarm && (!dev || !(depthFlags&2L) || !prewarmTarget(rtFmt,pqSource) || !verified))return false;
     if (psoR) { psoR->Release(); psoR = nullptr; }
     HMODULE dc = LoadLibraryW(L"d3dcompiler_47.dll"); FnCompileA comp = dc ? (FnCompileA)(void *)GetProcAddress(dc, "D3DCompile") : nullptr;
     if (!comp) { logf("AFW: d3dcompiler_47.dll not found -> off"); return false; }
@@ -463,7 +546,7 @@ static bool preparePipelines(ID3D12Device* dev,DXGI_FORMAT rtFmt,bool active,lon
     auto createBlob=(CreateBlob)(void*)GetProcAddress(dc,"D3DCreateBlob");
     const bool cached=createBlob && verified;
     const u64 initStart=GetTickCount64();
-    logf("AFW: preparing pipelines (%s)",cached?"verified build-time shaders":"source changed; runtime compilation fallback");
+    logf("AFW: preparing pipelines (%s, %s)",pqSource?"full color":"SDR source",cached?"verified build-time shaders":"source changed; runtime compilation fallback");
     for (int i = 0; i < 15; i++) { ID3DBlob *err = nullptr;
         if(cached && SUCCEEDED(createBlob(kAfwShaders[i].size,&bl[i]))) {
             memcpy(bl[i]->GetBufferPointer(),kAfwShaders[i].data,kAfwShaders[i].size);
@@ -498,33 +581,168 @@ static bool preparePipelines(ID3D12Device* dev,DXGI_FORMAT rtFmt,bool active,lon
     pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE; pd.NumRenderTargets = 2; pd.RTVFormats[0] = rtFmt; pd.RTVFormats[1] = DXGI_FORMAT_R32_FLOAT; pd.SampleDesc.Count = 1;
     pd.BlendState.RenderTarget[1].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
     HRESULT hr = dev->CreateGraphicsPipelineState(&pd, IID_PPV_ARGS(&psoR));
-    if (SUCCEEDED(hr) && bl[11]) { if (psoR2) { psoR2->Release(); psoR2 = nullptr; } D3D12_GRAPHICS_PIPELINE_STATE_DESC p3 = pd; p3.PS = {bl[11]->GetBufferPointer(), bl[11]->GetBufferSize()}; if (FAILED(dev->CreateGraphicsPipelineState(&p3, IID_PPV_ARGS(&psoR2)))) { psoR2 = nullptr; logf("AFW: resolve 2 pipeline failed - afw_resolve 2 falls back to 1"); } }   // 0.18.49
+    if (psoR2) { psoR2->Release(); psoR2 = nullptr; }
+    if (SUCCEEDED(hr) && bl[11]) { D3D12_GRAPHICS_PIPELINE_STATE_DESC p3 = pd; p3.PS = {bl[11]->GetBufferPointer(), bl[11]->GetBufferSize()}; if (FAILED(dev->CreateGraphicsPipelineState(&p3, IID_PPV_ARGS(&psoR2)))) { psoR2 = nullptr; logf("AFW: resolve 2 pipeline failed - afw_resolve 2 falls back to 1"); } }   // 0.18.49
     // No extra source compilation on cache misses. Other modes never need this PSO.
     if (psoR3Guard) { psoR3Guard->Release(); psoR3Guard=nullptr; }
     if (psoR3Default) { psoR3Default->Release(); psoR3Default=nullptr; }
     if (psoR3Common) { psoR3Common->Release(); psoR3Common=nullptr; }
+    if(psoUprightDrawn){psoUprightDrawn->Release();psoUprightDrawn=nullptr;}
+    if(psoUprightStillDrawn){psoUprightStillDrawn->Release();psoUprightStillDrawn=nullptr;}
+    if(psoUpright){psoUpright->Release();psoUpright=nullptr;}
+    if(psoFree){psoFree->Release();psoFree=nullptr;}
+    if(psoUprightStill){psoUprightStill->Release();psoUprightStill=nullptr;}
+    if(psoDownBlade){psoDownBlade->Release();psoDownBlade=nullptr;}
+    if(psoDownMove){psoDownMove->Release();psoDownMove=nullptr;}
+    if(psoDownEmpty){psoDownEmpty->Release();psoDownEmpty=nullptr;}
+    if(psoDownEmptyStill){psoDownEmptyStill->Release();psoDownEmptyStill=nullptr;}
+    if(psoNoBlade){psoNoBlade->Release();psoNoBlade=nullptr;}
+    if(psoUprightEmpty){psoUprightEmpty->Release();psoUprightEmpty=nullptr;}
+    if(psoUprightEmptyStill){psoUprightEmptyStill->Release();psoUprightEmptyStill=nullptr;}
     if (psoR3) { psoR3->Release(); psoR3=nullptr; }
     if (psoS3) { psoS3->Release(); psoS3=nullptr; }
     if (SUCCEEDED(hr) && bl[12] && bl[13] && bl[14]) {   // 0.18.53 resolve 3: the compose (like psoR) and the seed pass (RGBA32F + D32, LESS, SV_Depth)
-        D3D12_GRAPHICS_PIPELINE_STATE_DESC p4 = pd; p4.PS = {bl[14]->GetBufferPointer(), bl[14]->GetBufferSize()}; if (FAILED(dev->CreateGraphicsPipelineState(&p4, IID_PPV_ARGS(&psoR3)))) psoR3 = nullptr;
-        if (cached && psoR3 && afw_live::prepareDefaultShader(active,depthFlags) && sizeof(kAfwShaders)/sizeof(kAfwShaders[0])>=17) {
-            p4.PS={kAfwShaders[15].data,kAfwShaders[15].size};
-            if (FAILED(dev->CreateGraphicsPipelineState(&p4,IID_PPV_ARGS(&psoR3Default)))) {
-                psoR3Default=nullptr;
+        // Only prepare DXIL for R3. All shader work is done offline,
+        // so even a driver rejection needs no extra runtime compilation.
+        const bool wantR3=afw_live::prepareDefaultShader(active,depthFlags);
+        const bool canUse=afw_shader::eligible(cached,wantR3,kAfwSourceHash,kAfwSm6Hash);
+        D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_0};
+        bool sm6=canUse && SUCCEEDED(dev->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL,
+                     &model,sizeof(model))) && model.HighestShaderModel>=D3D_SHADER_MODEL_6_0;
+        const bool hdrTarget=pqSource && prewarmTarget(rtFmt,true);
+        const auto* preset=presetFor(wantR3 && (!pqSource || hdrTarget),sm6,pqSource);
+        if(wantR3)logf("AFW: preset requested %s, paired programs %s (%s)",
+            kPresetPrograms[static_cast<unsigned>(g_afwPreset)].name,
+            preset?preset->name:"shared fallback",
+            !sm6?"SM5":pqSource && !hdrTarget?"unsupported HDR target":!preset?"cache mismatch":
+            !pqSource?"SDR SM6":srgbTarget(rtFmt)?"HDR10 to sRGB SM6":"HDR10 direct SM6");
+        constexpr size_t sm6Count=sizeof(kAfwSm6)/sizeof(*kAfwSm6);
+        static_assert(sm6Count==9 || sm6Count==11);
+        const auto *sm6bin=kAfwSm6;
+#ifdef GOTVR_AFW_SDR_SM6
+        static_assert(sizeof(kAfwSdrSm6)/sizeof(*kAfwSdrSm6)==sm6Count);
+        if(!pqSource)sm6bin=kAfwSdrSm6;
+#endif
+        auto makeR3=[&](unsigned index,D3D12_SHADER_BYTECODE original,ID3D12PipelineState **target) {
+#ifdef GOTVR_AFW_SDR_SM5
+            static_assert(sizeof(kAfwSdrShaders)/sizeof(*kAfwSdrShaders)==3);
+            if(!pqSource && cached && index>=14 && index<=16) {
+                const auto& s=kAfwSdrShaders[index-14];
+                original={s.data,s.size};
+            }
+#endif
+            return afw_shader::create(sm6,[&](bool fast) {
+                D3D12_GRAPHICS_PIPELINE_STATE_DESC p4=pd;
+                if(fast)p4.VS=kAfwSm6[0];
+                p4.PS=fast?sm6bin[index-13]:original;
+                if(fast && index==16 && preset && preset->slots[8].pShaderBytecode && preset->slots[8].BytecodeLength) {
+                    const auto shared=p4.PS;
+                    p4.PS=preset->slots[8];
+                    const HRESULT trial=dev->CreateGraphicsPipelineState(&p4,IID_PPV_ARGS(target));
+                    if(SUCCEEDED(trial) && *target) {
+                        logf("AFW: common slot 3 uses %s (%s)",preset->name,pqSource?"HDR10":"SDR");
+                        return true;
+                    }
+                    *target=nullptr;
+                    p4.PS=shared;
+                    logf("AFW: %s common slot 3 unavailable (0x%08lx), retrying shared SM6",preset->name,(unsigned long)trial);
+                }
+                const HRESULT result=dev->CreateGraphicsPipelineState(&p4,IID_PPV_ARGS(target));
+                if(SUCCEEDED(result) && *target)return true;
+                *target=nullptr;
+                if(fast)logf("AFW: SM6 pipeline %u unavailable (0x%08lx), retrying SM5",index,(unsigned long)result);
+                return false;
+            });
+        };
+        makeR3(14,{bl[14]->GetBufferPointer(),bl[14]->GetBufferSize()},&psoR3);
+        if (cached && psoR3 && wantR3 && sizeof(kAfwShaders)/sizeof(kAfwShaders[0])>=17) {
+            if (!makeR3(15,{kAfwShaders[15].data,kAfwShaders[15].size},&psoR3Default)) {
                 logf("AFW: optional masked pipeline unavailable, using general resolve 3");
             } else {
-                // No per-pixel quiet hand test unless the host actually
-                // tagged one stationary controller. The full PS remains a
-                // byte-equivalent fallback if the extra pipeline is refused.
-                p4.PS={kAfwShaders[16].data,kAfwShaders[16].size};
-                if(FAILED(dev->CreateGraphicsPipelineState(&p4,IID_PPV_ARGS(&psoR3Common))))psoR3Common=nullptr;
-                // Optional build-time-only PSO. A missing cache, unsupported
-                // format, or pipeline failure keeps the complete R3 draw.
-                if constexpr(sizeof(kAfwShaders)/sizeof(kAfwShaders[0])>=18) {
-                    p4.PS={kAfwShaders[17].data,kAfwShaders[17].size};
-                    if(FAILED(dev->CreateGraphicsPipelineState(&p4,IID_PPV_ARGS(&psoR3Guard))))psoR3Guard=nullptr;
+                // Skip quiet hand transfer only for the matching host policy.
+                makeR3(16,{kAfwShaders[16].data,kAfwShaders[16].size},&psoR3Common);
+                if constexpr(sizeof(kAfwShaders)/sizeof(kAfwShaders[0])>=18)
+                    makeR3(17,{kAfwShaders[17].data,kAfwShaders[17].size},&psoR3Guard);
+                if(sm6 && psoR3Common){
+                    const auto optionalCode=[&](ID3D12PipelineState **target,D3D12_SHADER_BYTECODE code){
+                        auto desc=pd;
+                        desc.VS=kAfwSm6[0];desc.PS=code;
+                        if(FAILED(dev->CreateGraphicsPipelineState(&desc,IID_PPV_ARGS(target))))*target=nullptr;
+                    };
+                    // The stock PQ cache has exact counterparts for slots 9 and 10
+                    // only. A refused HDR-only PSO leaves its prior dispatch intact.
+                    unsigned presetMask=0;
+                    const auto paired=[&](ID3D12PipelineState **target,unsigned slot,D3D12_SHADER_BYTECODE stock){
+                        if(preset){
+                            optionalCode(target,preset->slots[slot-9]);
+                            if(*target){presetMask|=1u<<(slot-9);return;}
+                            logf("AFW: preset %s slot %u unavailable, using %s",preset->name,slot,
+                                 stock.pShaderBytecode?"stock shader":"general fallback");
+                        }
+                        if(stock.pShaderBytecode)optionalCode(target,stock);
+                    };
+                    const auto optional=[&](ID3D12PipelineState **target,unsigned index){
+                        if(index==9 || index==10)paired(target,index,sm6bin[index]);
+                        else optionalCode(target,sm6bin[index]);
+                    };
+#ifdef GOTVR_AFW_SDR_DOWN
+                    static_assert(sizeof(kAfwSdrDown)/sizeof(*kAfwSdrDown)==2);
+                    if(!pqSource){
+                        paired(&psoDownBlade,11,kAfwSdrDown[0]);
+                        paired(&psoDownMove,12,kAfwSdrDown[1]);
+                    }
+#endif
+                    // Preserve the general upright PSO whenever its empty
+                    // counterpart is missing. Keep just one PSO per slot.
+#ifdef GOTVR_AFW_SDR_UP_DRAWN
+                    const bool drawnSet=!pqSource && sm6Count>=11;
+                    if(drawnSet){
+                        optional(&psoUprightEmpty,9);
+                        optional(&psoUprightEmptyStill,10);
+                        if(psoUprightEmpty)paired(&psoUprightDrawn,15,kAfwSdrUpDrawn[0]);
+                        if(psoUprightEmptyStill)paired(&psoUprightStillDrawn,16,kAfwSdrUpDrawn[1]);
+                    }
+#else
+                    constexpr bool drawnSet=false;
+#endif
+                    if(!psoUprightDrawn)optional(&psoUpright,5);
+                    optional(&psoFree,6);
+                    if(!psoUprightStillDrawn)optional(&psoUprightStill,7);
+                    optional(&psoNoBlade,8);
+                    if constexpr(sm6Count>=11){
+                        if(!drawnSet){
+                            optional(&psoUprightEmpty,9);
+                            optional(&psoUprightEmptyStill,10);
+                        }
+                    }
+#ifdef GOTVR_AFW_SDR_LOW_EMPTY
+                    static_assert(sizeof(kAfwSdrLowEmpty)/sizeof(*kAfwSdrLowEmpty)==2);
+                    if(!pqSource && psoNoBlade){
+                        paired(&psoDownEmpty,13,kAfwSdrLowEmpty[0]);
+                        paired(&psoDownEmptyStill,14,kAfwSdrLowEmpty[1]);
+                    }
+#endif
+                    if(pqSource && preset){
+                        paired(&psoDownBlade,11,{});
+                        paired(&psoDownMove,12,{});
+                        if(psoNoBlade){
+                            paired(&psoDownEmpty,13,{});
+                            paired(&psoDownEmptyStill,14,{});
+                        }
+                        // Keep stock PQ 5/7 for every nonmatching blade marker.
+                        paired(&psoUprightDrawn,15,{});
+                        paired(&psoUprightStillDrawn,16,{});
+                        logf("AFW: HDR preset %s ready mask 0x%02x (slots 9..16, 0xff = all)",preset->name,presetMask);
+                    }
+                    logf("AFW: optional SM6 upright %d ungripped %d still %d noBlade %d uprightEmpty %d stillEmpty %d downBlade %d downMoving %d downEmpty %d downEmptyStill %d uprightDrawn %d stillDrawn %d",
+                         int(psoUpright || psoUprightDrawn),int(psoFree!=nullptr),int(psoUprightStill || psoUprightStillDrawn),int(psoNoBlade!=nullptr),
+                         int(psoUprightEmpty!=nullptr),int(psoUprightEmptyStill!=nullptr),
+                         int(psoDownBlade!=nullptr),int(psoDownMove!=nullptr),
+                         int(psoDownEmpty!=nullptr),int(psoDownEmptyStill!=nullptr),
+                         int(psoUprightDrawn!=nullptr),int(psoUprightStillDrawn!=nullptr));
                 }
-                logf("AFW: masked pipeline ready (active %d, depth flags %ld, common %d)",(int)active,depthFlags,psoR3Common?1:0);
+                logf("AFW: masked pipeline ready (active %d, depth flags %ld, common %d, SM6 %d)",
+                     (int)active,depthFlags,psoR3Common?1:0,(int)sm6);
             }
         }
         D3D12_GRAPHICS_PIPELINE_STATE_DESC p5 = pd; p5.VS = {bl[12]->GetBufferPointer(), bl[12]->GetBufferSize()}; p5.PS = {bl[13]->GetBufferPointer(), bl[13]->GetBufferSize()}; p5.NumRenderTargets = 1; p5.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_FLOAT; p5.RTVFormats[1] = DXGI_FORMAT_UNKNOWN; p5.BlendState.RenderTarget[1].RenderTargetWriteMask = 0;
@@ -542,17 +760,24 @@ static bool preparePipelines(ID3D12Device* dev,DXGI_FORMAT rtFmt,bool active,lon
     if (SUCCEEDED(hr) && !psoHSplat) { D3D12_COMPUTE_PIPELINE_STATE_DESC cd{}; cd.pRootSignature = rs; cd.CS = {bl[10]->GetBufferPointer(), bl[10]->GetBufferSize()}; if (FAILED(dev->CreateComputePipelineState(&cd, IID_PPV_ARGS(&psoHSplat)))) { psoHSplat = nullptr; logf("AFW: the hero layer's splat pipeline failed - native hands off"); } }   // 0.18.43 nh (its failure leaves the warp as it was)
     drop();
     if (FAILED(hr)) { logf("AFW: pipeline failed 0x%08lx -> off", (unsigned long)hr); if (psoR) psoR->Release(); psoR = nullptr; return false; }
-    if(prewarm)preparedFmt=rtFmt;
+    if(prewarm){preparedFmt=rtFmt;preparedPq=pqSource;}
     return true;
 }
-static bool init(DXGI_FORMAT rtFmt) {
-    if (ready && psoFmt == rtFmt) return true; if (tried && psoFmt == rtFmt) return false; tried = true; psoFmt = rtFmt; ready = false;
-    const bool prepared=preparedFmt!=DXGI_FORMAT_UNKNOWN && preparedFmt==rtFmt;
+static bool init(DXGI_FORMAT rtFmt,bool pqSource=true) {
+    const bool same=psoFmt==rtFmt && psoPq==pqSource;
+    if(ready && same)return true;
+    if(tried && same)return false;
+    // A new color family can require a new PSO with exactly the same RTV.
+    if(ready && !gpuIdle())return false;
+    lastKey[0].ok=lastKey[1].ok=false;
+    tried=true; psoFmt=rtFmt; psoPq=pqSource; ready=false;
+    const bool prepared=preparedFmt!=DXGI_FORMAT_UNKNOWN && preparedFmt==rtFmt && preparedPq==pqSource;
     preparedFmt=DXGI_FORMAT_UNKNOWN;
-    if(!prepared && !preparePipelines(dev,rtFmt,S && S->afwOn,S ? S->depthLayer : 0L,false))return false;
-    if (!srv) { D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = kHeap; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    if(!prepared && !preparePipelines(dev,rtFmt,S && S->afwOn,S ? S->depthLayer : 0L,false,pqSource))return false;
+    if (!srv) { D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = kNullTemporalSrv+1; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
         if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&srv)))) { logf("AFW: descriptor heap failed -> off"); srv = nullptr; return false; }
-        srvStep = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV); }
+        srvStep = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        nullTemporalViews(); }
     if (!rtvH) { D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = 7;   /* 0.18.27 + the layer composite's two targets */
         if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&rtvH)))) { logf("AFW: render target heap failed -> off"); rtvH = nullptr; return false; }
         rtvStep = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV); }
@@ -560,13 +785,52 @@ static bool init(DXGI_FORMAT rtFmt) {
         if (cnt) { D3D12_UNORDERED_ACCESS_VIEW_DESC u{}; u.Format = DXGI_FORMAT_R32_UINT; u.ViewDimension = D3D12_UAV_DIMENSION_BUFFER; u.Buffer.NumElements = 24; dev->CreateUnorderedAccessView(cnt, nullptr, &u, cpuAt(kCnt)); } }
     for (int i = 0; i < 3; i++) if (!rb[i]) { rb[i] = buffer(D3D12_HEAP_TYPE_READBACK, 256, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE); void *p = nullptr; if (rb[i] && SUCCEEDED(rb[i]->Map(0, nullptr, &p))) rbPtr[i] = (u32 *)p; }
     for (int i = 0; i < 3; i++) if (!tsRb[i]) { tsRb[i] = buffer(D3D12_HEAP_TYPE_READBACK, 256, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE); void *p = nullptr; if (tsRb[i] && SUCCEEDED(tsRb[i]->Map(0, nullptr, &p))) tsPtr[i] = (u64 *)p; }
-    if (!qh) { D3D12_QUERY_HEAP_DESC qd{}; qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qd.Count = 3 * kWarpKinds * kTs; if (FAILED(dev->CreateQueryHeap(&qd, IID_PPV_ARGS(&qh)))) qh = nullptr; if (queue) queue->GetTimestampFrequency(&tsFreq); }
+    if (!qh) { D3D12_QUERY_HEAP_DESC qd{}; qd.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP; qd.Count = 3 * kListStamp + 3; if (FAILED(dev->CreateQueryHeap(&qd, IID_PPV_ARGS(&qh)))) qh = nullptr; if (queue) queue->GetTimestampFrequency(&tsFreq); }
     if (!cbuf) { cbuf = buffer(D3D12_HEAP_TYPE_UPLOAD, 3 * kCbSlot, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE); void *p = nullptr; if (cbuf && SUCCEEDED(cbuf->Map(0, nullptr, &p))) cbPtr = (uint8_t *)p; }
     if (!cnt || !cbPtr || !rbPtr[0] || !rbPtr[1] || !rbPtr[2]) { logf("AFW: buffers failed -> off"); return false; }
     ready = true; logf("AFW: per-pixel warp ready (target format %d - %s, GPU timing %s)", (int)rtFmt, srgbTarget(rtFmt) ? "sRGB: the warp writes linear, the target encodes" : "not sRGB: the warp writes the bytes as they are", qh && tsFreq ? "on" : "off"); return true; }
 // the destination depth map (R32_UINT, the render's size, UNORDERED_ACCESS between warps) and the two kept results (the eye picture's size, COPY_SOURCE between warps)
-static bool targets(u32 w, u32 h, u32 W, u32 H) {
-    if (mapT && emT && mapW == w && mapH == h && outT[0] && outD[0] && outN && outW == W && outH == H) return true;
+static bool temporalPending=false;
+static void resetTemporal(){
+    if(mtT){mtT->Release();mtT=nullptr;}
+    if(miT){miT->Release();miT=nullptr;}
+    if(tfT){tfT->Release();tfT=nullptr;}
+    tGen=0;temporalPending=false;
+}
+// Attempt once per target generation. Publish real views only after the
+// whole group succeeds. No earlier list could have bound the new slots.
+static void prepareTemporal(){
+    temporalPending=false;
+    D3D12_HEAP_PROPERTIES hp{};hp.Type=D3D12_HEAP_TYPE_DEFAULT;
+    auto d=mapT->GetDesc();
+    auto tiles=d;tiles.Width=(d.Width+7)/8;tiles.Height=(d.Height+7)/8;
+    if(FAILED(dev->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,nullptr,IID_PPV_ARGS(&mtT))) ||
+       FAILED(dev->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&d,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,nullptr,IID_PPV_ARGS(&miT))) ||
+       FAILED(dev->CreateCommittedResource(&hp,D3D12_HEAP_FLAG_NONE,&tiles,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,nullptr,IID_PPV_ARGS(&tfT)))){
+        logf("AFW temporal: maps or tile flags %ux%u failed - the temporal source off",(unsigned)d.Width,d.Height);
+        resetTemporal();return;
+    }
+    D3D12_UNORDERED_ACCESS_VIEW_DESC u{};u.Format=DXGI_FORMAT_R32_UINT;
+    u.ViewDimension=D3D12_UAV_DIMENSION_TEXTURE2D;
+    D3D12_SHADER_RESOURCE_VIEW_DESC s{};s.Format=DXGI_FORMAT_R32_UINT;
+    s.ViewDimension=D3D12_SRV_DIMENSION_TEXTURE2D;s.Texture2D.MipLevels=1;
+    s.Shader4ComponentMapping=D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    dev->CreateUnorderedAccessView(mtT,nullptr,&u,cpuAt(kMTUav));
+    dev->CreateShaderResourceView(mtT,&s,cpuAt(kMTSrv));
+    dev->CreateUnorderedAccessView(miT,nullptr,&u,cpuAt(kMIUav));
+    dev->CreateShaderResourceView(miT,&s,cpuAt(kMISrv));
+    dev->CreateUnorderedAccessView(tfT,nullptr,&u,cpuAt(kTFUav));
+}
+static bool temporalReady(bool use){
+    if(!use)return false;
+    if(temporalPending)prepareTemporal();
+    return mtT && miT && tfT;
+}
+static bool targets(u32 w, u32 h, u32 W, u32 H,bool deferTemporal=false) {
+    // The runtime may pick a new color format at unchanged dimensions.
+    // Record the actual output allocation only after the rebuild succeeds.
+    static DXGI_FORMAT targetFmt=DXGI_FORMAT_UNKNOWN;
+    if (targetFmt==psoFmt && mapT && emT && mapW == w && mapH == h && outT[0] && outD[0] && outN && outW == W && outH == H) return true;
     if(!gpuIdle()) return false;   // a size changed: nothing in flight may still use the old ones
     if (mapT) { mapT->Release(); mapT = nullptr; } if (emT) { emT->Release(); emT = nullptr; } emLast = EmKey{}; for (auto &o : outT) if (o) { o->Release(); o = nullptr; } for (auto &o : outD) if (o) { o->Release(); o = nullptr; } if (outN) { outN->Release(); outN = nullptr; } lastKey[0].ok = lastKey[1].ok = false; outNTex = -1;
     D3D12_HEAP_PROPERTIES hp{}; hp.Type = D3D12_HEAP_TYPE_DEFAULT; D3D12_RESOURCE_DESC d{}; d.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; d.Width = w; d.Height = h; d.DepthOrArraySize = 1; d.MipLevels = 1; d.Format = DXGI_FORMAT_R32_UINT; d.SampleDesc.Count = 1; d.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
@@ -578,13 +842,10 @@ static bool targets(u32 w, u32 h, u32 W, u32 H) {
         if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &ed, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&emT)))) { emT = nullptr; logf("AFW: edge mask %ux%u failed -> off", w, h); return false; }
         D3D12_UNORDERED_ACCESS_VIEW_DESC eu{}; eu.Format = DXGI_FORMAT_R32_UINT; eu.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D; dev->CreateUnorderedAccessView(emT, nullptr, &eu, cpuAt(kEUav));
         D3D12_SHADER_RESOURCE_VIEW_DESC es = s; es.Format = DXGI_FORMAT_R32_UINT; dev->CreateShaderResourceView(emT, &es, cpuAt(kESrv)); }
-    {   // 0.18.32 W2 the temporal map (nearest reversed-Z, R32_UINT) and the index of its texel in B (R32_UINT), the map's size; UNORDERED_ACCESS between warps
-        if (mtT) { mtT->Release(); mtT = nullptr; } if (miT) { miT->Release(); miT = nullptr; } tGen = 0;
-        if (SUCCEEDED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&mtT))) && SUCCEEDED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &d, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&miT)))) {
-            dev->CreateUnorderedAccessView(mtT, nullptr, &u, cpuAt(kMTUav)); dev->CreateShaderResourceView(mtT, &s, cpuAt(kMTSrv)); dev->CreateUnorderedAccessView(miT, nullptr, &u, cpuAt(kMIUav)); dev->CreateShaderResourceView(miT, &s, cpuAt(kMISrv));
-            if (tfT) { tfT->Release(); tfT = nullptr; } D3D12_RESOURCE_DESC fd = d; fd.Width = (w + 7) / 8; fd.Height = (h + 7) / 8;   // 0.18.34 one flag per 8 x 8 texels of B: "this tile has a moving / near texel this warp" (the index pass skips the rest)
-            if (SUCCEEDED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &fd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&tfT)))) dev->CreateUnorderedAccessView(tfT, nullptr, &u, cpuAt(kTFUav)); else { tfT = nullptr; mtT->Release(); miT->Release(); mtT = miT = nullptr; logf("AFW temporal: tile flags failed - the temporal source off"); } }
-        else { if (mtT) mtT->Release(); if (miT) miT->Release(); mtT = miT = nullptr; logf("AFW temporal: maps %ux%u failed - the temporal source off", w, h); } }
+    // R3 reads no temporal map. A fallback requiring temporal motion
+    // activates the original maps before recording its first dispatch.
+    resetTemporal();temporalPending=deferTemporal;
+    if(!temporalPending)prepareTemporal();
     D3D12_RESOURCE_DESC o = d; o.Width = W; o.Height = H; o.Format = psoFmt; o.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
     for (int e = 0; e < 2; e++) {
         if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &o, D3D12_RESOURCE_STATE_COPY_SOURCE, nullptr, IID_PPV_ARGS(&outT[e])))) { outT[e] = nullptr; logf("AFW: result image %ux%u failed -> off", W, H); return false; }
@@ -596,6 +857,7 @@ static bool targets(u32 w, u32 h, u32 W, u32 H) {
         D3D12_RENDER_TARGET_VIEW_DESC rv{}; rv.Format = DXGI_FORMAT_R32_FLOAT; rv.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D; dev->CreateRenderTargetView(t, &rv, rtvAt(2 + i));
         if (i < 2) { D3D12_SHADER_RESOURCE_VIEW_DESC dv{}; dv.Format = DXGI_FORMAT_R32_FLOAT; dv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D; dv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING; dv.Texture2D.MipLevels = 1; dev->CreateShaderResourceView(t, &dv, cpuAt(kOutDSrv + (u32)i)); } }   // 0.18.27 the layer composite reads the warp's depth
     for (auto &t : compT) if (t) { t->Release(); t = nullptr; }   // 0.18.27 the layer composite's targets (made when first used)
+    targetFmt=psoFmt;
     mapW = w; mapH = h; outW = W; outH = H; return true; }
 // the SRV pair (colour i, depth i) for every image of this generation
 static void views(LONG gen, ID3D12Resource *const *colour, ID3D12Resource *const *depth, DXGI_FORMAT cf, ID3D12Resource *const *mv = nullptr) {
@@ -640,10 +902,17 @@ struct SeedRows {
     }
 };
 static SeedRows seedRows;
+static u64 seedSerial=0;
 static u64 nDefault=0,nCommon=0;
+// Count the optional PSO actually selected. A refused pipeline stays in
+// the common total. Cached presentations do not enter this selection.
+static u64 nDownBlade=0,nDownMove=0;
+static u64 nDownEmpty=0,nDownEmptyStill=0;
+static u64 nFastUpright=0,nFastUprightStill=0,nFastFree=0,nFastNoBlade=0,nFastUprightEmpty=0,nFastUprightEmptyStill=0;
 static u64 nStill=0, nMaterial=0; static u64 nDraw = 0, nMaskUnknown = 0, nNoB = 0, nNoRebase = 0, nNoPso = 0, nNoTargets = 0, cls[8] = {}, why[3] = {}, layPx = 0, fgOut = 0, none = 0;   /* 0.18.60 none: class 7 with no candidate (black) */   /* 0.18.57 R3-3: sampled pixels on the native layer's own texel (resolve 1's answer); fresh / held hand texels refused outside the layer */   /* 0.18.56 why: a held world candidate not taken by rule 3 - none within tolerance, stale, the fresh one nearer */ static int rebase = -1;
 static bool targets(u32 W, u32 H) { const u32 w = W / 2, h = H / 2; if (w == sW && h == sH && seed[0] && seed[1] && dsT) return true; if (failed && w == sW && h == sH) return false;
     if(!gpuIdle()) return false;
+    ++seedSerial;
     for (auto *&r : seed) if (r) { r->Release(); r = nullptr; } if (dsT) { dsT->Release(); dsT = nullptr; } sW = w; sH = h; failed = true; if (!w || !h) return false;
     if (!rtv) { D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = 2; if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&rtv)))) { rtv = nullptr; return false; } rtvSz = dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV); }
     if (!dsv) { D3D12_DESCRIPTOR_HEAP_DESC hd{}; hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV; hd.NumDescriptors = 1; if (FAILED(dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&dsv)))) { dsv = nullptr; return false; } }
@@ -662,7 +931,7 @@ static void collect(int slot, int w) { // 0 synthesis, 1 left self, 2 right self
     if (slot < 0 || slot > 2 || w < 0 || w >= kWarpKinds) return;
     if (rbUsed[slot][w] && rbPtr[slot]) { rbUsed[slot][w] = false; const u32 *r = rbPtr[slot] + countOffset(w)/sizeof(u32); for (int i = 0; i < 5; i++) pxCnt[i] += r[i]; idN += r[5]; idOk += r[6]; nSpeck += r[7]; if (w == 0) for (int i = 0; i < 8; i++) r3::cls[i] += rbPtr[slot][16 + i]; if (w == 0) for (int i = 0; i < 3; i++) r3::why[i] += rbPtr[slot][24 + i]; if (w == 0) { r3::layPx += rbPtr[slot][27]; r3::fgOut += rbPtr[slot][28]; r3::none += rbPtr[slot][29];r3::nStill+=rbPtr[slot][30];r3::nMaterial+=rbPtr[slot][31]; } }   /* 0.18.53 resolve 3's classes */
     if (tsUsed[slot][w] && tsPtr[slot]) { tsUsed[slot][w] = false; const u64 *t = tsPtr[slot] + w * kTs; const u64 t0 = t[0], t1 = t[kTs - 1]; if (t1 > t0 && t1 - t0 < 1000000000ull) { gpuTicks += t1 - t0; gpuN++; if (t1 - t0 > gpuMaxT) gpuMaxT = t1 - t0;
-        bool mono = true; for (u32 i = 1; i < kTs; i++) mono &= t[i] >= t[i - 1]; if (mono) { const int bk = phBucket[slot][w]; for (u32 i = 0; i + 1 < kTs; i++) phT[bk][i] += t[i + 1] - t[i]; phN[bk]++; } } } }
+        bool mono = true; for (u32 i = 1; i < kTs; i++) mono &= t[i] >= t[i - 1]; if (mono) { if(!w && repeatTiming[slot]<3)repeatStats.time[repeatTiming[slot]].add(t,kTs); const int bk = phBucket[slot][w]; for (u32 i = 0; i + 1 < kTs; i++) phT[bk][i] += t[i + 1] - t[i]; phN[bk]++; } } } }
 // 0.18.14 (docs/AFW_MASTER_PLAN.md Phase 3 gate: < 0.5 ms): where the warp's time goes - per phase in ms, the other eye's warp and the late warp apart
 static void phaseMs(int w, double *o) { const u64 n = phN[w]; for (int i = 0; i < 7; i++) { o[i] = n && tsFreq ? 1000.0 * (double)phT[w][i] / (double)tsFreq / (double)n : 0.0; phT[w][i] = 0; } phN[w] = 0; }
 static double gpuMsMax() { const u64 m = gpuMaxT; gpuMaxT = 0; return tsFreq ? 1000.0 * (double)m / (double)tsFreq : 0.0; }   // 0.18.12 the slowest warp since the last call (rubric H1)
@@ -675,6 +944,7 @@ static WarpTrace trace[2];
 // the other eye `e` into its swapchain image (`img`, RENDER_TARGET state, W x H): a = the other eye's newest image (required), b = this eye's own
 // last image (optional: tex < 0). Colour / depth images are in COMMON on entry and on return. The result is kept per eye: while neither source
 // nor the pose changed it is only copied again.
+static bool capFixedActor[2];
 static u32 capOwnership[2]; static float capK[2][kConsts]; static bool capKOk[2];   // 0.18.28 (docs/AFW_TEMPORAL.md Phase 0) the constants of eye e's last computed warp - the capture saves them with its images
 static bool katanaHeld = false;   // 0.18.12 the host sets it each frame (GvShared::swordHeldMs under 250 ms old)
 // ---- 0.18.36 afwpy: the background-only hole pyramid (research: Schollmeyer et al. 2017 "Efficient Hybrid Image Warping", FSR 3's inpainting pyramid,
@@ -790,10 +1060,16 @@ static void run(ID3D12GraphicsCommandList *c, int e, D3D12_GPU_VIRTUAL_ADDRESS c
 // 0.18.66 audit 0214 FIX 4b: AFW's own targets in MB (the allocation sizes of what the warp created; the readback / constant buffers and the textures the DLL shares are not in it)
 static double vramMB(int *nOut = nullptr) { if (!dev) return 0.0; ID3D12Resource *L[] = {compT[0], compT[1], emT, mapT, cnt, outT[0], outT[1], outD[0], outD[1], outN, mtT, miT, tfT, r3::seed[0], r3::seed[1], r3::dsT, afwpy::aaS, afwpy::q0, afwpy::q1};
     u64 b = 0; int n = 0; for (ID3D12Resource *r : L) if (r) { const D3D12_RESOURCE_DESC d = r->GetDesc(); b += dev->GetResourceAllocationInfo(0, 1, &d).SizeInBytes; n++; } if (nOut) *nOut = n; return (double)b / 1048576.0; }
-static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, const Src &b, const GvPose &dst, const float *dfov, ID3D12Resource *img, u32 W, u32 H, float agree, int mode, bool self = false, const HSrc *hsrc = nullptr, float hdrPaperWhite = 0.0f, int nasal=0) {   /* 0.18.43 hsrc: eye B's native hero layer (nh) */   /* 0.18.8 self: the native eye reprojected from its own image (late warp) - no fringe rejection (its fringe moves with its own tiny pose change) */
+static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, const Src &b, const GvPose &dst, const float *dfov, ID3D12Resource *img, u32 W, u32 H, float agree, int mode, bool self = false, const HSrc *hsrc = nullptr, float eyeSignal = 0.0f, int nasal=0, const visibility::Bands &bands={}, bool repeatA=false) {   /* 0.18.43 hsrc: eye B's native hero layer (nh) */   /* 0.18.8 self: the native eye reprojected from its own image (late warp) - no fringe rejection (its fringe moves with its own tiny pose change) */
     if(e>=0 && e<2){trace[e]=WarpTrace{};auto& t=trace[e];t.called=true;t.a=a;t.b=b;t.dst=dst;memcpy(t.dfov,dfov,16);t.requested=self?1:g_afwResolve;}
-    if (!ready || !psoR || !psoClr || !psoSplat || !psoEm || slot < 0 || slot > 2 || e < 0 || e > 1 || !img || a.tex < 0 || a.tex >= GV_TEXCOUNT || !a.colour || !a.depth || !a.cam.dW || !a.cam.dH || !targets(a.cam.dW, a.cam.dH, W, H)) return false;
-    if (hdrPaperWhite!=0 && (!(hdrPaperWhite>=40 && hdrPaperWhite<=1000) || !srgbTarget(psoFmt))) return false;
+    if (!ready || !psoR || !psoClr || !psoSplat || !psoEm || slot < 0 || slot > 2 || e < 0 || e > 1 || !img || a.tex < 0 || a.tex >= GV_TEXCOUNT || !a.colour || !a.depth || !a.cam.dW || !a.cam.dH ||
+        !targets(a.cam.dW,a.cam.dH,W,H,!self && S && S->afwOn && g_afwResolve==3 && psoR3 && psoS3)) return false;
+    if(eyeSignal!=0.f) {
+        if(!psoPq)return false;
+        if(!(fabsf(eyeSignal)>=40.f && fabsf(eyeSignal)<=1000.f))return false;
+        if(eyeSignal<0.f ? self || g_afwResolve!=3 || psoFmt!=DXGI_FORMAT_R10G10B10A2_UNORM
+                         : !srgbTarget(psoFmt))return false;
+    }
     const bool hasB = b.tex >= 0 && b.tex < GV_TEXCOUNT && b.tex != a.tex && b.colour && b.depth && b.cam.dW && b.cam.dH;
     const int wk = self ? 1+e : 0; const UINT q0 = (UINT)((slot * kWarpKinds + wk) * kTs); collect(slot, wk);
     phBucket[slot][wk] = self ? (a.fence==lateFence[e]?1:2) : 0;
@@ -802,13 +1078,22 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
     Key key; key.fa = a.fence; key.fb = hasB ? b.fence : 0; key.dst = dst; key.mode = mode + (self ? 1000 : 0); key.agree = agree; key.ok = true;
     // Fences identify pixels, not their current camera interpretation or policy.
     auto &ki = key.inputs; ki.camera(a.cam); ki.add(a.tex); ki.add(a.colour); ki.add(a.depth); ki.add(a.rasterUV); ki.add(a.coverBit); ki.add(a.barRows); ki.add(a.fineMotion); ki.add(a.sceneMotion);
+    repeat::Sections fields; fields.a=ki.used;
     ki.add(hasB); if (hasB) { ki.camera(b.cam); ki.add(b.tex); ki.add(b.colour); ki.add(b.depth); ki.add(b.mv); ki.add(b.tfwd); ki.add(b.rasterUV); ki.add(b.coverBit); ki.add(b.barRows); ki.add(b.fineMotion); ki.add(b.sceneMotion); }
-    for (int i=0;i<4;i++) ki.add(dfov[i]); ki.add(W); ki.add(H); ki.add(katanaHeld); ki.add(hdrPaperWhite);
+    fields.b=ki.used;
+    for (int i=0;i<4;i++) ki.add(dfov[i]); ki.add(W); ki.add(H); ki.add(katanaHeld); ki.add(eyeSignal);
+    fields.view=ki.used;
     const bool haveHero = hsrc && hsrc->tex; ki.add(haveHero);
     if (haveHero) { ki.add(hsrc->tex); ki.camera(hsrc->cam); }
-    ki.add(grips.still); ki.add(grips.quiet); ki.add(grips.mask); ki.add(grips.q); ki.add(grips.a); ki.add(grips.b);
+    fields.layer=ki.used;
+    ki.add(grips.anchored); ki.add(grips.still); ki.add(grips.quiet); ki.add(grips.mask); ki.add(grips.q); ki.add(grips.a); ki.add(grips.b);
+    fields.hands=ki.used;
     if(!self && g_afwResolve==3 && (g_r3Policy.ownership&8u))ki.add(grips.material);
-    ki.add(psoR3); ki.add(psoR3Default); ki.add(psoR3Common); ki.add(psoR3Guard); ki.add(psoS3); ki.add(psoR2); ki.add(psoHSplat); ki.add(r3::rebase);
+    fields.surface=ki.used;
+    ki.add(psoR3); ki.add(psoR3Default); ki.add(psoR3Common); ki.add(psoR3Guard); ki.add(psoUpright); ki.add(psoFree); ki.add(psoUprightStill); ki.add(psoNoBlade);
+    ki.add(psoDownBlade); ki.add(psoDownMove);
+    ki.add(psoDownEmpty); ki.add(psoDownEmptyStill);
+    ki.add(psoUprightEmpty); ki.add(psoUprightEmptyStill); ki.add(psoS3); ki.add(psoR2); ki.add(psoHSplat); ki.add(r3::rebase);
     ki.add(g_afwAttach);
     ki.add(g_afwEdge);
     ki.add(g_afwEdgeAA);
@@ -853,14 +1138,27 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
     ki.add(g_tIgnPx);
     ki.add(g_tNearM);
     ki.add(g_tOn);
-    const Key &lk = lastKey[e]; const bool same = lk.ok && nasalCovers(lk.guarded,nasal) && lk.inputs.same(key.inputs) && lk.fa == key.fa && lk.fb == key.fb && lk.mode == key.mode && lk.agree == key.agree && !memcmp(&lk.dst, &key.dst, sizeof(GvPose));
+    const Key &lk=lastKey[e];
+    auto reason=repeat::classify(lk,key,fields,nasal,bands);
+    repeat::Patch patch;
+    const bool candidate=repeatA && !self && !mode && g_afwResolve==3 && lk.resolved==3 &&
+        key.fa && key.fb && repeat::coverageOnly(reason) && !r3BenchReq && !r3bHalf &&
+        patch.prepare(lk.guarded,lk.bands,nasal,bands,W,H);
+    // A smaller rectangular guard may already fit within a wider banded
+    // result even when the conservative guard flags alone cannot prove it.
+    if(candidate && !patch.gained)reason=repeat::hit;
+    const bool same=reason==repeat::hit;
+    if(!self && g_afwResolve==3){
+        if(repeatA){++repeatStats.repeated;++repeatStats.why[reason];}
+        else ++repeatStats.fresh;
+    }
     trace[e].reused=same;trace[e].actual=same?lk.resolved:0;
     D3D12_RESOURCE_BARRIER ob = barrier(outT[e], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     if (!same) {
         if (qh && tsPtr[slot]) c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0);
         const bool plain = self || g_afwPlain;   // 0.18.21 afw_plain: the other eye's warp with the late warp's rules (below)
         float k[kConsts]; constants(k, a.cam, hasB ? &b.cam : nullptr, dst, dfov, W, H, agree, mode, 128, plain ? 0.0f : g_afwHistBlend, self ? 0.0f : g_afwPlain ? g_afwPlainEdge : g_afwEdge,   /* 0.18.23 the other eye's plain warp: edge dilation (afw_plain_edge_dilate) */ plain ? -g_afwReject : g_afwReject, (self ? false : g_afwPlain ? (g_afwPlainTrans != 0 && g_afwTrans) : g_afwTrans) ? 1.0f : 0.0f   /* 0.18.24 the other eye's plain warp: real transparents (fire, sparks) from this eye's own image again (afw_plain_trans) */, g_afwTrans && g_afwAttach ? 1.0f : 0.0f, katanaHeld ? 1.0f : 0.0f, (float)g_afwSpeck, (float)g_afwFill, 1.1f);
-        k[7] = hdrPaperWhite;
+        k[7] = eyeSignal;
         // dR0.w/dR1.w are spare, including the native-eye late and
         // history-free paths. The pair late warp has zero-initialized rows.
         k[47]=float(a.barRows); k[51]=hasB ? float(b.barRows) : 0.0f;
@@ -883,7 +1181,7 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
         k[82] = !self && g_afwPlain && g_afwPlainFringe ? g_afwReject : 0.0f;
         k[83] = (float)g_afwTransSrc; k[84] = g_afwTransMin; k[85] = g_afwTransMargin; k[86] = g_afwTransLift; k[87] = g_afwTransRing;   /* 0.18.26 afw_trans_src / _min / _margin / _lift / _ring (afwmath transGate) */
         if (g_afwSpeck == 0) k[79] = 9.0f;   /* 0.18.26 afw_speck_isolation 0 = the speck rule off */   /* 0.18.25 prm4.z afw_plain_fringe: the other eye's plain warp takes the fringe rule from A alone */   /* 0.18.22 afw_splat_fill: the surface fill */   /* 0.18.12 B-lite: the attach (also for the late warp: the native eye's own fire stays on its blade) */   // 0.18.7 afw_edge_dilate   // 0.18.5 afw_history_blend   // 0.18.5 the hole search reaches 128 texels (a hand at 0.4 m against 2.5 m needs ~110)
-        const bool tOn = g_tOn && !self && hasB && b.mv && b.tfwd > 0.0f && mtT && miT && tfT && psoTClr && psoTSplat && psoTIdx;
+        const bool tOn = g_tOn && !self && hasB && b.mv && b.tfwd > 0.0f && psoTClr && psoTSplat && psoTIdx;
         static_assert(sizeof(float) * kConsts <= 512, "one warp's constants fit their 512-byte block"); const UINT64 cbo = self ? cbPairOff(slot, e) : cbWarpOff(slot, false);   /* 0.18.34 each eye's late warp its own block */ memcpy(cbPtr + cbo, k, sizeof k);
         const bool hOn = !self && hsrc && hsrc->tex && hsrc->cam.dW && hsrc->cam.dH && psoHSplat && a.cam.heroBit;   /* 0.18.43 only when A's own hero texels are marked (else A's hand AND the layer's: two hands) */ if (hsrc && !self && !psoHSplat) nHeroNoPso++; if (hOn) nHeroWarps++;   // 0.18.43 nh
         // 0.18.65 audits 0120 / 0121 note 8-9: resolve 3 decided here, before anything it does not read is drawn - its lean form (no layer) skips the
@@ -891,9 +1189,17 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
         // generation advances only on a warp that runs the temporal passes (was: on lean warps too, while its wrap clear did not run there)
         const bool r3will = !self && g_afwResolve == 3 && psoR3 && psoS3 && hasB && r3::rebase && r3::targets(W, H);   // = r3on below (its refusals counted there)
         const bool r3lean = r3will && !hOn; if (r3lean) nR3Lean++;
+        // Route only verified fixed-camera shots through the existing
+        // dynamic PS. Normal gameplay retains the original masked shaders.
+        const bool fixedActor=afw_surface::fixedActor(k,r3lean,g_r3Policy,g_afwTrans,
+                                                      g_afwTSkipMoving,grips,a,b);
+        capFixedActor[e]=fixedActor;
         // Count missing vectors only for a resolve which could use them.
         if (!r3will && g_tOn && !self && hasB && b.tfwd > 0.0f && !b.mv) nNoMv++;
-        const bool tRun = tOn && !r3will; if (tRun) { nTemporal++; tGen = tGen % 7u + 1u; }   // 0.18.34 this warp's generation in the temporal maps (cleared when it comes round to 1)
+        const bool tRun = temporalReady(tOn && !r3will); if (tRun) { nTemporal++; tGen = tGen % 7u + 1u; }   // 0.18.34 this warp's generation in the temporal maps (cleared when it comes round to 1)
+        afw_shader::Mode specialized=afw_shader::Mode::General;
+        bool noBlade=false,drawnPair=false;
+        ID3D12PipelineState *down=nullptr,*downEmpty=nullptr;
         { float tp[40] = {tRun ? b.tfwd : 0.0f, g_afwTSplatH, g_tIgnPx, tRun ? (float)tGen : 0.0f, g_afwTOtherH, g_tNearM, g_afwTFarRatioH > 0.0f ? g_afwTFarRatioH : 1e30f, g_afwTSkipMoving && b.cam.moveBit ? 1.0f : 0.0f, g_afwTMovePx, g_afwTStaticPx, g_afwFringeNearM, r3will ? g_afwR3Early : 0.0f};   /* 0.18.67 R3-8 tprm3.w: resolve 3's refinement early-out (afw_r3_early_px) */
           if (hOn) { putCam(tp + 12, hsrc->cam.pose, hsrc->cam.fov, hsrc->cam.nearM); tp[32] = 1.0f; tp[33] = a.cam.heroBit ? 1.0f : 0.0f; tp[34] = hasB && b.cam.heroBit ? 1.0f : 0.0f; tp[36] = (float)hsrc->cam.dW; tp[37] = (float)hsrc->cam.dH; tp[38] = g_afwHeroTol; tp[39] = (float)g_afwHeroSearch; }
           if (!hOn && !self && hasB && g_afwResolve == 3 && grips.mask) {   // 0.18.61 R3-3: rule 2's rigid move (host r3m::grips) where the layer's camera would sit
@@ -912,9 +1218,36 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
               capOwnership[e]|=8u;
               memcpy(cbPtr+cbo+512,&grips.material,sizeof grips.material);
           }
+          // Outside the native layer, a negative hprm.y reports a fixed
+          // shot without exposing stale skin constants.
+          if(fixedActor)tp[33]=-1.f;
           if(r3lean)tp[39]=(float)capOwnership[e];
           if(!hOn && r3will) tp[35]=grips.mask==3 && grips.still ? -1.0f : (g_r3Policy.enabled(afw_live::MovingOwn) && grips.mask && a.cam.heroBit && b.cam.heroBit) ? -2.0f : 0.0f;
           if (!hOn && tRun && hasB) tp[35] = g_afwHandsOwnM;   /* 0.18.45 hprm.w afw_hands_own_m: this eye's own hands (AER-like) */   /* 0.18.43 nh: hP..hT, hprm, hprm2 */
+          specialized=afw_shader::variant(r3lean,tp[23],tp[39],tp[35],k[50]);
+          // Only consider a pair on the existing moving surface paths.
+          // Keep the projected footprint in the reserved constant slab.
+          if(r3lean && tp[23]==3.f && tp[39]==12.f && tp[35]==0.f) {
+              const auto motion=afw_grip_slide::estimate(grips.material,k);
+              static_assert(512+sizeof(afw_surface::Pair)+sizeof(motion)<=1024,"AFW grip metadata");
+              memcpy(cbPtr+cbo+512+sizeof(afw_surface::Pair),&motion,sizeof(motion));
+          } else if(r3lean) {
+              // The common shader is also a fallback for an unavailable
+              // specialization. Do not retain a previous moving pair.
+              memset(cbPtr+cbo+512+sizeof(afw_surface::Pair),0,16);
+          }
+          if(r3lean && tp[39]==12.f){
+              const float nativePose=grips.material.j[1].h[3],blade=grips.material.j[3].f[3];
+              noBlade=afw_shader::noBlade(r3lean,tp[23],tp[39],tp[35],nativePose,blade);
+              if(psoUprightDrawn || psoUprightStillDrawn)
+                  drawnPair=nativePose==0.f && blade==1.f &&
+                      grips.material.j[3].h[3]==0.f && k[78]>.5f && tp[7]>.5f;
+              down=afw_shader::downBlade(r3lean,tp[23],tp[39],tp[35],k[50],
+                  nativePose,blade,k[78],tp[7],psoDownMove,psoDownBlade);
+              if(noBlade && psoNoBlade)
+                  downEmpty=afw_shader::downNoBlade(r3lean,tp[23],tp[39],tp[35],k[50],
+                      nativePose,blade,k[78],tp[7],psoDownEmpty,psoDownEmptyStill);
+          }
           static_assert(sizeof(float) * (kConsts + 40) <= 512, "tprm + tprm2 + tprm3 + the hero layer's camera fit the block"); memcpy(cbPtr + cbo + sizeof(float) * kConsts, tp, sizeof tp); } /* 0.18.39 tprm.y = the splat range (afw_mv_splat_range_m), tprm2.x = the range the temporal source replaces the other eye's warp in (afw_mv_other_range_m), tprm2.y = this eye's own image (afw_mv_object_range_m), tprm2.z = how much nearer the other eye's warp may be beyond tprm2.y and the temporal source still wins (afw_mv_far_depth_ratio, 0 = any) */ const D3D12_GPU_VIRTUAL_ADDRESS cba = cbuf->GetGPUVirtualAddress() + cbo;
         D3D12_RESOURCE_BARRIER br[5]; int nb = 0;
         br[nb++] = barrier(a.colour, D3D12_RESOURCE_STATE_COMMON, (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));   /* 0.18.10 the splat (compute) reads it too */ br[nb++] = barrier(a.depth, D3D12_RESOURCE_STATE_COMMON, (D3D12_RESOURCE_STATES)(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE));   /* 0.18.12 rubric 3.5: the resolve (a pixel shader) reads A's depth too - DA, and DS when there is no B */
@@ -965,8 +1298,21 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
         const bool r3on=r3will; // One decision for preparation and resolve, even on allocation failure.
         if (!self && g_afwResolve==3 && !r3on) {
             if (!psoR3 || !psoS3) r3::nNoPso++; else if (!hasB) r3::nNoB++; else if (!r3::rebase) r3::nNoRebase++; else r3::nNoTargets++; }
-        if (r3on) {   // the two seed passes: A then B forward into the half-size maps (tables 3 / 8 = B's / A's depth are set below the same way)
-            r3::nDraw++; if (!(a.cam.heroBit && b.cam.heroBit)) r3::nMaskUnknown++;   /* 0.18.62 R3-5 (guide 4.9 / 14.1): a source without the drawn mask - the 0.6 m band stands in */ c->SetGraphicsRootSignature(rs); c->SetPipelineState(psoS3); c->SetGraphicsRootConstantBufferView(0, cba);
+        // Same-eye output stays unblended. A change in coverage alone may
+        // reveal border pixels, never justify substituting a stale source.
+        const bool upgrade=candidate && r3lean && psoR3Guard && psoR3Default &&
+            afw_live::useDefaultShader(g_r3Policy.disabled,a.cam.heroBit,b.cam.heroBit,hOn);
+        // Both eyes share the seed maps. A rebuild, resize or intervening
+        // other-eye write invalidates them independently of the output key.
+        const bool keepSeeds=upgrade && lk.seedSerial && lk.seedSerial==r3::seedSerial;
+        if(!self)repeatTiming[slot]=!r3on?3:upgrade?2:repeatA?1:0;
+        if(r3on) {
+            r3::nDraw++; if (!(a.cam.heroBit && b.cam.heroBit)) r3::nMaskUnknown++;
+            if(!keepSeeds)++r3::seedSerial;
+            key.seedSerial=r3::seedSerial;
+        }
+        if (r3on && !keepSeeds) {   // the two seed passes: A then B forward into the half-size maps (tables 3 / 8 = B's / A's depth are set below the same way)
+            c->SetGraphicsRootSignature(rs); c->SetPipelineState(psoS3); c->SetGraphicsRootConstantBufferView(0, cba);
             c->SetGraphicsRootDescriptorTable(2, gpuAt(2 * a.tex)); c->SetGraphicsRootDescriptorTable(3, gpuAt(2 * b.tex + 1)); c->SetGraphicsRootDescriptorTable(4, gpuAt(2 * b.tex)); c->SetGraphicsRootDescriptorTable(5, gpuAt(kMapSrv)); c->SetGraphicsRootDescriptorTable(6, gpuAt(kMapUav));
             c->SetGraphicsRootDescriptorTable(7, gpuAt(kCnt)); c->SetGraphicsRootDescriptorTable(8, gpuAt(2 * a.tex + 1)); c->SetGraphicsRootDescriptorTable(9, gpuAt(kESrv)); c->SetGraphicsRootDescriptorTable(10, gpuAt(kEUav)); c->SetGraphicsRootDescriptorTable(11, gpuAt(kMvSrv + (u32)b.tex));
             c->SetGraphicsRootDescriptorTable(12, gpuAt(kMTSrv)); c->SetGraphicsRootDescriptorTable(13, gpuAt(kMISrv)); c->SetGraphicsRootDescriptorTable(14, gpuAt(kMTUav)); c->SetGraphicsRootDescriptorTable(15, gpuAt(kMIUav)); c->SetGraphicsRootDescriptorTable(16, gpuAt(kS3A)); c->SetGraphicsRootDescriptorTable(17, gpuAt(kS3B));
@@ -995,29 +1341,83 @@ static bool warp(ID3D12GraphicsCommandList *c, int slot, int e, const Src &a, co
             c->OMSetRenderTargets(2, rtv, FALSE, nullptr); c->RSSetViewports(1, &vp); c->RSSetScissorRects(1, &sc); }
         const bool r2 = !r3on && !self && g_afwResolve == 2 && psoR2 != nullptr; if (r2) { nResolve2++; static bool told = false; if (!told) { told = true; logf("AFW: resolve 2 (afw_resolve 2) - the gather resolve draws the warped eye (no hole pyramid, no edge AA)"); } } else if (!self && g_afwResolve == 2 && !psoR2) { static bool told2 = false; if (!told2) { told2 = true; logf("AFW: afw_resolve 2 asked but its pipeline is missing - resolve 1"); } }   /* 0.18.49 resolve 2 (afw_resolve 2): the gather resolve instead of resolve 1 - same inputs, the splat map as its march hint */
         key.resolved=r3on?3:r2?2:1;trace[e].actual=key.resolved;
-        const bool fastR3=r3on && psoR3Default && afw_live::useDefaultShader(g_r3Policy.disabled,a.cam.heroBit,b.cam.heroBit,hOn);
+        const bool maskedView=r3on && psoR3Default && afw_live::useDefaultShader(g_r3Policy.disabled,a.cam.heroBit,b.cam.heroBit,hOn);
+        const bool fastR3=maskedView && !fixedActor;
         const bool useCommon=fastR3 && psoR3Common && !(capOwnership[e]&3u);
         if(fastR3)++r3::nDefault;
         if(useCommon)++r3::nCommon;
-        c->SetGraphicsRootSignature(rs); c->SetPipelineState(useCommon ? psoR3Common : fastR3 ? psoR3Default : r3on ? psoR3 : r2 ? psoR2 : psoR); c->SetGraphicsRootConstantBufferView(0, cba); c->SetGraphicsRoot32BitConstant(1, (srgbTarget(psoFmt) ? 1u : 0u) | (r3on ? g_r3Policy.disabled : 0u) | (r3on && a.cam.heroBit ? 2048u : 0u) | (r3on && b.cam.heroBit ? 4096u : 0u) | (pyr && !r2 && !r3on ? 2u : 0u)   /* audit 0619 note 5: no hole marks for a pyramid that does not run */ | (!self && g_afwOwnStatic ? 4u : 0u) | (g_afwTransGateOwn ? 8u : 0u) | (g_afwTransComp ? 16u : 0u) | (g_afwTransOcc ? 32u : 0u) | (g_afwTStaticOnly ? 64u : 0u) | (g_afwFringeFill ? 384u : 0u) | (g_afwTSubTex ? 512u : 0u) | (g_afwHoleStill ? 1024u : 0u), 0);   // 0.18.38 bit 3: afw_trans_gate_own
+        ID3D12PipelineState *common=psoR3Common;
+        auto *upright=drawnPair && psoUprightDrawn ? psoUprightDrawn : psoUpright;
+        auto *uprightStill=drawnPair && psoUprightStillDrawn ? psoUprightStillDrawn : psoUprightStill;
+        // Skip both downward-only and blade-only work when their
+        // existing tests agree. A refused PSO keeps the prior fallback.
+        if(auto *empty=afw_shader::uprightNoBlade(useCommon,specialized,noBlade,psoUprightEmpty,psoUprightEmptyStill)){
+            common=empty;
+            if(specialized==afw_shader::Mode::Upright)++r3::nFastUprightEmpty;
+            else ++r3::nFastUprightEmptyStill;
+        }
+        else if(useCommon && specialized==afw_shader::Mode::Upright && upright){common=upright; ++r3::nFastUpright;}
+        else if(useCommon && down){
+            common=down;
+            if(down==psoDownMove)++r3::nDownMove;
+            else ++r3::nDownBlade;
+        }
+        else if(useCommon && noBlade && psoNoBlade){
+            if(downEmpty){
+                common=downEmpty;
+                if(downEmpty==psoDownEmpty)++r3::nDownEmpty;
+                else ++r3::nDownEmptyStill;
+            }else {common=psoNoBlade; ++r3::nFastNoBlade;}
+        }
+        else if(useCommon && specialized==afw_shader::Mode::Free && psoFree){common=psoFree; ++r3::nFastFree;}
+        else if(useCommon && specialized==afw_shader::Mode::UprightStill && uprightStill){common=uprightStill; ++r3::nFastUprightStill;}
+        c->SetGraphicsRootSignature(rs); c->SetPipelineState(useCommon ? common : fastR3 ? psoR3Default : r3on ? psoR3 : r2 ? psoR2 : psoR); c->SetGraphicsRootConstantBufferView(0, cba); c->SetGraphicsRoot32BitConstant(1, (srgbTarget(psoFmt) ? 1u : 0u) | (r3on ? g_r3Policy.disabled : 0u) | (r3on && a.cam.heroBit ? 2048u : 0u) | (r3on && b.cam.heroBit ? 4096u : 0u) | (pyr && !r2 && !r3on ? 2u : 0u)   /* audit 0619 note 5: no hole marks for a pyramid that does not run */ | (!self && g_afwOwnStatic ? 4u : 0u) | (g_afwTransGateOwn ? 8u : 0u) | (g_afwTransComp ? 16u : 0u) | (g_afwTransOcc ? 32u : 0u) | (g_afwTStaticOnly ? 64u : 0u) | (g_afwFringeFill ? 384u : 0u) | (g_afwTSubTex ? 512u : 0u) | (g_afwHoleStill ? 1024u : 0u), 0);   // 0.18.38 bit 3: afw_trans_gate_own
         c->SetGraphicsRootDescriptorTable(2, gpuAt(2 * a.tex)); c->SetGraphicsRootDescriptorTable(3, gpuAt(2 * (hasB ? b.tex : a.tex) + 1)); c->SetGraphicsRootDescriptorTable(4, gpuAt(2 * (hasB ? b.tex : a.tex)));
         c->SetGraphicsRootDescriptorTable(5, gpuAt(kMapSrv)); c->SetGraphicsRootDescriptorTable(7, gpuAt(kCnt)); c->SetGraphicsRootDescriptorTable(8, gpuAt(2 * a.tex + 1));   /* 0.18.8 A's depth (the fringe test) */ c->SetGraphicsRootDescriptorTable(9, gpuAt(kESrv));   /* 0.18.12 the edge mask */ c->SetGraphicsRootDescriptorTable(12, gpuAt(kMTSrv)); c->SetGraphicsRootDescriptorTable(13, gpuAt(kMISrv));   /* 0.18.32 the temporal map / index */
         c->SetGraphicsRootDescriptorTable(6, gpuAt(kMapUav)); c->SetGraphicsRootDescriptorTable(10, gpuAt(kEUav)); c->SetGraphicsRootDescriptorTable(11, gpuAt(kMvSrv + (u32)(hasB ? b.tex : a.tex))); c->SetGraphicsRootDescriptorTable(14, gpuAt(kMTUav)); c->SetGraphicsRootDescriptorTable(15, gpuAt(kMIUav)); if (r3::seed[0] && r3::seed[1]) { c->SetGraphicsRootDescriptorTable(16, gpuAt(kS3A)); c->SetGraphicsRootDescriptorTable(17, gpuAt(kS3B)); }   // 0.18.37 every table valid; t6 = B's vectors (the own-static rule); 0.18.53 t9 / t10 resolve 3's seed maps
         if (qh && tsPtr[slot]) c->EndQuery(qh, D3D12_QUERY_TYPE_TIMESTAMP, q0 + 5);
         c->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        // Topology, full-size viewport, color, depth and source grids are
-        // unchanged. Two adjacent half-open scissors cover exactly [0,W).
+        // Same full viewport throughout. Adjacent half-open scissors
+        // partition both color and depth with no overlaps or holes.
         const LONG edge=nasal<0 ? -nasal : nasal;
-        if (fastR3 && psoR3Guard && !r3bHalf && edge>0 && edge<(LONG)W) {
-            const D3D12_RECT left{0,0,edge,(LONG)H},right{edge,0,(LONG)W,(LONG)H};
+        if(upgrade) {
+            ++repeatStats.patched;
+            repeatStats.seedHits+=keepSeeds;
+            repeatStats.frame+=u64(W)*H;
+            patch.draw(H,[&](int x,int y,int right,int bottom) {
+                const D3D12_RECT rect{x,y,right,bottom};
+                c->RSSetScissorRects(1,&rect);
+                c->DrawInstanced(3,1,0,0);
+                ++repeatStats.rects;
+                repeatStats.pixels+=u64(right-x)*(bottom-y);
+            });
+            c->RSSetScissorRects(1,&sc);
+            key.guarded=patch.edge;
+            key.bands=patch.merged;
+        } else if (maskedView && psoR3Guard && !r3bHalf && edge>0 && edge<(LONG)W) {
             const bool skipLeft=nasal<0;
-            c->RSSetScissorRects(1,skipLeft?&right:&left);
-            c->DrawInstanced(3,1,0,0);
+            auto draw=[&](LONG x,LONG y,LONG right,LONG bottom) {
+                const D3D12_RECT rect{x,y,right,bottom};
+                c->RSSetScissorRects(1,&rect);
+                c->DrawInstanced(3,1,0,0);
+            };
+            const auto part=[&](bool border){
+                if(bands.active)bands.draw(border,W,H,draw);
+                else if(skipLeft==border)draw(0,0,edge,H);
+                else draw(edge,0,W,H);
+            };
+            part(false);
             c->SetPipelineState(psoR3Guard);
-            c->RSSetScissorRects(1,skipLeft?&left:&right);
-            c->DrawInstanced(3,1,0,0);
+            part(true);
             c->RSSetScissorRects(1,&sc);
             key.guarded=nasal; ++guardDraws; guardColumns+=skipLeft ? edge : W-edge; fullColumns+=W;
+            framePixels+=u64(W)*H;
+            if(bands.active){
+                key.bands=bands;++maskDraws;
+                const int previous=skipLeft ? LONG(W)-edge : edge;
+                for(int i=0;i<visibility::rows;++i)
+                    maskPixels+=u64(previous-bands.right[i]+bands.left[i])*(bands.y(i+1,H)-bands.y(i,H));
+            }
         } else c->DrawInstanced(3,1,0,0);
         if (r3on && r3bHalf && r3bq) { r3bHalf = false; c->EndQuery(r3bq, D3D12_QUERY_TYPE_TIMESTAMP, 3); for (int i = 0; i < 16; i++) c->DrawInstanced(3, 1, 0, 0); c->EndQuery(r3bq, D3D12_QUERY_TYPE_TIMESTAMP, 4);   // 0.18.65 the compose 16 x more (same output; the class counters of this one warp x17)
             c->ResolveQueryData(r3bq, D3D12_QUERY_TYPE_TIMESTAMP, 0, 5, r3bRb, 0); r3bUsed = true; }

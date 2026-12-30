@@ -53,6 +53,8 @@ static const char kSrc[] =
     "float4 ps(HUD v) : SV_Target {\n"
     "  float n = v.counts.x, e = v.counts.y; float4 tv = v.tint;\n"
     "  float4 c = T.Load(int3(v.p.xy, 0)); float k = max(c.r, max(c.g, c.b));\n"
+    // Empty AFW room texels stay zero under every key. Still overwrite the target and preserve additive RGB at zero alpha.
+    "  [branch] if (roomPixel.x > 0 && !any(c)) return 0;\n"
     "  if (hurt > 0.0) {\n"
     "    bool red = c.r > 1.6 * max(c.g, c.b);\n"
     "    if (n >= 3.0 && e >= 2.0) {\n"                                                    // the game's opaque hit overlay is up

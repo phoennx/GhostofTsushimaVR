@@ -29,6 +29,8 @@ def generate(src: Path):
 #include "gotvr_shared.h"
 #include "afw_frame.h"
 #include "afw_cache_inputs.h"
+#include "afw_repeat.h"
+namespace repeat=afw::repeat;
 #include <cstdio>
 #include <atomic>
 #include <cstring>
@@ -39,7 +41,7 @@ namespace trans { static std::atomic<u64> coverSeq; }
 static void* tex[GV_TEXCOUNT],*dtex[GV_TEXCOUNT];
 struct Packet {bool afwRender,flat,nativePair;};
 namespace afw {
-struct Cam { GvPose pose{};float fov[4]{},nearM=.1f;u32 dW=32,dH=32;bool moveBit=false,heroBit=false; };
+// Use afw::Cam from the production repeat classifier.
 struct Src { int tex=-1;u64 fence=0;void *colour=nullptr,*depth=nullptr;Cam cam{};void *mv=nullptr;float tfwd=0;float rasterUV[2]{};bool coverBit=false;u32 barRows=0;bool fineMotion=false,sceneMotion=false; };
 }
 __head__

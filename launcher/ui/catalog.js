@@ -154,6 +154,7 @@ window.GOTVR_SETTINGS = [
     min: 0, max: 100, step: 1, unit: '%', fallback: '100', restart: true, help: 'Volume of katana impacts against the environment when weapon collisions are enabled.'}),
   G('sword_draw_sheathe_volume_percent', {id: 'sword_draw_sheathe_volume_percent', label: 'Drawing and sheathing', category: 'Audio', type: 'range',
     min: 0, max: 100, step: 1, unit: '%', fallback: '100', restart: true, help: 'Volume of the katana moving in and out of its sheath.'}),
+  // Menu smoothing defaults on. Other optional displays and fatigue default off.
   // Picture
   G('render_step_aspect', {id: 'render_step_aspect', hidden: true, type: 'text', fallback: 'square', label: 'Resolution step proportions', category: 'Picture', help: 'Square or the headset reference width and height.'}),
   G('render_size', {id: 'render_size', label: 'Resolution per eye', category: 'Picture', type: 'select', dynamicOptions: 'resolution',
@@ -175,6 +176,11 @@ window.GOTVR_SETTINGS = [
   G('render_height', {id: 'render_height', hidden: true, label: 'Custom height per eye', category: 'Hidden', type: 'number', min: 0, max: 8192, fallback: '0', help: ''}),
   G('render_size_dynamic', {id: 'render_size_dynamic', label: 'Adaptive resolution', category: 'Picture', type: 'toggle', help: 'Let the mod lower the render size under sustained load. The selected resolution is its ceiling.',
     locked: s => customSizeOn(s) ? 'Not used with a custom resolution.' : ''}),
+  G('afw_preset', {id: 'afw_preset', group: 'Rendering', label: 'AFW preset', category: 'Picture', type: 'select',
+    options: [['quality', 'Quality'], ['balanced', 'Balanced'], ['performance', 'Performance']], fallback: 'quality', restart: true,
+    source: 'mod/src/host.cpp / afw_preset',
+    help: 'Quality prioritizes detail. Balanced trades some detail for speed. Performance aims for the lowest GPU cost. Applies to SDR and HDR on the next launch. Requires Shader Model 6.',
+    locked: s => s.play_mode === 'flat' || !(s.mode === 'afw' || (s.mode === 'custom' && s.vr_afw === '1' && s.xr === '4' && s.vr_same_frame === '0')) ? 'Choose AFW under VR rendering on the Play page.' : ''}),
   G('desktop_mirror_30fps', {id: 'desktop_mirror_30fps', group: 'Frame pacing', label: 'Limit desktop mirror to 30 fps', category: 'Picture', type: 'toggle', fallback: '1', restart: true,
     help: 'On by default. Request 30 new desktop frames per second to reduce GPU work. Headset refresh is unchanged. Turn off for smoother desktop recording.'}),
   G('desktop_mirror_single_eye', {id: 'desktop_mirror_single_eye', group: 'Frame pacing', label: 'Single-eye desktop recording', category: 'Picture', type: 'toggle', fallback: '0', restart: true,
@@ -197,8 +203,21 @@ window.GOTVR_SETTINGS = [
     locked: s => !s.$ofxr ? 'OFXR is not installed (Updates page).' : !sameFrame(s) ? SAME_FRAME_ONLY : s.vr_frame_generation === '3' ? 'FidelityFX interpolation uses 2×.' : ''},
   G('foveated_dlss', {id: 'foveated_dlss', group: 'Foveated DLSS (Cheeky)', label: 'Cheeky foveated DLSS', category: 'Picture', type: 'toggle', help: 'Full DLSS where you look, lighter processing at the edges.',
     locked: s => !s.$cheeky ? 'Cheeky is not installed (Updates page).' : s.vr_aa !== 'DLSS' ? 'Needs NVIDIA DLSS.' : ''}),
+  {id: 'cheeky_center_preset', group: 'Foveated DLSS (Cheeky)', file: 'cheeky', section: 'CheekyFoveatedDLSS', key: 'CenterPreset', label: 'Center DLSS transformer preset', category: 'Picture', type: 'select', fallback: '0', restart: true,
+    options: [['0', 'Follow overall'], ['5', 'E'], ['10', 'J'], ['11', 'K'], ['12', 'L'], ['13', 'M']],
+    // Cheeky passes the overall hint through at 0. Update the label as the player
+    // edits Graphics, keeping the saved choice independent of the current hint.
+    dynamicOptions: (s, choices) => {
+      const overall = s.dlss_preset || '0';
+      if (overall === '0' || (s.dlss_latest_override === '2' && +overall >= 10)) return [...choices];
+      const name = choices.find(([value]) => value === overall)?.[1] || overall;
+      return [['0', choices[0][1] + ' · ' + name], ...choices.slice(1)];
+    },
+    help: 'By default, the center follows the DLSS transformer preset in Graphics. Choose a letter to change only the center on the next launch. Older runtimes may ignore newer presets.',
+    locked: s => !s.$cheeky ? 'Install Cheeky from Updates to change this preset.' : s.vr_aa !== 'DLSS' ? 'Select NVIDIA DLSS under Picture to change this preset.' : '',
+    warn: s => !s.$cheeky || s.vr_aa !== 'DLSS' ? '' : s.foveated_dlss !== '1' ? 'Applies when Cheeky foveated DLSS is active.' : s.dlss_latest_override === '2' ? 'DLSS 3.7.0 supports E. J, K, L and M need a newer runtime.' : ''},
   G('foveated_dlss_auto_motion', {id: 'foveated_dlss_auto_motion', group: 'Foveated DLSS (Cheeky)', label: 'Automatic center motion correction', category: 'Picture', type: 'toggle', fallback: '1', restart: true,
-    help: 'Corrects motion in the sharp center for compatible DLSS preset K views with the updated GoTVR Cheeky patch. Turn this and the manual override off to use the original behavior.',
+    help: 'Corrects motion when the center uses DLSS preset K on supported versions of the GoTVR Cheeky patch. Turn this and the manual override off to use the original behavior.',
     locked: s => !s.$cheeky ? 'Cheeky is not installed.' : '',
     warn: s => s.foveated_dlss !== '1' || s.vr_aa !== 'DLSS' ? 'Applies when Cheeky foveated DLSS is active.' : ''}),
   {id: 'cheeky_center_motion', group: 'Foveated DLSS (Cheeky)', file: 'cheeky', section: 'CheekyFoveatedDLSS', key: 'FixMotionBlur', label: 'Always request center correction', category: 'Picture', type: 'toggle', fallback: '0', restart: true,
@@ -211,15 +230,44 @@ window.GOTVR_SETTINGS = [
     help: 'Share of the image height at full DLSS.', locked: s => !s.$cheeky ? 'Cheeky is not installed.' : ''},
   {id: 'cheeky_periphery', group: 'Foveated DLSS (Cheeky)', file: 'cheeky', section: 'CheekyFoveatedDLSS', key: 'PeripheralDlaaScale', label: 'Edge resolution', category: 'Picture', type: 'select', options: [['0.5', '50%'], ['0.6', '60%'], ['0.75', '75% · Cheeky default'], ['0.9', '90%'], ['1', '100%']],
     help: 'Resolution of the edges compared with the game\'s DLSS input.', locked: s => !s.$cheeky ? 'Cheeky is not installed.' : ''},
-  // Comfort
-  G('fx_vignette', {id: 'fx_vignette', label: 'Combat vignette', category: 'Comfort', type: 'toggle', help: 'The mod\'s combat edge effects (damage, block and parry flashes).'}),
-  G('fx_low_health', {id: 'fx_low_health', label: 'Low-health warning', category: 'Comfort', type: 'toggle', help: 'The heartbeat vignette at low health.'}),
+  // HUD warnings
+  G('fx_vignette', {id: 'fx_vignette', label: 'Combat vignette', category: 'HUD', group: 'Combat feedback', type: 'toggle', help: 'The mod\'s combat edge effects (damage, block and parry flashes).'}),
+  G('fx_low_health', {id: 'fx_low_health', label: 'Low-health warning', category: 'HUD', group: 'Combat feedback', type: 'toggle', help: 'The heartbeat vignette at low health.'}),
+  // HUD: optional displays. Each one is added to the normal HUD and the wrist display; none replaces, cuts or hides them.
+  G('hud_katana_v2', {id: 'hud_katana_v2', group: 'Extra HUD displays', label: 'Health and resolve on the katana', category: 'HUD', type: 'toggle', fallback: '0', restart: true, keywords: 'blade sword hud',
+    help: 'Off by default. Adds your health and resolve to the drawn blade. Your normal HUD and wrist display stay as they are.'}),
+  G('hud_ranged_v2', {id: 'hud_ranged_v2', group: 'Extra HUD displays', label: 'Bow and blowgun ammo display', category: 'HUD', type: 'toggle', fallback: '0', restart: true, keywords: 'arrow dart count ranged hud',
+    help: 'Off by default. Shows your arrows or darts beside the bow or blowgun when you turn it into view. Your normal HUD and wrist display stay as they are.'}),
+  G('hud_ranged_delay_ms', {id: 'hud_ranged_delay_ms', group: 'Extra HUD displays', label: 'Ammo display delay', category: 'HUD', type: 'range', min: 0, max: 2000, step: 10, unit: ' ms', fallback: '250', restart: true,
+    help: 'How long you look at the bow or blowgun before the ammo display appears. 1000 ms is one second; 0 shows it at once.',
+    locked: s => s.hud_ranged_v2 !== '1' ? 'Turn on "Bow and blowgun ammo display" first.' : ''}),
+  G('hud_ranged_opacity', {id: 'hud_ranged_opacity', group: 'Extra HUD displays', label: 'Ammo display opacity', category: 'HUD', type: 'range', min: 10, max: 100, step: 1, unit: '%', fallback: '80', restart: true,
+    help: 'Lower values let more of the world show through. 100% is solid.',
+    locked: s => s.hud_ranged_v2 !== '1' ? 'Turn on "Bow and blowgun ammo display" first.' : ''}),
+  G('hud_sight_v2', {id: 'hud_sight_v2', group: 'Extra HUD displays', label: 'Bow and blowgun sight', category: 'HUD', type: 'toggle', fallback: '0', restart: true, keywords: 'reticle crosshair aim',
+    help: 'Off by default. Shows a ring where your bow or blowgun points. It does not change where shots go.'}),
+  G('hud_sight_drop', {id: 'hud_sight_drop', group: 'Extra HUD displays', label: 'Arrow drop marker', category: 'HUD', type: 'toggle', fallback: '0', restart: true, keywords: 'reticle crosshair aim ballistic',
+    help: 'Off by default. While drawing a bow, see up to three marks below the aiming ring that estimate arrow drop at different ranges. This does not change arrow flight.',
+    locked: s => s.hud_sight_v2 !== '1' ? 'Turn on "Bow and blowgun sight" first.' : ''}),
+  G('hud_sight_size', {id: 'hud_sight_size', group: 'Extra HUD displays', label: 'Sight size', category: 'HUD', type: 'range', min: 50, max: 200, step: 1, unit: '%', fallback: '100', restart: true, keywords: 'reticle crosshair aim',
+    help: 'Size of the aiming mark. 100% is the normal size.',
+    locked: s => s.hud_sight_v2 !== '1' ? 'Turn on "Bow and blowgun sight" first.' : ''}),
+  G('hud_sight_opacity', {id: 'hud_sight_opacity', group: 'Extra HUD displays', label: 'Sight opacity', category: 'HUD', type: 'range', min: 15, max: 100, step: 1, unit: '%', fallback: '90', restart: true, keywords: 'reticle crosshair aim',
+    help: 'Lower values let more of the target show through. 100% is solid.',
+    locked: s => s.hud_sight_v2 !== '1' ? 'Turn on "Bow and blowgun sight" first.' : ''}),
   // Combat
+  G('combat_style', {id: 'combat_style', label: 'Combat Style', category: 'Combat', type: 'select', fallback: 'realism', restart: true,
+    options: [['realism', 'Realism (Experimental - more challenging)'], ['classic', 'Realism/arcade-y (Prior combat builds)']],
+    help: 'Realism uses the new guard and parry rules. Realism/arcade-y uses combat from release 0.4. Changes apply on your next launch.'}),
+  G('failed_defense_protection', {id: 'failed_defense_protection', label: 'Failed defense protection (Experimental)', category: 'Combat', type: 'toggle', fallback: '1', restart: true,
+    help: 'If a block or parry fails and you take damage, the rest of that defensive motion cannot hit the attacker. A new swing can still land. Applies on your next launch.'}),
   G('vr_dismemberment', {id: 'vr_dismemberment', label: 'Dismemberment', category: 'Combat', type: 'toggle', fallback: '1', restart: true,
     help: 'Fast, clean killing blows on humanoid enemies can sever the head, upper arm, forearm, hand, thigh, lower leg, or foot. Requires Blood in the game settings. Damage and combat timing stay the same.'}),
   G('vr_combat_difficulty', {id: 'vr_combat_difficulty', label: 'VR combat difficulty (timing only)', category: 'Combat', type: 'select', fallback: 'default', restart: true,
     options: [['default', 'Default'], ['easy', 'Easy'], ['hard', 'Hard']],
     help: 'Default uses your current combat timings. Easy extends block and parry windows by 25% and requires 5 degrees less blade crossing. Hard shortens the windows by 20% and requires 5 degrees more. Applies at next launch.'}),
+  G('bow_fatigue_hardcore', {id: 'bow_fatigue_hardcore', group: 'Bow', label: 'Bow draw fatigue (hardcore)', category: 'Combat', type: 'toggle', fallback: '0', restart: true, keywords: 'archery tired tremble shake',
+    help: 'Off by default. Hold a drawn bow for several seconds and your aim starts to shake, then Jin looses the arrow. The longbow tires you sooner than the half bow.'}),
   ...grabFields,
   // VRIK / World
   G('fp_hat_visible', {id: 'fp_hat_visible', group: 'Body', label: 'Show equipped hat', category: 'VRIK / World', type: 'toggle', fallback: '0', help: 'Show your equipped hat in first person while keeping Jin’s face hidden. Restart the game after changing this setting.'}),
@@ -290,6 +338,8 @@ window.GOTVR_SETTINGS = [
   G('vr_lod_fov_fix', {id: 'vr_lod_fov_fix', label: 'Distant detail in VR', category: 'Graphics', group: 'VR rendering', type: 'select', fallback: '1',
     options: [['1', 'Full · the flat game’s distances'], ['0.75', 'High · three quarters of the way'], ['0.5', 'Medium · half way'], ['0.25', 'Low · a quarter of the way'], ['0', 'Off · the game’s own cut for a wide view (fastest)']],
     help: 'The game draws distant things in less detail - or not at all - the wider the picture is, and the headset’s picture is very wide: far objects vanish or turn into rough shapes. Full gives them the distances of the flat game. Lower settings are faster.'}),
+  G('hud_menu_mips', {id: 'hud_menu_mips', label: 'Smoother menu and HUD text', category: 'HUD', group: 'Menu and text', type: 'toggle', fallback: '1', restart: true, keywords: 'anti-aliasing antialiasing shimmer flicker subtitles map mipmap',
+    help: 'On by default. Reduces shimmer on menus, the map and HUD text when they look small. Text can look slightly softer, and it uses a little more video memory. Off: menus and HUD text are drawn as before.'}),
   // Picture · frame generation and foveated DLSS
   // Graphics · launcher-managed DLSS runtime and GoTVR's per-eye NGX hint.
   // Both live in [gotvr]. Neither owns the game's AA or quality selection.
@@ -368,7 +418,7 @@ window.GOTVR_HAND_KEYS = ['fp_hand_pitch_deg', 'fp_hand_yaw_deg', 'fp_hand_roll_
 // (Meta community reports: "around 10 degrees right on the right controller, left on the left"; a -15 degree correction made Quest 3 feel like Quest 2).
 // The owner's Quest 3 calibration holds fp_hand_yaw_deg 10 for exactly that (mirrored per hand, grip_relative.h), so Touch starts with yaw 10 lower.
 window.GOTVR_HAND_DELTA = {touch: [0, 0, 0, 0, 0, 0], touch2: [0, -10, 0, 0, 0, 0], sense: [0, 0, 0, 0, 0, 0], frame: [0, 0, 0, 0, 0, 0], index: [28, 0, 0, 0, 0, 0], pimax: [0, 0, 0, 0, 0, 0]};
-window.GOTVR_CATEGORIES = ['Picture', 'Graphics', 'Comfort', 'Combat', 'VRIK / World', 'Audio', 'Controls', 'System', 'Recordings'];
+window.GOTVR_CATEGORIES = ['Picture', 'Graphics', 'HUD', 'Combat', 'VRIK / World', 'Audio', 'Controls', 'System', 'Recordings'];
 
 // ---------------------------------------------------------------- the controls guide
 // {X} placeholders are canonical controls, shown with the selected headset's own button names.
@@ -433,6 +483,11 @@ window.GOTVR_CONTROLS = [
     ['Throwables', 'By default, grab wind chimes, firecrackers and black powder bombs from your back pouch. A pulse tells you when your hand enters the zone.'],
     ['Switch items', 'While holding an item, press {LX} for the previous item or {LY} for the next one in that zone.'],
     ['Throw or put away', 'Swing and release the grip to throw. Release without swinging to put the item back.'],
+  ]},
+  // A third entry names the setting that turns the move on: controls() shows it as on or off.
+  {id: 'riding', title: 'Riding', intro: 'Steer with the left stick whether you are holding the reins or riding hands-free.', items: [
+    ['Take the reins', 'You mount with the reins at the saddle. Reach for them and hold {LG}, {RG} or both. Release either grip to let go with that hand. Release both to put the reins back.'],
+    ['Gallop motion to charge', 'While holding the reins with either hand or both, pump them in a quick, steady rhythm, up and down or forward and back. Two pumps start the charge. Keep pumping to keep charging. Gripping alone does not charge.'],
   ]},
   {id: 'calibration', title: 'Calibration', items: [
     ['Hand placement', 'Settings → VRIK / World moves Jin\'s unarmed hands on your controllers.'],

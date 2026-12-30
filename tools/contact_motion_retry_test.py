@@ -21,6 +21,7 @@ assert game.count('if (fp::rigKind.load()!=634) rejectSlow();') == 2
 assert 'if(openContact && !dog && !heavy && !woodenLesson && !targetingLesson)' in game
 assert 'if (low) { T.review=nullptr;' in game
 cpp = r'''
+#include "combat_style.h"
 #include <algorithm>
 #include <cassert>
 #include <cmath>

@@ -42,8 +42,13 @@ int main() {
         for(int i=0;i<64;++i)wake.note(1000,1350);
         for(unsigned i=0;i<=cap;++i) {
             const uint32_t advance=wake.reserve(c,period,i);
-            assert(advance<=180 && advance<=i/10);
+            assert(advance<=450 && advance<=i/4);
             assert(i<1200 ? !advance : advance>0);
+            assert(alarmDelay(i,advance,true)==i-advance);
+            const auto poll=alarmDelay(i,advance,false);
+            assert(poll<=250 && (poll==250 || poll+advance==i));
+            assert(!alarmDelay(advance,advance,true) && !alarmDelay(advance,advance,false));
+            if(advance)assert(!alarmDelay(advance-1,advance,true));
         }
         const auto measured=wake.meanUs;
         wake.note(1000,999);wake.note(1000,3001);
@@ -53,6 +58,16 @@ int main() {
             assert(!copy.reserve(bad,period,cap) && !copy.meanUs);
         }
         assert(!wake.reserve(c,period+1,cap) && !wake.meanUs);
+    }
+    // The reserve is stable for the whole wait. A final scan sees a valid
+    // arrival even when the timer fired early or no fence was published.
+    for(bool pending : {false,true})for(unsigned reserve : {0u,85u,450u}) {
+        unsigned remaining=2810;
+        while(auto step=alarmDelay(remaining,reserve,pending)) {
+            assert(step<=remaining && (pending || step<=250));
+            remaining-=step;
+        }
+        assert(remaining==reserve);
     }
     Scan s;
     for(auto bad:changes) s.consider(c,bad,5,5,3,4,true);

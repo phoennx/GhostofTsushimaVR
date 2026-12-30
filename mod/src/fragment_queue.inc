@@ -88,7 +88,9 @@ struct Job {
     std::atomic<unsigned> firstDrawMs{invalid};
     const char* failure="worker";
     uint64_t stroke=0;
-    bool reported=false;
+    bool reported=false,accented=false;
+    Address seamEmitter=0;
+    bool authorSpray=false;
     ULONGLONG poseRetryUntil=0;
 
     bool snapshot(const Memory& mem,const Rig& rig){
@@ -100,7 +102,7 @@ struct Job {
                mem.read(source,inverse.data(),inverse.size()*48) &&
                mem.pointer(marker.model+0x278)==rig.pose;
     }
-    bool freeze() {
+    bool freeze(const Landing* patch=nullptr) {
         const auto& bones=data.tree.bones;
         if(!bones.n||bones.n>maxRig||pose.size()!=bones.n||inverse.size()!=bones.n||
            bones.joint<0||unsigned(bones.joint)>=bones.n)return false;
@@ -114,7 +116,7 @@ struct Job {
                 memcpy(rows[i].m+4*r,a.R+3*r,12);rows[i].m[4*r+3]=a.t[r];
             }
         }
-        if(!snap.frozen.take(rows.data(),inverse[bones.joint],bones,{},marker)||
+        if(!snap.frozen.take(rows.data(),inverse[bones.joint],bones,{},marker,patch)||
            !snap.layers(data)||!snap.size())return false;
         gpu.splits.resize(data.sections.size());
         gpu.rows.resize(snap.size());
@@ -123,7 +125,7 @@ struct Job {
     // Called once on the simulation thread after the worker has supplied all
     // section data and sized the scratch arrays. No IO or render-thread wait.
     // A falling actor may be in a very different place since the original hit.
-    bool refresh(const Memory& m) {
+    bool refresh(const Memory& m,const Landing* patch=nullptr) {
         if(state.load(std::memory_order_acquire)!=Prepared || cancelled.load() ||
            !live(m) || effectiveDefinition(m,marker.model)!=effective)return false;
         Rig current{};
@@ -139,7 +141,7 @@ struct Job {
         // Preserve marker identity: the render lookup isn't published yet.
         const auto prior=marker;
         marker.at=next.at;marker.tip=next.tip;marker.bend=next.bend;
-        if(!freeze() || !live(m)){marker=prior;return false;}
+        if(!freeze(patch) || !live(m)){marker=prior;return false;}
         const auto arm=sub(marker.tip,marker.at);
         const float dist=len(arm);
         match.at=dist>1.f ? add(marker.at,mul(arm,fminf(1.f,10.f/dist))) : marker.at;

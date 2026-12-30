@@ -130,9 +130,11 @@ static void verifyPracticeCards(){
                     demand(card::measure(card::noteFont,page.note)<=width-98,"katana tips fit without ellipsis");
                 if(family==Family::Touch&&room.lesson==Lesson::Scabbard&&phase==2)
                     demand(page.note.find(L"very quick up-and-down flick")!=std::wstring::npos&&!page.informational,"sheath flick stays a note on the carried draw step");
-                if(family==Family::Touch&&room.lesson==Lesson::BloodWipe)
-                    demand(page.informational&&page.skip&&page.description.find(L"right wrist")!=std::wstring::npos&&
-                           page.note.find(L"left forearm")!=std::wstring::npos,"wipe page describes both gestures and allows Next");
+                if(room.lesson==Lesson::BloodWipe&&!page.disabled)
+                    demand(page.informational&&page.skip&&page.description.find(L"left sleeve")!=std::wstring::npos&&
+                           page.description.find(L"elbow")!=std::wstring::npos&&
+                           (page.description+page.note).find(L"flick")==std::wstring::npos,
+                           "wipe page describes sleeve contact only and allows Next");
                 if(room.lesson==Lesson::Scabbard&&phase==1){
                     const auto leftGrip=prompt(0,Control::Grip),leftTrigger=prompt(0,Control::Trigger);
                     if(!leftGrip.label.empty()&&!leftTrigger.label.empty())

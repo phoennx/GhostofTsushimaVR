@@ -1,5 +1,7 @@
 #pragma once
 #include "render_config.h"
+#include "../../launcher/src/ofxr_discovery.h"
+#include "ofxr_startup.h"
 #include "render_policy.h"
 #include "../../launcher/src/steamvr_manifest.h"
 #include "ofxr_profile.h"
@@ -8,7 +10,7 @@
 #include "third_party/ofxr/provider_api.hpp"
 namespace render_bridge {
 static render_config::Settings cfg;
-static const char *layerName = "XR_APILAYER_OFXRBridge";
+static const char *layerName = ofxr_startup::name;
 static bool requested = false, active = false;
 static ofxr_profile::Result multiplierProfile;
 static wchar_t appProfile[MAX_PATH]{};
@@ -66,6 +68,13 @@ static bool runtime(const wchar_t *dir) {
     if (!SetEnvironmentVariableW(L"XR_RUNTIME_JSON", value)) return false;
     logf("runtime: process-local selection %ls", value); return true;
 }
+static void withoutLayer(const char *reason) {
+    logf("OFXR unavailable: %s. Native VR without frame generation for this run. Saved mode %d unchanged.",
+         reason, cfg.frameGen);
+    requested = active = checkCreatedProfile = false;
+    cfg.frameGen = 0; configuredMultiplier = 0;
+    getControl=nullptr; setControl=nullptr; publish=nullptr; retire=nullptr; statistics=nullptr;
+}
 static bool setup(const wchar_t *dir) {
     { wchar_t gapIni[MAX_PATH]; swprintf(gapIni, MAX_PATH, L"%ls\\gotvr.ini", dir);
       wchar_t value[32]{};
@@ -75,14 +84,18 @@ static bool setup(const wchar_t *dir) {
       }else configuredHoldMs=-1; }
     wchar_t path[MAX_PATH]; swprintf(path, MAX_PATH, L"%ls\\OFXR\\XR_APILAYER_OFXRBridge.json", dir);
     requested = cfg.frameGen != 0;
-    if (!requested) { SetEnvironmentVariableW(L"XRFG_DISABLE_OFXR_BRIDGE", L"1"); return true; }
-    if (!file(path)) { logf("OFXR: local manifest missing; FG unavailable"); requested = false; SetEnvironmentVariableW(L"XRFG_DISABLE_OFXR_BRIDGE", L"1"); return true; }
-    wchar_t previous[8192] = {}, layers[8192]; GetEnvironmentVariableW(L"XR_API_LAYER_PATH", previous, 8192);
-    swprintf(layers, 8192, L"%ls\\OFXR%ls%ls", dir, previous[0] ? L";" : L"", previous);
-    SetEnvironmentVariableW(L"XR_API_LAYER_PATH", layers);
-    // Suppress the globally registered implicit copy. Our explicit manifest is
-    // still enabled by name; its private profile has no launcher arm event.
+    // Suppress the global implicit bridge even when private startup fails.
     SetEnvironmentVariableW(L"XRFG_DISABLE_OFXR_BRIDGE", L"1");
+    if (!requested) return true;
+    if (!file(path)) { withoutLayer("private manifest missing. Install OFXR in the launcher"); return true; }
+    const DWORD rid = ofxr_discovery::integrity();
+    const bool pathReady = ofxr_discovery::privatePath(dir);
+    logf("OFXR discovery: integrity=%lu restricted=%d privatePath=%d",rid,int(ofxr_discovery::restricted(rid)),int(pathReady));
+    if (ofxr_discovery::restricted(rid)) {
+        withoutLayer("OpenXR ignores private layers above medium integrity. Restart Steam, the launcher and the game without Run as administrator");
+        return true;
+    }
+    if (!pathReady) { withoutLayer("could not set the private layer search path"); return true; }
     swprintf(path, MAX_PATH, L"%ls\\OFXR\\profiles", dir); CreateDirectoryW(path, nullptr);
     if (!ofxr_overlay::prepare(path)) logf("OFXR: could not initialize the private headset overlay preference");
     SetEnvironmentVariableW(L"OFXR_BRIDGE_PROFILE_DIR", path);
@@ -105,7 +118,7 @@ static bool setup(const wchar_t *dir) {
 static void bind() {
     if (!requested) return;
     HMODULE module = GetModuleHandleW(L"XR_APILAYER_XRFrameBridge_diagnostic.dll");
-    if (!module) { logf("OFXR: layer not loaded"); return; }
+    if (!module) { withoutLayer("layer not loaded"); return; }
     const auto version = (uint32_t (*)())GetProcAddress(module, "OFXR_GetProviderApiVersionV2");
     getControl = (decltype(getControl))GetProcAddress(module, "OFXR_GetControlSnapshotV2");
     setControl = (decltype(setControl))GetProcAddress(module, "OFXR_RequestControlV2");
@@ -114,7 +127,7 @@ static void bind() {
     statistics = (decltype(statistics))GetProcAddress(module, "OFXR_GetDlssGuideStatisticsV2");
     auto configure = (decltype(&OFXR_ConfigureDlssGuidesV2))GetProcAddress(module, "OFXR_ConfigureDlssGuidesV2");
     if (!version || version() != 2 || !getControl || !setControl || !publish || !retire || !configure) {
-        getControl = nullptr; publish = nullptr; logf("OFXR: incompatible provider API; FG unavailable"); return;
+        withoutLayer("incompatible provider API"); return;
     }
     configure(cfg.guided() ? 1 : 0);
     logf("OFXR: provider API v2 bound; waiting for native stereo frames (mode %d)", cfg.frameGen);

@@ -40,7 +40,7 @@ float amplitude=0;int duration=0;
 void pulseHeld(int hand,float strength,int ms){assert(hand==1);amplitude=strength;duration=ms;++pulses;}
 bool stickOverride=false;
 bool actionStickBusy(u64){return stickOverride;}
-std::atomic<int> cleanFlickCfg{1},bowHeld{0},thrHeld[2]{};
+std::atomic<int> bowHeld{0},thrHeld[2]{};
 std::atomic<u64> guardButtonUntil{0};
 }
 namespace fbik{float dot3(const float*a,const float*b){return wipe::dot3(a,b);}
@@ -81,10 +81,9 @@ namespace carry{struct{bool loose=false;}slide;}
 bool twoHand=false,intentValid=true;int gripOk[]={1,1};float trigger[2]{};
 struct{float x=0,y=0,z=0;}intentHands[2];float intentGripRotation[4]={0,0,0,1};
 int sprayCount=0;
-bool fallbackElbow=false;
-static void emitWipeSpray(uintptr_t actor,uintptr_t target,bool elbow){
+static void emitWipeSpray(uintptr_t actor,uintptr_t target){
     assert(actor==uintptr_t(hero) && target==uintptr_t(blade));
-    fallbackElbow=elbow;++sprayCount;
+    ++sprayCount;
 }
 namespace native_wipe {
 enum class Result { Unavailable, Clean, Changed, Unconfirmed };
@@ -95,6 +94,10 @@ struct Outcome {
 // Script the response independently of renderer channels. A confirmed wipe
 // consumes this item's stain, so another request sees a dry blade by default.
 Outcome next;
+static bool wet(uintptr_t target){
+    assert(thread==t_tick && !g_freezeNow && g_zPhase<=0 && target==uintptr_t(blade));
+    return next.result==Result::Changed && next.enabled;
+}
 int attempts=0,changes=0,spawnCalls=0;
 bool attached=true;
 static void stain(bool enabled=true){
@@ -142,27 +145,38 @@ static void elbow(){
 static void request(){
     ++S->inTime; // a distinct physical sample for each independent simulated request
     swd::pendingBladeClean={(uintptr_t)hero,(uintptr_t)blade,fp::rigEpoch,
-                            (u64)S->inTime,now,g_renderEpoch,S->theaterRecenter,true,g_drawnAt.load()};
+                            (u64)S->inTime,now,g_renderEpoch,S->theaterRecenter,g_drawnAt.load()};
     swd::pendingBladeCleanReady=true;
 }
 int main(){
-    // A release on the next tick after a periodic flush must keep its reason.
-    swd::BladeGestureTrace lastWindow;
-    clean_flick::State interrupted;
-    interrupted.peakAngle=.5f;
-    lastWindow.finish(12345,"release",swd::BladeGestureTrace::OtherMode,interrupted);
-    ++lastWindow.wr;
-    lastWindow.write();
-    assert(journal.find("since 12345: +0ms release/mode 29deg")!=std::string::npos);
-    assert(lastWindow.decisions==0 && lastWindow.since==0);
 
     namespace native=swd::native_wipe;
     using R=native::Result;
     store(blade,0x28,(uintptr_t)def);store(def,0x330,7);
     swd::sys.onSheath=true;fp::publication.onSheath=true;swd::trigger[0]=1;
-    vrin::stickOverride=true; // A gamepad look override can overlap a physical wrist flick.
-    swd::wipeOn=0;flick();
-    vrin::stickOverride=false;
+    // No free-air snap can submit work, consume a stain or buzz the grip.
+    swd::wipeOn=0;flick();fresh();assert(!fp::wipeArmThrough);
+    swd::wipeOn=1;native::stain();
+    for (bool held : {true,false}) {
+        swd::sys.onSheath=fp::publication.onSheath=held;
+        swd::trigger[0]=held?1.f:0.f;
+        for (int hz : {30,36,45,60,72,75,80,90,100,120,144,165}){
+            now+=250;
+            const auto base=now;
+            for(int i=0;i<2*hz;++i){
+                const int ms=1000*i/hz;
+                now=base+ms-10;
+                const float a=.85f*std::fmin(1.f,std::fmax(0.f,((ms%600)-190)/78.f));
+                sample(a,-200.f);
+                assert(!swd::pendingBladeCleanReady);
+                fresh();
+            }
+        }
+    }
+    assert(!native::attempts && native::next.wasDirty && !vrin::pulses && !native::spawnCalls && !swd::sprayCount);
+    native::next={};
+    swd::sys.onSheath=fp::publication.onSheath=true;swd::trigger[0]=1;
+    now+=250;elbow();
     assert(swd::pendingBladeCleanReady&&native::attempts==0);
     // A late pose can finish the gesture immediately before a frozen eye tick.
     ++g_simTicks;g_freezeNow=1;swd::drainCosmeticBladeGesture();
@@ -174,11 +188,11 @@ int main(){
     native::stain();now+=12;fresh();fresh();
     assert(!swd::pendingBladeCleanReady && native::attempts==2 && native::changes==1);
     assert(native::spawnCalls==1 && !swd::sprayCount && vrin::pulses==1);
-    assert(vrin::amplitude==.40f && vrin::duration==70);
-    swd::wipeOn=1;vrin::cleanFlickCfg=0;native::stain();native::attached=false;elbow();
-    assert(swd::pendingBladeCleanReady && swd::pendingBladeClean.elbow);fresh();
+    assert(vrin::amplitude==.27f && vrin::duration==54);
+    now+=250;native::stain();native::attached=false;elbow();
+    assert(swd::pendingBladeCleanReady);fresh();
     assert(native::changes==2 && native::spawnCalls==2 && vrin::pulses==2);
-    assert(swd::sprayCount==1 && swd::fallbackElbow);
+    assert(swd::sprayCount==1);
     native::attached=true;
     swd::sys.onSheath=false;fp::publication.onSheath=false;swd::trigger[0]=0;
     swd::wipeOn=0;elbow();flick();assert(!swd::pendingBladeCleanReady);
@@ -187,8 +201,8 @@ int main(){
     auto refuse=[&](){
         fresh();assert(native::attempts==accepted && vrin::pulses==2 && !swd::pendingBladeCleanReady);
     };
-    now+=2100;vrin::cleanFlickCfg=1;flick();assert(swd::pendingBladeCleanReady);
-    ++S->theaterRecenter;refuse();vrin::cleanFlickCfg=0;
+    now+=2100;swd::wipeOn=1;elbow();assert(swd::pendingBladeCleanReady);
+    ++S->theaterRecenter;refuse();
     request();S->hand[1].squeeze=0;refuse();S->hand[1].squeeze=1;
     request();++g_simTicks;swd::drainCosmeticBladeGesture();assert(swd::pendingBladeCleanReady);
     ++g_renderEpoch;refuse();
@@ -219,9 +233,9 @@ int main(){
     request();thread=2;swd::drainCosmeticBladeGesture();
     assert(native::attempts==accepted && swd::pendingBladeCleanReady);
     thread=1;fresh();assert(native::changes==3 && native::spawnCalls==3);
-    request();fresh();assert(native::changes==3 && vrin::pulses==4);
-    assert(native::spawnCalls==3 && swd::sprayCount==1 && vrin::amplitude==.22f && vrin::duration==45);
-    vrin::cleanFlickCfg=1;
+    request();fresh();assert(native::changes==3 && vrin::pulses==3);
+    assert(native::spawnCalls==3 && swd::sprayCount==1 && vrin::amplitude==.27f && vrin::duration==54);
+    swd::wipeOn=1;
     auto mustIgnore=[&](){now+=2100;flick();assert(!swd::pendingBladeCleanReady);};
     swd::trigger[0]=1;mustIgnore();swd::trigger[0]=0;
     swd::sys.onSheath=true;swd::trigger[1]=1;mustIgnore();swd::trigger[1]=0;
@@ -232,14 +246,16 @@ int main(){
     for(int i=1;i<=8;++i){swd::intentHands[1].x+=4.f;sample(i*.12f,-200);}
     for(int i=0;i<12;++i)sample(.96f,-200);
     assert(!swd::pendingBladeCleanReady&&native::changes==3);
-    // With an empty left hand, a missing sheath/blade rail cannot veto a wrist flick.
-    now+=2500;swd::sys.onSheath=false;vrin::cleanFlickCfg=true;swd::wipeOn=true;
+    // A free-air wrist motion cannot substitute for missing sleeve geometry.
+    now+=2500;swd::sys.onSheath=false;swd::wipeOn=true;
     swd::intentHands[1].x=0;native::stain();native::attached=false;
     sample(0,-200,false);
     for(int i=1;i<=7;++i)sample(i*.12f,-200,false);
     for(int i=0;i<9;++i)sample(.84f,-200,false);
-    assert(swd::pendingBladeCleanReady && !swd::pendingBladeClean.elbow);fresh();
-    assert(native::changes==4 && swd::sprayCount==2 && !swd::fallbackElbow);
+    assert(!swd::pendingBladeCleanReady);fresh();
+    assert(native::changes==3 && swd::sprayCount==1 && native::next.wasDirty);
+    now+=250;elbow();assert(swd::pendingBladeCleanReady);fresh();
+    assert(native::changes==4 && swd::sprayCount==2);
     native::attached=true;
     // Rest the middle of the blade across the proximal forearm, then rub axially.
     now+=500;native::stain();
@@ -251,18 +267,18 @@ int main(){
         sample(0,-200,false);
     }
     fp::wipeArm.steelValid=false;
-    assert(swd::pendingBladeCleanReady && swd::pendingBladeClean.elbow);fresh();
+    assert(swd::pendingBladeCleanReady);fresh();
     assert(native::changes==5 && native::spawnCalls==5 && swd::sprayCount==2);
     // Replayed attack-tail timing from the owner's run: the strike's follow-through
-    // turns the wrist back 266 ms after contact. A later independent flick still works.
-    now+=2200;swd::wipeOn=false;
+    // turns the wrist back 266 ms after contact. Neither this nor a later snap cleans it.
+    now+=2200;swd::wipeOn=true;
     for(int i=0;i<35;++i)sample(0,-200);
     cbt::g_touchHandAt=now;
     for(int i=0;i<15;++i)sample(0,-200);
     for(int i=1;i<=6;++i)sample(i*.12f,-200);
     for(int i=0;i<9;++i)sample(.72f,-200);
     assert(!swd::pendingBladeCleanReady);
-    now+=2500;flick();assert(swd::pendingBladeCleanReady);fresh();
+    now+=2500;flick();assert(!swd::pendingBladeCleanReady);fresh();
     // Terminal failures and ownership changes during a retry are silent.
     const int pulses=vrin::pulses,spawns=native::spawnCalls,sprays=swd::sprayCount;
     native::next={R::Unavailable};
@@ -283,7 +299,7 @@ int main(){
     // A successful wipe while blood effects are disabled has no fallback.
     native::attached=false;native::stain(false);request();
     const auto completed=swd::pendingBladeClean;fresh();
-    assert(native::changes==6 && vrin::pulses==pulses+1);
+    assert(native::changes==6 && vrin::pulses==pulses);
     assert(native::spawnCalls==spawns && swd::sprayCount==sprays);
     // Replaying a completed physical sample cannot consume the next stain.
     native::stain();native::attached=true;attempts=native::attempts;
@@ -291,15 +307,15 @@ int main(){
     assert(!swd::pendingBladeCleanReady && native::attempts==attempts && native::next.wasDirty);
     request();fresh();
     assert(native::changes==7 && native::spawnCalls==spawns+1 && swd::sprayCount==sprays);
-    assert(vrin::pulses==pulses+2 && native::next.result==R::Clean);
+    assert(vrin::pulses==pulses+1 && native::next.result==R::Clean);
     std::puts("PASS native wipe retries, unavailable and unconfirmed outcomes, attached or fallback spray, effects disabled, duplicate delivery and fresh stain");
     // The game can poll a candidate parry on successive frames without ever
     // committing it. It did so while the owner was flicking before release.
-    now+=2200;swd::wipeOn=0;vrin::cleanFlickCfg=true;
+    now+=2200;swd::wipeOn=1;
     for(int i=0;i<6;++i){cbt::g_defLast=now;sample(0,-200);}
     for(int i=1;i<=6;++i){cbt::g_defLast=now;sample(i*.12f,-200);}
     for(int i=0;i<9 && !swd::pendingBladeCleanReady;++i){cbt::g_defLast=now;sample(.72f,-200);}
-    assert(swd::pendingBladeCleanReady);fresh();
+    assert(!swd::pendingBladeCleanReady);fresh();
     now+=2200;const auto impact=now;
     g_defenseConfirmations.record(1,2,3,fp::rigEpoch,now-600,impact,10);
     for(int i=0;i<4;++i)sample(0,-200);
@@ -310,45 +326,48 @@ int main(){
     assert(g_defenseConfirmations.recentImpact(fp::rigEpoch,impact+500,500));
     assert(!g_defenseConfirmations.recentImpact(fp::rigEpoch,impact+501,500));
     assert(!g_defenseConfirmations.recentImpact(fp::rigEpoch+1,impact+50,500));
-    std::puts("PASS repeated defense queries do not suppress a wrist flick; a committed impact protects its original 500ms even without a rendered recoil");
-    now+=2100;vrin::cleanFlickCfg=false;swd::wipeOn=1;
+    std::puts("PASS no free-air cleaning during or after defense, original committed impact duration preserved");
+    now+=2100;swd::wipeOn=1;
     for(float x:{-91.f,-78.f,-66.f,-45.f})sample(0,x);
     const auto validPose=S->inTime;
     sample(0,-.1f,true,validPose-5000000);
     assert(!swd::pendingBladeCleanReady);
     for(float x:{-25.f,-10.f,-.1f})sample(0,x);
-    assert(swd::pendingBladeCleanReady && swd::pendingBladeClean.elbow);fresh();
+    assert(swd::pendingBladeCleanReady);fresh();
     now+=250;
     for(float x:{-91.f,-78.f,-66.f,-45.f})sample(0,x);
     const auto obscuredAt=S->inTime;
     for(int i=0;i<15;++i)sample(0,-45.f,true,obscuredAt);
     sample(0,-.1f);
     assert(!swd::pendingBladeCleanReady);
-    now+=250;elbow();assert(swd::pendingBladeCleanReady && swd::pendingBladeClean.elbow);fresh();
+    now+=250;elbow();assert(swd::pendingBladeCleanReady);fresh();
     ++S->theaterRecenter;
     int64_t newClock=50000000;
     for(float x:{-91.f,-78.f,-66.f,-45.f,-25.f,-10.f,-.1f})sample(0,x,true,newClock+=10000000);
-    assert(swd::pendingBladeCleanReady && swd::pendingBladeClean.elbow);fresh();
+    assert(swd::pendingBladeCleanReady);fresh();
     std::puts("PASS an out-of-order elbow pose and lost input interval cannot finish an old wipe; a new tracked wipe succeeds after reacquisition and after recentering onto an earlier source clock");
-    now+=2100;vrin::cleanFlickCfg=true;swd::wipeOn=0;
-    flick();assert(swd::pendingBladeCleanReady);fresh();
+    now+=2100;elbow();assert(swd::pendingBladeCleanReady);fresh();
     ++fp::rigEpoch;fp::publication.owner=fp::rigOwner(hero,655);
     fp::frozen_render_pose::katanaEpoch=fp::rigEpoch;newClock=30000000;
     for(int i=0;i<16;++i)sample(0,-200,true,newClock+=10000000);
     for(int i=1;i<=6;++i)sample(i*.12f,-200,true,newClock+=10000000);
     for(int i=0;i<7 && !swd::pendingBladeCleanReady;++i)sample(.72f,-200,true,newClock+=10000000);
-    assert(swd::pendingBladeCleanReady && !swd::pendingBladeClean.elbow);fresh();
-    std::puts("PASS a wrist wipe on the new rig can complete after its tracked clock restarts below the previous rig's last completion");
+    assert(!swd::pendingBladeCleanReady);fresh();
+    for(float x:{-91.f,-78.f,-66.f,-45.f,-25.f,-10.f,-.1f})sample(0,x,true,newClock+=10000000);
+    assert(swd::pendingBladeCleanReady);fresh();
+    std::puts("PASS rig clock restart preserves sleeve contact and rejects free-air snaps");
     // An input focus transition invalidates even a recently cached arm pose.
-    now+=2200;swd::wipeOn=0;vrin::cleanFlickCfg=true;
+    now+=2200;swd::wipeOn=1;
     S->inActive=0;flick();assert(!swd::pendingBladeCleanReady);
     attempts=native::attempts;fresh();assert(!fp::wipeArmThrough && native::attempts==attempts);
     S->inActive=1;native::stain();now+=2200;flick();
-    assert(swd::pendingBladeCleanReady && fp::wipeArmThrough>now);fresh();
+    assert(!swd::pendingBladeCleanReady && fp::wipeArmThrough>now);fresh();
+    assert(native::attempts==attempts && native::next.wasDirty);
+    elbow();assert(swd::pendingBladeCleanReady);fresh();
     assert(native::attempts==attempts+1 && native::changes==8);
     // Neither the old downward-angle cutoff nor the old hard 10 cm cap
     // should veto an otherwise deliberate short pull on the rendered arm.
-    now+=500;swd::wipeOn=1;vrin::cleanFlickCfg=false;native::stain();
+    now+=500;swd::wipeOn=1;native::stain();
     fp::wipeArm.steelValid=true;fp::wipeArm.wrist[1]=21.f;
     fp::wipeArm.steelGuard[1]=fp::wipeArm.steelTip[1]=10.f;
     fp::wipeArm.steelGuard[2]=fp::wipeArm.steelTip[2]=8.f;
@@ -357,7 +376,7 @@ int main(){
         fp::wipeArm.steelTip[0]=29.f+7.4f*k/18;
         sample(0,-200,false,0,-14.f);
     }
-    assert(swd::pendingBladeCleanReady && swd::pendingBladeClean.elbow);fresh();
+    assert(swd::pendingBladeCleanReady);fresh();
     assert(native::changes==9);
     fp::wipeArm.steelValid=false;fp::wipeArm.wrist[1]=0.f;
     std::puts("PASS short 7.4 cm pull at 12 cm axis gap with a downward-sloping rendered forearm");
@@ -379,7 +398,7 @@ int main(){
             if(swd::pendingBladeCleanReady)break;
         }
         assert(swd::pendingBladeCleanReady==(mode==0));
-        if(!mode){assert(swd::pendingBladeClean.elbow);fresh();assert(native::changes==10);}
+        if(!mode){fresh();assert(native::changes==10);}
         arm.approach={};arm.steelValid=false;arm.handTime=0;
     }
     std::puts("PASS constrained visible grip, synchronized forearm stroke, distant barrier, stale palette");
@@ -387,14 +406,18 @@ int main(){
     // update followed by either a zero-clock AER replay or a native partner.
     for(int hz:{30,36,45,60,72,75,80,90,100,120,144,165}){
         int onset=-1;
-        for(int stereo=0;stereo<2;++stereo){
+        for(int pass=0;pass<4;++pass){
+            const int stereo=pass%2;
+            const bool bloody=pass<2;
+            int lastPulse=-1,firstPulse=-1,emitted=0;
             now+=300;
             const u64 base=now;
             const int before=native::changes;
-            native::stain();
+            if(bloody)native::stain();else native::next={R::Clean,true};
             int fired=-1;
             for(int i=0;i<=hz;++i){
                 const int ms=i*1000/hz;
+                const int prev=vrin::pulses;
                 now=base+ms;++g_simTicks;
                 g_zPhase=stereo?0:-1;g_freezeNow=0;
                 fp::ArmPub ap;ap.sourceRecenter=S->theaterRecenter;
@@ -417,13 +440,22 @@ int main(){
                 // A recomputed partner may see an unavailable blade. It
                 // cannot reset or consume the original gesture.
                 swd::cosmeticBladeGesture(ap,1,none,none,false,true);
-                fresh();assert(native::changes==before+(fired>=0 && fired<ms));
+                fresh();assert(native::changes==before+(bloody && fired>=0 && fired<ms) && vrin::pulses==prev);
                 g_zPhase=stereo?0:-1;g_freezeNow=0;fresh();
+                if(vrin::pulses!=prev){
+                    assert(vrin::pulses==prev+1 && bloody && ms>150 && ms<=440);
+                    assert(vrin::duration==54 && vrin::amplitude<=.27f);
+                    if(firstPulse<0)firstPulse=ms;
+                    lastPulse=ms;++emitted;
+                }
             }
-            assert(native::changes==before+1 && fired>0);
+            assert(native::changes==before+int(bloody) && fired>0);
+            if(bloody)assert(firstPulse>0 && firstPulse<fired && lastPulse>fired && emitted>=3 && emitted<=10);
+            else assert(!emitted);
             if(!stereo)onset=fired;else assert(onset==fired);
         }
     }
+    std::puts("PASS synchronized right-hand sleeve rumble with moving wet steel only, including the tail of the same pass");
     assert(!wipe::currentArm(9,11,1000000000,1000000001));
     assert(!wipe::currentArm(12,11,1000000000,1000000001));
     assert(!wipe::currentArm(10,11,1000000000,1100000001));
@@ -447,7 +479,7 @@ int main(){
             arm.steelGuard[0]=-35.f+(clipped?0:shift);arm.steelTip[0]=arm.steelGuard[0]+72;
             if(clipped)arm.approach.set(sh,el,w,g,tip,1);
             sample(0,-200,false,0,-25.f);
-            if(swd::pendingBladeCleanReady){assert(swd::pendingBladeClean.elbow);fresh();++delivered;}
+            if(swd::pendingBladeCleanReady){fresh();++delivered;}
         }
         assert(delivered==1 && native::changes==before+1);
         arm.approach={};arm.steelValid=false;
@@ -456,8 +488,8 @@ int main(){
     now+=101;swd::twoHand=true;
     for(int k=0;k<825;++k)sample(0,-200);
     swd::twoHand=false;swd::sys.state=0;sample(0,-200);
-    for(const char* key:{"recognized wrist flick; queued","recognized forearm wipe; queued",
-            "wrist flick native wipe group=removed","forearm wipe native wipe group=removed",
+    assert(journal.find("wrist flick")==std::string::npos);
+    for(const char* key:{"recognized forearm wipe; queued","forearm wipe native wipe group=removed",
             "tracking origin changed","katana slot","lost tracking","native appearance group unavailable",
             "native appearance removal not confirmed","native wipe group=already hidden","observations=",
             "native wipe group=already hidden visibleBefore=0 dirtyBefore=0 flagReset=0 bloodEnabled=-1 attachedSpray=0",
@@ -465,6 +497,6 @@ int main(){
             "dirtyBefore=1 flagReset=1 bloodEnabled=1 attachedSpray=1","bloodEnabled=0 attachedSpray=0",
             "blocked_by=other-item"})
         assert(journal.find(key)!=std::string::npos);
-    std::puts("PASS empty-hand flick and visible-steel arm rub, focus recovery, bounded gesture diagnostics");
-    std::puts("PASS scabbard-held flick and elbow wipe, frozen eye, release, expiry, recenter, owner and slot validation");
+    std::puts("PASS no wrist cleaning at 12 rates, sleeve rub, focus recovery, bounded diagnostics");
+    std::puts("PASS scabbard-held sleeve wipe, frozen eye, release, expiry, recenter, owner and slot validation");
 }

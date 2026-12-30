@@ -10,7 +10,7 @@ a.out.mkdir(exist_ok=True,parents=True)
 cc=a.compiler/'clang++.exe' if a.compiler.is_dir() else a.compiler
 s=(root/'mod/src/host.cpp').read_text(encoding='utf-8')
 block=s[s.index('    const bool nativeRoom='):s.index('    u32 wrIdx = 0; const bool wrAcq =')]
-commit=s[s.index('    if(cacheParts && endResult=='):s.index('    if (fgHistoryPlan.valid && XR_SUCCEEDED')]
+commit=s[s.index('    if(cacheParts && (!mirrorOnly || headsetListQueued)'):s.index('    if (fgHistoryPlan.valid && XR_SUCCEEDED')]
 finish=s[s.index('    const bool hudReleased='):s.index('    if (gaAcq) { release(gauge::sc);')]
 wui=s[s.index('    u32 wrIdx = 0; const bool wrAcq ='):s.index('    { static u32 lastSeq = 0; u32 anyN')]
 assert 'if (haveWorld && wuiSc.everReleased && !theatre && layerOk)' in s
@@ -28,11 +28,20 @@ t=r'''
 #include "native_hud_layers.h"
 using u32=uint32_t;using u64=uint64_t;using XrSwapchain=int;
 enum {XR_NULL_HANDLE=0,XR_SUCCESS=0};
-struct Chain{int rtv=1,sc=2;bool everReleased=true,broken=false;u32 w=2904,h=3104;};
+enum {DXGI_FORMAT_R8G8B8A8_UNORM=28,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB=29};
+struct Chain{int rtv=1,sc=2,fmt=29;bool everReleased=true,broken=false;u32 w=2904,h=3104;};
 namespace wrist {bool shownNow=false,cutNow=false;int mode=1,px[4]{};Chain sc;}
 namespace first_steps_host {struct {bool active;}room;}
 namespace render_bridge {bool active=false,requested=false;}
-namespace spectator_host {bool idle=true;bool hudIdle(bool=false){return idle;}}
+namespace key{bool ready=true,on=true,hurtOff=true;int psoFmt=29,srvGen=1;}
+namespace spectator_host {
+bool idle=true,demand=false,ready=false;
+bool hudIdle(bool afw=false,bool* pending=nullptr){
+    if(pending)*pending=afw && !idle && demand;
+    return idle;
+}
+bool afwMirrorReady(const Chain&,const int*){return ready;}
+}
 namespace fx{bool active=false;bool hurtNow(u64){return active;}}
 static GvShared state{},*S=&state;
 #define GetTickCount64() 1ULL
@@ -55,7 +64,7 @@ bool tick(unsigned test,bool prime,unsigned wanted=0,bool afw=false,unsigned ove
  int rect[]={17,2137,701,235};memcpy(wrist::px,rect,sizeof rect);
  wrist::shownNow=test==0;
  wrist::cutNow=test==1;
- spectator_host::idle=test!=2;
+ spectator_host::idle=test!=2 && !spectator_host::demand;
  fx::active=test==3;
  S->wui[0]={};S->wui[0].frame=100;S->wuiOn=1;S->mode=4;S->afwOn=0;
  S->wuiSpace[0]={}; S->wuiLocalOrigin[0]=1;
@@ -145,7 +154,21 @@ bool tick(unsigned test,bool prime,unsigned wanted=0,bool afw=false,unsigned ove
     case 77:w.e[0].kind=8;w.e[1].kind=10;space.worldMask=0;break;
     }
  }
+ const bool focused=test!=101,cleanImageCalls=test!=102;
+ const int texGen=15,texFmt=test==111 ? 24 : test==112 ? 10 : 28;
+ const bool g_eyeBlit=test==113;S->texGen=test==114 ? 14 : 15;
+ if(test==115){fgNative=false;afwA=-1;S->afwOn=0;}
+ S->uiFmt=test==103 ? 27 : 28; if(test==104)uiSc.fmt=28;
+ S->uiGen=uiGenOpen+int(test==105);
+ key::ready=test!=106;key::srvGen=test==107 ? 2 : 1;
+ key::on=key::hurtOff=test!=108;key::psoFmt=test==109 ? 28 : 29;
+ if(test==110)headsetListQueued=false;
 ''' +block+wui+finish+commit+r'''
+ if(mirrorOnly){
+    assert(afw && spectator_host::demand && spectator_host::ready && !idleReuse && reuseParts);
+    assert(mirrorWrist==(partsStamp.wrist?partsStamp.image.wrist:nullptr));
+    if(mirrorWrist)assert(!memcmp(mirrorWrist,wrist::px,sizeof wrist::px));
+ }
  assert(acqN==releaseN);
  if(reuseParts){
    assert(!uiAcq && !wuiAcq && !wrAcq && !acqN);
@@ -158,6 +181,29 @@ bool tick(unsigned test,bool prime,unsigned wanted=0,bool afw=false,unsigned ove
  return reuseHud;
 }
 int main(){
+ for(unsigned which:{0,1,2,3}){
+    spectator_host::demand=true;
+    spectator_host::ready=false;
+    assert(!tick(99,true,which,true));assert(!tick(99,false,which,true));
+    spectator_host::ready=true;
+    assert(!tick(99,true,which,true));assert(tick(99,false,which,true));
+    assert(!tick(99,true,which,false));assert(!tick(99,false,which,false));
+    for(int k=101;k<=109;++k){
+       assert(!tick(99,true,which,true));assert(!tick(k,false,which,true));
+    }
+    for(int k=111;k<=114;++k){
+       assert(!tick(99,true,which,true));assert(!tick(k,false,which,true));
+    }
+    assert(!tick(115,true,which,false));assert(!tick(115,false,which,false));
+    assert(!tick(99,true,which,true));assert(tick(110,false,which,true));
+    assert(!tick(99,false,which,true));
+    for(unsigned flags:{unsigned(GV_UI_HEAD),unsigned(GV_UI_FULL),unsigned(GV_UI_WORLD|GV_UI_INTACT)}){
+       assert(!tick(99,true,0,true,flags));assert(!tick(99,false,0,true,flags));
+    }
+    spectator_host::demand=false;spectator_host::ready=false;
+ }
+ puts("PASS AFW mirror demand, retained XR cuts, generation, HDR, AER, native, key and submission failures");
+
  for(unsigned k=0;k<35;++k){
   assert(!tick(99,true));
   assert(!tick(k,false));

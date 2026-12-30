@@ -1,8 +1,29 @@
-// CPU-only diagnostics. No frame readback or file I/O on the normal present path.
+// No frame readback or file I/O on the normal present path.
 namespace afw_trace {
 // The first and last wk=0 GPU timestamps bracket only the reconstructed eye,
-// before final swapchain copies. Read the existing range in place after a
-// reported xrEndFrame stall, never queue work, wait or consume the samples.
+// before final swapchain copies. After a reported AFW stall, look for one
+// recurrence with a stamp after the rest of the headset list. Respect the
+// one-second report throttle and stop after 120 stamps across the session.
+// No extra command list, readback allocation, CPU wait or new fence.
+struct TailProbe {
+    u64 after=0;
+    unsigned remaining=120;
+    void arm(u64 entered) {after=entered+1000000;}
+    bool due(u64 ready) const {
+        return after && remaining && ready>=after && ready-after<4000000;
+    }
+    bool mark(ID3D12GraphicsCommandList* c,int slot) {
+        if(!remaining || !c || slot<0 || slot>=3 || !afw::qh || !afw::tsFreq || !afw::tsUsed[slot][0] ||
+           !afw::tsPtr[slot] || !afw::tsRb[slot])return false;
+        const u32 index=3*afw::kListStamp+slot;
+        c->EndQuery(afw::qh,D3D12_QUERY_TYPE_TIMESTAMP,index);
+        c->ResolveQueryData(afw::qh,D3D12_QUERY_TYPE_TIMESTAMP,index,1,
+                            afw::tsRb[slot],afw::kListStamp*sizeof(u64));
+        --remaining;
+        return true;
+    }
+};
+static TailProbe tailProbe;
 struct StallWindow {
     u64 ready,entered,returned,completed,required;
     bool rebuilt,reused,captured;
@@ -10,7 +31,7 @@ struct StallWindow {
 struct ClockSample {
     u64 gpu,cpu,qpcHz,qpcNow,before,after;
 };
-struct WarpTiming {double firstMs,lastMs,gapMs;};
+struct WarpTiming {double firstMs,lastMs,gapMs,tailMs=-1.;};
 static bool clocks(ClockSample& sample) {
     LARGE_INTEGER hz{},now{};
     if(!queue || !QueryPerformanceFrequency(&hz) || hz.QuadPart<=0 ||
@@ -25,7 +46,8 @@ static bool clocks(ClockSample& sample) {
     return true;
 }
 template<class ReadClock>
-static const char* warpTiming(const StallWindow& w,const u64* ticks,u64 gpuHz,ReadClock read,WarpTiming& out) {
+static const char* warpTiming(const StallWindow& w,const u64* ticks,u64 gpuHz,ReadClock read,WarpTiming& out,
+                              const u64* listEnd=nullptr) {
     if(w.entered<w.ready || w.returned<w.entered || w.returned-w.entered<45000)return "invalid stall window";
     if(w.captured)return "capture reused the command ring";
     if(w.reused)return "reused previous warp";
@@ -43,15 +65,26 @@ static const char* warpTiming(const StallWindow& w,const u64* ticks,u64 gpuHz,Re
     if(start+250.<double(w.ready) || finish>double(w.returned)+250. || finish<=start)
         return "timestamps outside headset frame";
     out={(start-double(w.entered))/1000.,(finish-double(w.entered))/1000.,(double(w.returned)-finish)/1000.};
+    // No mapped memory may be read before validating this list's fence.
+    if(listEnd && *listEnd>=last && *listEnd<=s.gpu) {
+        const double tail=double(*listEnd-last)*1000./gpuHz;
+        if(tail<=out.gapMs+.25)out.tailMs=tail;
+    }
     return nullptr;
 }
-static void reportStall(const StallWindow& w,int slot) {
+static void reportStall(const StallWindow& w,int slot,bool marked) {
     WarpTiming t{};
     const u64* ticks=afw::tsUsed[slot][0]?afw::tsPtr[slot]:nullptr;
-    if(const char* why=warpTiming(w,ticks,afw::tsFreq,clocks,t))
+    const u64* listEnd=marked && ticks ? ticks+afw::kListStamp : nullptr;
+    if(const char* why=warpTiming(w,ticks,afw::tsFreq,clocks,t,listEnd))
         logf("AFW STALL GPU: no estimate (%s)",why);
     else logf("AFW STALL GPU: other-eye warp %.3f ms, stamps %+.3f to %+.3f ms relative to xrEndFrame entry, %.3f ms from last stamp to return (warp excludes final copies and compositor)",
               t.lastMs-t.firstMs,t.firstMs,t.lastMs,t.gapMs);
+    if(t.tailMs>=0.) {
+        tailProbe.remaining=0;
+        logf("AFW STALL LIST: %.3f ms from warp through remaining headset commands, %.3f ms from final GPU stamp to xrEndFrame return",
+             t.tailMs,t.gapMs-t.tailMs);
+    } else if(!w.captured && w.required)tailProbe.arm(w.entered);
 }
 
 struct Record {u64 present=0,submitted=0,completed=0;LONG generation=0,epoch=0;int eye=0,model=-1;afw::WarpTrace warp;Shown source[2];};

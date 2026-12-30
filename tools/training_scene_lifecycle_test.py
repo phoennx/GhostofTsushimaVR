@@ -38,6 +38,8 @@ cancel_fn=fn('static void cancel() {') if 'static void cancel() {' in s[s.index(
 stub=r'''
 #include "combat_contact_identity.h"
 #include "training_stroke.h"
+#include "strike_motion.h"
+#include "combat_style.h"
 namespace sword {enum {S_SHEATHED,S_DRAWN};}
 struct Sys {int state=sword::S_DRAWN;bool onHilt=true;void pauseGeometry(){}void resetForScene(){state=sword::S_SHEATHED;onHilt=false;}}sys;
 static bool lastTipOk=true,intentValid=true,drawLockOk=true,gameDrawn=true,twoHand=true,lockOn[2]{};
@@ -50,6 +52,9 @@ namespace flg {static struct {void cancel(){}} sys;}
 namespace carry {static void pause(){} static void reset(){}}
 namespace cbt {struct {bool have=true;}weightLag;struct {}intent;static Empty core;static int qn=0;
  static struct { bool staged=false; void cancel(){staged=false;} } bladeQuery;
+ static strike_motion::ContactSamples contactSamples;
+ static std::atomic<u64> defenseSampleStroke{0};
+ namespace protected_plate {static bool pending=false;static void clear(){pending=false;}}
  static combat_contact::BladePass physicalPass;static combat_contact::ContactMotion bladeContact;static u64 physicalStroke=0;
  static u64 trainingGuardGeneration=0,clashAt=0,g_bAt=0;static u8*clashAtt=nullptr;
  static u64 trainingAxisEpoch=0,xtAt=0;static int xtW=0,xtN=0;static bool xtOriginKnown=false;
@@ -236,12 +241,15 @@ int main(){
  check(cancels==2,"new native scene entry cancels again");
  // Stow is independent: death/load is not required to have native cinematic mode.
  reset();start(1000);noteInput(2,1000);
+ combat_style::oscillationAt=999;cbt::contactSamples.muted=1000;cbt::defenseSampleStroke=73;cbt::protected_plate::pending=true;
  cbt::bladeQuery.staged=true;cbt::physicalPass.id=73;cbt::physicalStroke=73;cbt::bladeContact.touch(73,1000);vrin::guardButtonUntil=1300;
  cbt::trainingAxisEpoch=7;cbt::xtN=4;cbt::xtW=4;cbt::xtAt=1000;cbt::xtOriginKnown=true;
  fp::stanceFight=123;stanceEncounter.began=clockNow;sceneBoundary(true);
  check(!fp::stanceFight.load()&&!stanceEncounter.began,"a fight cannot continue through scene stow");
  check(cancels==1&&request.at==0,"load/death stow entry clears private training owner");
  check(!cbt::bladeQuery.staged,"pending adult contact is discarded on scene stow");
+ check(!combat_style::oscillationAt.load()&&!cbt::contactSamples.muted&&!cbt::defenseSampleStroke.load()&&!cbt::protected_plate::pending,
+       "adult swing history, defense sample and protected contact are discarded on scene stow");
  check(!cbt::physicalPass.id&&!cbt::physicalStroke&&!cbt::bladeContact.stroke&&!vrin::guardButtonUntil,
        "scene stow retires the prior blade pass, its contact and queued guard button");
  check(!cbt::trainingAxisEpoch&&!cbt::xtN&&!cbt::xtW&&!cbt::xtAt&&!cbt::xtOriginKnown,

@@ -4,6 +4,8 @@
 #include "render_config.h"
 #include "cheeky_afw_api.h"
 #include "cheeky_runtime_adapter.h"
+#include "cheeky_center.h"
+#include "afw_crop_grid.h"
 namespace render_addons {
 static render_config::Settings cfg;
 static HMODULE cheeky;
@@ -38,9 +40,10 @@ static void noteAfwView(uint32_t frame,uint32_t epoch,int eye,int phase,const fl
 }
 struct AfwEvaluationScope {
     uint64_t token=0;
+    cheeky_center::Follow follow;
     // nativeEye 0 / 1: a native stereo evaluation of that eye (the projection noted for the eye within 250 ms; no frame / phase match - the projection
     // is the eye's own and both eyes are evaluated in one tick). -1: AFW, as before.
-    AfwEvaluationScope(void *cmd,void *handle,void *params,int phase,uint32_t frame,uint32_t epoch,uint32_t width,uint32_t height,bool enabled,int nativeEye=-1,bool packCenter=false) {
+    AfwEvaluationScope(void *cmd,void *handle,void *params,int phase,uint32_t frame,uint32_t epoch,uint32_t width,uint32_t height,bool enabled,int nativeEye=-1,cheeky_center::View model={},unsigned gridInput=0) {
         const bool native=nativeEye==0 || nativeEye==1;
         if((!enabled && !native) || !ready.load(std::memory_order_acquire) || !beginHostAfw || !endHostAfw)return;
         AfwView view; AcquireSRWLockShared(&afwViewLock); view=native && !enabled ? nativeView[nativeEye] : afwView; ReleaseSRWLockShared(&afwViewLock);
@@ -54,22 +57,39 @@ struct AfwEvaluationScope {
         // packing. Never substitute the 250 ms native-eye cache for AFW.
         const auto at=afwPerViewAt.load(std::memory_order_relaxed);
         const bool plainAfw=enabled && !native && at && now>=at && now-at<=15000;
-        const bool request=packCenter && (plainAfw || (native && !enabled));
+        const int center=cheeky_center::current.load(std::memory_order_relaxed);
+        const bool request=cfg.foveated && cfg.autoCenterMotion && model.pack(center) &&
+                           (plainAfw || (native && !enabled));
+        if (plainAfw && cfg.foveated && gridInput) {
+            afw_crop_grid::Fit fit;
+            const float pct=afw_crop_grid::proportion.load(std::memory_order_relaxed);
+            if (afw_crop_grid::align(view.data,gridInput,pct,fit)) {
+                static std::atomic<bool> noted{false};
+                if (!noted.exchange(true))logf("ADDONS: AFW matched fixed center crop %u -> %u at %.3f. Stereo grid %.4f -> %.4f px, left %+d right %+d",
+                    gridInput,width,pct,fit.before,fit.after,fit.x[0],fit.x[1]);
+            }
+        }
         token=cheeky_motion::begin(beginHostAfw,view.data,request,packed,plainAfw);
+        if(token && cfg.foveated)follow.apply(center,model,params);
         if(request && token){
             static std::atomic<bool> noted{false};
             if(!noted.exchange(true))logf("ADDONS: Cheeky center-motion request: %s",packed?"accepted; see private SR creates for actual packing":"legacy companion, projection only");
         }
         if(native && !enabled)(token ? nNativeBegun : nNativeRefused).fetch_add(1,std::memory_order_relaxed);
     }
-    ~AfwEvaluationScope() { if(token)endHostAfw(token); }
+    ~AfwEvaluationScope() { if(token){follow.restore();endHostAfw(token);} }
 };
 static void start(const wchar_t *dir) {
+    cheeky_center::current=cheeky_center::unknown;
     wchar_t ini[MAX_PATH]; swprintf(ini, MAX_PATH, L"%ls\\gotvr.ini", dir); cfg.read(ini);
     wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
     if (wchar_t *p = wcsrchr(exe, L'\\')) *p = 0;
     wchar_t host[MAX_PATH]; swprintf(host, MAX_PATH, L"%ls\\CheekyFoveatedDLSS\\CheekyFoveatedDLSSHost.dll", exe);
     cheeky = GetModuleHandleW(L"CheekyFoveatedDLSSHost.dll");
+    struct BootSpan {
+        ULONGLONG start; const char* path;
+        ~BootSpan(){logf("ADDONS: startup %llu ms (%s)",(unsigned long long)(GetTickCount64()-start),path);}
+    } span{GetTickCount64(),cheeky?"external Cheeky host":g_cfg.xr==4 && !g_playFlat?"direct VR adapter":"flat host"};
     if(g_cfg.xr==4 && !g_playFlat && !cheeky) {
         // Starting the runtime immediately intercepts NGX and Streamline,
         // using its own saved Enabled value. The first Present is too late
@@ -103,6 +123,13 @@ static void start(const wchar_t *dir) {
         endHostAfw=(CheekyEndHostAfwV1)GetProcAddress(runtime,"CheekyRuntime_EndHostAfwV1");
     }
     logf("ADDONS: exact-evaluation AFW projection extension %s",beginHostAfw && endHostAfw ? "available" : "not installed");
+    // The first private feature can precede the periodic status poll.
+    if(command && snapshot && cfg.foveated) {
+        char state[32768]{};
+        const bool ok=snapshot(state,sizeof state);
+        cheeky_center::current=cheeky_center::setting(ok?state:nullptr);
+        afw_crop_grid::proportion=afw_crop_grid::parse(ok?state:nullptr);
+    }
     ready.store(command != nullptr, std::memory_order_release);
 }
 static void graphicsFrame(void* device,void* queue) {
@@ -165,14 +192,25 @@ static void tick(bool (*afwActive)()=nullptr) {
         char message[200]; snprintf(message, sizeof message, "1\n190022201\nset\nEnabled=%s\nFgEnabled=false%s", cfg.foveated ? "true" : "false",
             cfg.border < 0 ? "" : cfg.border ? "\nAlignmentBorder=true" : "\nAlignmentBorder=false");
         sent = command(message);
+        // A saved disabled companion becomes active synchronously on Set.
+        // Refresh that case now, before its first private SR evaluation.
+        if(sent && cfg.foveated && cheeky_center::current==cheeky_center::disabled) {
+            char state[32768]{};
+            if(snapshot(state,sizeof state)) {
+                cheeky_center::current=cheeky_center::setting(state);
+                afw_crop_grid::proportion=afw_crop_grid::parse(state);
+            }
+        }
         logf("ADDONS: Cheeky foveated DLSS %s (all render modes), its separate FG off%s: request %s", cfg.foveated ? "on" : "off",
             cfg.border < 0 ? ", red alignment border as Cheeky has it (foveated_dlss_border -1)" : cfg.border ? ", red alignment border ON (foveated_dlss_border 1)" : ", red alignment border off (foveated_dlss_border 0)",
             sent ? "accepted" : "not ready");
     } else {
         char state[32768] = {};
         const bool ok=snapshot(state, sizeof state);
+        afw_crop_grid::proportion=afw_crop_grid::parse(ok?state:nullptr);
         afwPerViewAt.store(ok && cheeky_motion::perViewAfw(state) ? now : 0,std::memory_order_relaxed);
         if (ok) {
+            cheeky_center::current=cheeky_center::setting(state);
             // Record the actual snapshot for diagnosis; acceptance alone is not evidence of DLSS interception.
             publishStatus(state,acknowledged && afwActive && afwActive());
             const char *applied = strstr(state, "\"applied_request\"");
@@ -181,6 +219,8 @@ static void tick(bool (*afwActive)()=nullptr) {
                 // What Cheeky actually runs with (its snapshot's settings), so a border / box test can be read from gotvr.log alone.
                 auto val = [&](const char *key, char *out, size_t n) { out[0] = 0; char pat[64]; snprintf(pat, sizeof pat, "\"%s\":", key); const char *p = strstr(state, pat); if (!p) return;
                     p += strlen(pat); size_t i = 0; while (*p && *p != ',' && *p != '}' && i + 1 < n) out[i++] = *p++; out[i] = 0; };
+                char cp[16]; val("CenterPreset", cp, sizeof cp);
+                logf("ADDONS: Cheeky CenterPreset %s (0 follows the overall DLSS hint)",cp[0]?cp:"unknown");
                 char en[16], ab[16], w[24], h[24], ps[24]; val("Enabled", en, sizeof en); val("AlignmentBorder", ab, sizeof ab); val("Width", w, sizeof w); val("Height", h, sizeof h); val("PeripheralDlaaScale", ps, sizeof ps);
                 logf("ADDONS: Cheeky settings applied; interception details in cheeky-status.json | Cheeky runs with: Enabled %s, red alignment border %s, sharp box %s x %s of the image, edge resolution %s",
                     en[0] ? en : "?", ab[0] ? ab : "?", w[0] ? w : "?", h[0] ? h : "?", ps[0] ? ps : "?");

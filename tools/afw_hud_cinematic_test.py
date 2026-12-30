@@ -33,7 +33,7 @@ aspect=between('static float theatreAspect(', 'static void prepareSparkProjectio
 view=between('static bool fullUiView(', 'struct LeadRec')
 cinema=between('            how = "FULL VIEW (cinematic)";','        } else {\n            if (uiFlags & GV_UI_ACTIVITY)')
 menu=between('    if (!theatre) qPlaced = false;','        const bool fitted=obsScreen.matches')
-grid=between('                    const bool matched=r3m3 && g_afwMatchGrid','                    if (afw::warp(c, ring, e, A, B, shaderDst')
+grid=between('                    const auto *leftLens=(const float*)&v[0].fov','                    if (afw::warp(c, ring, e, A, B, shaderDst')
 assert 'memcpy(shown[e].fov, afw::trace[e].dfov, 16)' in host
 assert 'x.fovB,warpFov,layerView' in host
 assert host.index('XrView uiDisplayViews[2]={v[0],v[1]}')<host.index('if (views && g_symFov) symF(v);')
@@ -41,7 +41,9 @@ t=r'''
 #include <openxr/openxr.h>
 #include "afw_hud.h"
 #include "afw_source_view.h"
+#include "afw_grid.h"
 #include "afw_nasal.h"
+#include "afw_visibility_xr.h"
 #include "uiquad.h"
 #include "spectator_view.h"
 #include <chrono>
@@ -85,12 +87,13 @@ static Q quat(XrQuaternionf q){return {q.x,q.y,q.z,q.w};}
 static V3 vec(XrVector3f v){return {v.x,v.y,v.z};}
 static constexpr float rad=3.141592653589793f/180.f;
 namespace afw { static bool psoR3Guard=true; }
+static afw::visibility::Provider afwLens;
 namespace spectator_host {
     static struct {bool view=true;} connection;
     static struct {bool native=true;bool single()const{return native;}} req;
 }
 static bool afwHandoffAllowed(){return true;}
-static void viewsFor(float cant,float yaw,bool negate,int source,bool common,bool mismatch=false,int block=0){
+static void viewsFor(float cant,float yaw,bool negate,int source,bool common,bool mismatch=false,int block=0,bool reflected=false){
     XrView v[2]{};
     Q head{0,sinf(yaw/2),0,cosf(yaw/2)};
     for(int e=0;e<2;e++){
@@ -102,13 +105,15 @@ static void viewsFor(float cant,float yaw,bool negate,int source,bool common,boo
         a.pose.position={p.x+.34f,p.y+1.67f,p.z-.21f};
         a.fov={(e?-40:-54)*rad,(e?54:40)*rad,44*rad,-55*rad};
         uiDisplayViews[e]=a;
-        const float packed[4]={-1.15f,1.15f,1.06f,-1.07f};
+        const float packed[4]={reflected?(e?-50.75f:-57.f)*rad:-1.15f,
+                              reflected?(e?57.f:50.75f)*rad:1.15f,1.06f,-1.07f};
         memcpy(shown[e].imgFov,packed,16);
         memcpy(shown[e].fov,packed,16);
         shown[e].flags=0;
     }
     const int e=1-source;
     auto& best=shown[e];auto& sa=shown[source];
+    const u32 flA=reflected?GV_SLOT_AFW_VIEW_GRID:0u,flB=flA;
     if(mismatch)best.imgFov[1]-=.003f;
     const bool views=true,r3m3=true,g_afwMatchGrid=common,g_afwCopyOwn=true,late=false,hsp=false;
     const u32 texW=2274,texH=2432;struct {u32 w,h;}h{texW,texH};
@@ -128,6 +133,8 @@ static void viewsFor(float cant,float yaw,bool negate,int source,bool common,boo
                          {p.position.x,p.position.y,p.position.z}};
 ''' + grid + r'''
     assert(matched==(common&&!mismatch));
+    if(matched)assert(!memcmp(warpFov,best.imgFov,16));
+    else assert(!memcmp(warpFov,&v[e].fov,16));
     if(matched && !block)assert(e ? nasal<0 : nasal>0);
     else assert(!nasal);
     memcpy(shown[e].fov,warpFov,16);
@@ -311,6 +318,10 @@ int main(){
         for(int source:{0,1})for(int block:{0,1,2,3}){
             viewsFor(cant,yaw,i&1,source,true,false,block);
             assert(equal(left,render(true)));
+            if(!cant)for(bool changed:{false,true}){
+                viewsFor(cant,yaw,i&1,source,true,changed,block,true);
+                assert(equal(left,render(true)));
+            }
         }
         viewsFor(cant,yaw,i&1,0,true);
         assert(equal(base,render(true,true,false)));

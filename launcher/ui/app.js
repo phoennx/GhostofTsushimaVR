@@ -42,6 +42,10 @@
   const lc=s=>String(s||'').toLowerCase();
   function val(file,section,key){const d=iniData[file];if(!d?.exists)return undefined;const e=d.entries.find(x=>lc(x.section)===lc(section)&&lc(x.key)===lc(key));return e?e.value:undefined;}
   const fileOk=f=>!!iniData[f]?.exists;
+  // A fresh Cheeky package can have no INI until its first run. Only the center
+  // preset may create it on Save. A failed inspection has no resolved path.
+  const canCreateCenter=def=>def.id==='cheeky_center_preset'&&fileOk('gotvr')&&
+    iniData.cheeky?.exists===false&&!!iniData.cheeky.path&&cheekyOn()&&!comps.cheeky.settings;
   function ofxrTargets(){
     const t=[];for(const f of ['ofxr','ofxr-profile'])if(fileOk(f))t.push({file:f,section:'ofxr',key:'triple_frame_gen'});
     if(fileOk('ofxr-host')){t.push({file:'ofxr-host',section:'ofxr',key:'triple_frame_gen'});
@@ -51,12 +55,13 @@
   function readSetting(def){
     if(def.composite==='ofxr_triple'){const t=ofxrTargets()[0];return t?(val(t.file,t.section,t.key)??'0'):undefined;}
     let v=val(def.file,def.section,def.key);
+    if(v===undefined&&def.id==='cheeky_center_preset'&&!fileOk('cheeky'))v=def.fallback;
     if(v===undefined&&def.id==='environment_collisions'&&fileOk(def.file)){
       const legacy=['hand_collisions','weapon_collisions'].map(key=>val(def.file,def.section,key)).filter(x=>x!==undefined);
       if(legacy.length)v=legacy.some(x=>Number.parseInt(x,10)>0)?'1':'0';
     }
     if(v===undefined&&def.file==='gotvr'&&!fileOk('gotvr'))v=owner[def.key];
-    if(v===undefined&&(def.id==='dlss_latest_override'||def.id==='vr_ambient_occlusion')&&!fileOk('gotvr'))v=def.fallback;
+    if(v===undefined&&(def.id==='dlss_latest_override'||def.id==='vr_ambient_occlusion'||def.id==='combat_style'||def.id==='failed_defense_protection'||def.id==='afw_preset'||def.id==='hud_menu_mips')&&!fileOk('gotvr'))v=def.fallback;
     if(v===undefined&&fileOk(def.file)){inherited.add(def.id);v=def.fallback;}
     if(def.aliases&&Object.hasOwn(def.aliases,lc(v)))v=def.aliases[lc(v)];
     // INI enum values are case-insensitive to the mod. Match the UI's option
@@ -142,6 +147,7 @@
         if(UPSCALING_KEYS.some(k=>Object.hasOwn(edits,k)))for(const k of UPSCALING_KEYS)edits[k]=draft[k];
         saved=buildSaved(edits.play_mode);draft={...saved,...edits};render();
       }
+      return true;
     }catch{/* A transient read error must not replace live values with defaults. */}
     finally{settingsReading=false;}
   }
@@ -159,7 +165,7 @@
         stored!==undefined&&!same(stored,b)&&(editUpscaler||(adoptNative&&lc(stored)!=='game'));
       if(b===undefined||b===''||(same(a,b,def.id)&&!sync))continue;
       if(def.composite==='ofxr_triple'){for(const t of ofxrTargets())if(val(t.file,t.section,t.key)!==b)out.push({...t,value:b,id:def.id});continue;}
-      if(!fileOk(def.file))continue;
+      if(!fileOk(def.file)&&!canCreateCenter(def))continue;
       out.push({file:def.file,section:def.section,key:def.key,value:b,id:def.id});
     }
     if(draft.play_mode!==saved.play_mode&&draft.play_mode)out.push({file:'gotvr',section:'gotvr',key:'play_mode',value:draft.play_mode,id:'play_mode'});
@@ -184,7 +190,14 @@
     const basis=stepBasis();
     if(!basis)return side+' × '+side;
     const longest=Math.max(...basis);
-    return basis.map(n=>n===longest?side:Math.max(512,Math.round(side*n/(2*longest))*2)).join(' × ');
+    // Keep the automatic label consistent with StepAspect::size. Custom
+    // dimensions are displayed separately and are always used verbatim.
+    const aligned=side%8===0&&lc(draft.play_mode)!=='flat'&&
+      (draft.mode==='afw'||(draft.mode==='custom'&&draft.xr==='4'&&draft.vr_same_frame==='0'&&draft.vr_afw==='1'));
+    return basis.map(n=>{
+      const even=Math.max(512,Math.round(side*n/(2*longest))*2);
+      return n===longest?side:aligned?Math.ceil(even/8)*8:even;
+    }).join(' × ');
   }
   function resolutionField(select,disabled){
     const basis=headset()?.lens||headset()?.panel;
@@ -217,7 +230,8 @@
     const cur=draft[def.id];
     if(def.dynamicOptions==='resolution')return resolutionOptions(cur);
     if(def.dynamicOptions==='refresh')return refreshOptions(cur);
-    const o=[...(def.options||[])];if(cur&&!o.some(([v])=>same(v,cur)))o.push([cur,cur+(def.file==='game'?' · from your game settings':' · from your INI')]);return o;
+    const o=typeof def.dynamicOptions==='function'?def.dynamicOptions(draft,def.options):[...(def.options||[])];
+    if(cur&&!o.some(([v])=>same(v,cur)))o.push([cur,cur+(def.file==='game'?' · from your game settings':' · from your INI')]);return o;
   }
 
   // ---------------------------------------------------------------- small UI helpers
@@ -307,7 +321,7 @@
   function sel(id,items,value,disabled=false){return `<select id="f-${id}" data-key="${id}" ${disabled?'disabled':''}>${opts(items,value)}</select>`;}
   function field(id,label,items,value,help='',disabled=false){return `<div class="field"><label for="f-${id}">${label}</label>${sel(id,items,value,disabled)}${help?`<small>${help}</small>`:''}</div>`;}
   function input(def,extraDisabled=false){
-    const lock=lockOf(def),shown=lock&&def.showsWhenLocked?def.showsWhenLocked(ctx()):null,v=def.id==='render_size'&&customSizeOn(draft)?'custom':shown??handValue(def.id)??'',dis=!!busy||!!lock||extraDisabled||(def.file&&!fileOk(def.file)&&!def.composite)||(def.composite&&!ofxrTargets().length);
+    const lock=lockOf(def),shown=lock&&def.showsWhenLocked?def.showsWhenLocked(ctx()):null,v=def.id==='render_size'&&customSizeOn(draft)?'custom':shown??handValue(def.id)??'',dis=!!busy||!!lock||extraDisabled||(def.file&&!fileOk(def.file)&&!def.composite&&!canCreateCenter(def))||(def.composite&&!ofxrTargets().length);
     if(def.id==='render_size')return resolutionField(sel(def.id,optionsOf(def),v,dis),dis);
     if(def.type==='select')return sel(def.id,optionsOf(def),v,dis);
     if(def.type==='display')return `<span class="num"><input type="text" id="f-${def.id}" value="${esc(shownValue(def,v))}" disabled></span>`;   // shown only, never written
@@ -458,6 +472,14 @@
   };
   const releaseErrors = {};
 
+  function ofxrWarning() {
+    if(!ofxrOn())return '';
+    if(comps.ofxr.steamAboveMedium || comps.ofxr.launcherAboveMedium || probeRes?.ofxrDiscovery==='restricted')
+      return 'OpenXR can ignore OFXR when running as administrator. Close Steam and the launcher, then start both and the game normally.';
+    if(['missing','path'].includes(probeRes?.ofxrDiscovery))
+      return 'OFXR files are installed, but the headset check could not find the OpenXR layer. Check the OFXR installation and run Steam and the game without administrator privileges.';
+    return '';
+  }
   function companionState(id) {
     const c = comps?.[id];
     if (!c) return 'Checking installation';
@@ -498,6 +520,7 @@
     return `<section class="update-card companion" id="companion-${id}" tabindex="-1" aria-labelledby="heading-${id}">
       <div class="companion-heading"><h2 id="heading-${id}">${info.name}</h2><span class="status">${esc(companionState(id))}</span></div>
       <p>${info.what}</p>
+      ${id==='ofxr' && ofxrWarning()?'<p role="status">'+esc(ofxrWarning())+'</p>':''}
       <div class="update-actions">${installed && !listedCurrent?'<button class="install-done" disabled>Installed</button>':''}
         ${id==='ofxr' && c?.manualReady && !installed ? `<button class="primary" data-action="ofxr-manual" ${running||pending?'disabled':''}>Use my installed OFXR</button>` : ''}
         ${!result || installed || result.warning || releaseErrors[id] ? lookup : ''}
@@ -622,16 +645,16 @@
     const byFile={};for(const p of edits)(byFile[p.file]??=[]).push({section:p.section,key:p.key,value:p.value});
     const blocked=Object.keys(byFile).find(f=>rawChanges(f).length);
     if(blocked){modal('Unsaved edits in All INI files',`<p>${esc(FILE_LABEL[blocked])} also has unsaved edits under Settings → All INI files. Save or discard those first.</p>`);return false;}
-    const done=[];
+    const done=[],hasPreviousIni=Object.keys(byFile).some(f=>f!=='game'&&fileOk(f));
     try{
       // A saved DLSS/FSR choice also updates its native startup values. Save
       // ordinary game graphics first so their revision is not made stale by it.
       await withBusy('Saving…',async()=>{for(const f of Object.keys(byFile).sort((a,b)=>a==='game'?-1:b==='game'?1:0)){
-        const r=await N.call('saveIni',{id:f,changes:byFile[f],revision:iniData[f].revision,graphicsRevision:iniData.game?.revision});
+        const r=await N.call('saveIni',{id:f,changes:byFile[f],revision:iniData[f].revision??'',graphicsRevision:iniData.game?.revision});
         if(r?.file)iniData[f]=r.file;done.push(f);
       }await loadSettingsFiles();});render();
       const n=Object.values(byFile).reduce((a,c)=>a+c.length,0);
-      notify(`Saved ${n} value${n>1?'s':''} to ${done.map(f=>FILE_LABEL[f]).join(', ')}. ${done.includes('game')?'The previous game graphics values were backed up in %LOCALAPPDATA%\\GoTVR\\Launcher\\backups. ':''}${done.some(f=>f!=='game')?'Each previous INI was kept as a backup beside it.':''}`);
+      notify(`Saved ${n} value${n>1?'s':''} to ${done.map(f=>FILE_LABEL[f]).join(', ')}. ${done.includes('game')?'The previous game graphics values were backed up in %LOCALAPPDATA%\\GoTVR\\Launcher\\backups. ':''}${hasPreviousIni?'Each previous INI was kept as a backup beside it.':''}`);
       return true;
     }catch(e){
       const savedNote=done.length?`<p>Already saved: ${done.map(f=>esc(FILE_LABEL[f])).join(', ')}.</p>`:'';
@@ -768,15 +791,63 @@
       await useFolder(r.dir);
     }catch(e){failModal('Folder not chosen',e);}
   }
+  // The automatic guide needs a selected profile. Don't consume its one
+  // appearance on the setup screen, where a style can't yet be saved.
+  function firstSteps(freshInstall=false){
+    if(!installed() || !window.GOTVR_GUIDE)return;
+    const payload=inst.payload;
+    // The single-file launcher unpacks by package hash, even for equal-size
+    // updates. Folder builds keep the existing payload fingerprint.
+    const hash=payload?.dir?.match(/[\\/]package[\\/]([a-f0-9]{16})[\\/]payload[\\/]?$/i)?.[1];
+    const signature=hash||(payload?.files||[]).map(f=>f.path+':'+f.size).sort().join('|');
+    const style=def('combat_style'),timing=def('vr_combat_difficulty'),file=iniData.gotvr;
+    const initialStyle=saved[style.id],initialTiming=saved[timing.id];
+    // Save the chosen keys together against the revision the player saw.
+    window.GOTVR_GUIDE.maybeShow(signature, {
+      value:initialStyle, options:style.options, writable:!!file?.exists,
+      timing:{value:initialTiming, options:timing.options},
+      async save(value,difficulty){
+        const edits=[[style,value,initialStyle],[timing,difficulty,initialTiming]]
+          .filter(([,next,previous])=>next!==previous);
+        if(!edits.length)return;
+        if(!file?.exists || edits.some(([field,next])=>!field.options.some(([v])=>v===next)))
+          throw Error('Choose a listed combat option.');
+        if(file.path!==iniData.gotvr?.path || file.revision!==iniData.gotvr?.revision ||
+           rawChanges(style.file).length || [style,timing].some(field=>draft[field.id]!==saved[field.id]))
+          throw Error('Your settings changed. Skip this step and choose your combat settings in Settings.');
+        const changes=edits.map(([{section,key},value])=>({section,key,value}));
+        await withBusy('Saving combat settings…',async()=>{
+          const result=await N.call('saveIni',{id:style.file,revision:file.revision,changes});
+          if(!result?.file?.exists)throw Error('Could not verify the saved combat settings.');
+          iniData[style.file]=result.file;
+          for(const [field] of edits){
+            inherited.delete(field.id);
+            saved[field.id]=draft[field.id]=readSetting(field);
+          }
+          if(edits.some(([field,next])=>saved[field.id]!==next))
+            throw Error('The saved combat settings do not match your choices.');
+        });
+      }
+    },freshInstall);
+  }
+  function pendingSettings(){
+    if(!installed() || !(dirty() || Object.keys(iniData).some(id=>rawChanges(id).length)))return false;
+    modal('Save your settings first','<p>Save or discard your unsaved edits before installing or switching game folders.</p>');
+    return true;
+  }
   async function useFolder(dir){
-    try{const r=await N.call('useFolder',{dir});inst={...inst,...r};comps=null;rtScan=null;det=null;iniList=null;iniData={};rawDraft={};if(installed())await loadSettingsFiles(false);render();loadDetections();}
+    if(pendingSettings())return;
+    try{const r=await N.call('useFolder',{dir});inst={...inst,...r};comps=null;rtScan=null;det=null;iniList=null;iniData={};rawDraft={};if(installed())await loadSettingsFiles(false);render();loadDetections();firstSteps();}
     catch(e){failModal('Folder not used',e);}
   }
   async function install(){
     try{
+      if(pendingSettings())return;
+      const firstInstall=!installed(), beforeProfile=profileDir();
       const r=await withBusy('Installing…',()=>N.call('install'));
       await refresh();loadDetections();
       const changed=r.files.filter(f=>!f.unchanged).length;
+      $('#dialog').addEventListener('close',()=>firstSteps(firstInstall||r.ini==='created'||profileDir()!==beforeProfile),{once:true});
       modal('GoTVR is installed',`<dl class="facts"><dt>Game folder</dt><dd>${esc(r.dir)}</dd><dt>Files</dt><dd>${changed} written${r.files.length-changed?`, ${r.files.length-changed} already identical`:''}</dd><dt>Settings</dt><dd>${r.ini==='created'?'gotvr.ini created from the owner profile':'Your existing gotvr.ini was kept unchanged'}</dd>${r.backupDir?`<dt>Backups</dt><dd>${esc(r.backupDir)}</dd>`:''}</dl>`,'Continue to Play',()=>{location.hash='play';go();});
       render();
     }catch(e){failModal('Not installed',e);try{await refresh();}catch{}render();}
@@ -798,6 +869,9 @@
   function play(){
     const d=draft, experience=String(d.play_mode||'vr').toLowerCase();
     const flat=experience==='flat', third=experience==='vr_third';
+    const afwDef=def('afw_preset'), afwLock=lockOf(afwDef);
+    const presetDisabled=!!afwLock || !!busy || !fileOk('gotvr');
+    const presetKnown=afwDef.options.some(([v])=>v===d.afw_preset);
     return `
     <section class="hero" aria-label="Castle Shimura. Ghost of Tsushima concept art by Ian Jun Wei Chiew."><div class="hero-copy"><div class="eyebrow">VR MOD · DIRECTOR’S CUT</div><h1><span>GHOST OF</span>TSUSHIMA</h1><p class="subhead">${flat?'Play on your monitor.':third?'Third person, in VR.':'First person, in VR.'}</p><button class="primary play-button" data-action="launch" ${busy||inst?.gameRunning?'disabled':''}>${busy?esc(busy):inst?.gameRunning?'Game is running':dirty()?'Save & play':flat?'Play on flat screen':'Play in VR'} <span>↗</span></button><span class="play-caption">${flat?'Flat':third?'Virtual Reality (Third Person)':'Virtual Reality'} &nbsp; / &nbsp; ${flat?'Original game controls':esc(saved.mode==='custom'&&d.mode==='custom'?'Custom rendering':modes[d.mode].label)}${headset()&&!flat?' &nbsp; / &nbsp; '+esc(headset().name):''}</span></div></section>
     <div class="body-content"><div class="section-heading"><div><h2>Quick settings</h2></div><button class="link-button" data-action="settings">All settings ↗</button></div>
@@ -810,8 +884,15 @@
       </div>
       <small>${flat?'VR choices are kept for your next VR session.':third?'Start behind Jin. Use your VR controllers or a gamepad.':'Motion controls and headset tracking.'}</small>
     </div>
-    ${field('mode','VR rendering',modeItems(),d.mode,d.mode==='afw'?'Experimental · visual artifacts may occur.':d.mode==='custom'?'Your INI uses a combination outside these presets. It is kept unless you pick one.':'How the two eye images are drawn.',flat)}
     ${headsetField(det&&headsetChoice()==='auto'?esc(det.evidence):'Controls and resolution steps follow it.')}
+    ${field('mode','VR rendering',modeItems(),d.mode,d.mode==='afw'?'Experimental · visual artifacts may occur.':d.mode==='custom'?'Your INI uses a combination outside these presets. It is kept unless you pick one.':'How the two eye images are drawn.',flat)}
+    <div class="field afw-choices">
+      <span class="afw-label" id="afw-choice-label">AFW preset</span>
+      <div class="segmented" role="group" aria-labelledby="afw-choice-label" aria-describedby="help-afw_preset">
+        ${afwDef.options.map(([v,name])=>`<button type="button" data-afw-preset="${v}" aria-pressed="${d.afw_preset===v}" ${presetDisabled?'disabled':''}>${name}</button>`).join('')}
+      </div>
+      <small id="help-afw_preset">${afwLock?'Select AFW under VR rendering to use a preset.':!presetKnown?'Custom INI value · '+esc(d.afw_preset):'SDR and HDR · Applies on next launch.'}</small>
+    </div>
     <div class="field"><label for="f-render_size">Resolution · per eye</label>${input(def('render_size'),flat)}<small>${headset()?.panel?`Steps of the ${esc(headset().name)} panel (${headset().panel.join(' × ')} per eye).`:'Choose your headset for its own steps.'}</small></div>
     ${field('quick_dlss','Upscaling',[['off','Off · use TAA'],...def('dlss_quality').options.map(([v,l])=>['dlss:'+v,'DLSS · '+l]),...def('fsr_quality').options.map(([v,l])=>['fsr:'+v,'FSR · '+l])],d.vr_aa==='FSR'?'fsr:'+(d.fsr_quality||'quality'):d.vr_aa==='TAA'?'off':'dlss:'+d.dlss_quality,desktopUpscalingNote()||'DLSS needs an NVIDIA RTX card; FSR runs on every card.',flat)}
     <div class="field"><label for="f-vr_runtime">OpenXR runtime</label>${input(def('vr_runtime'),flat)}<small>For this game only.</small></div>
@@ -819,7 +900,8 @@
     ${d.vr_runtime==='custom'&&!flat?'<p class="note">Custom runtime selected. Add its manifest under <a class="inline-link" href="#settings" data-system>Settings → System</a>.</p>':''}
     <details class="addons"><summary>Frame generation and foveated DLSS <small>OFXR &amp; CheekyDLSS · optional</small></summary><div class="addon-grid">
     <section class="addon-card"><h3>OFXR <span class="status">${esc(companionState('ofxr'))}</span></h3>
-      <p>Frame generation for native stereo.</p><label class="eyebrow" for="f-vr_frame_generation">Frame generation</label>
+      <p>Frame generation for native stereo.</p>
+      ${ofxrWarning()?'<p role="status">'+esc(ofxrWarning())+'</p>':''}<label class="eyebrow" for="f-vr_frame_generation">Frame generation</label>
       ${comps&&!ofxrOn()?companionLink('ofxr',comps.ofxr?.manualReady?'Set up detected OFXR':'Get OFXR Bridge','vr_frame_generation'):
         input(def('vr_frame_generation'),flat||!comps)}
       ${ofxrOn()?`<label class="eyebrow" for="f-ofxr_multiplier">Multiplier</label>${input(def('ofxr_multiplier'),flat)}
@@ -845,7 +927,7 @@
     if(s.calibration)notes.push('your calibration · change with care');
     if(inherited.has(s.id)&&!s.pending&&s.file==='game')notes.push('not in your game settings yet');
     else if(inherited.has(s.id)&&!s.pending)notes.push(`not in your INI yet${s.fallback!==undefined?`: the mod's built-in value is ${s.fallback}`:''}`);
-    if(missing)notes.push(`${FILE_LABEL[s.file]||'its file'} not found`);
+    if(missing)notes.push(canCreateCenter(s)?'Saving a center preset will create this file.':`${FILE_LABEL[s.file]||'its file'} not found`);
     return `<div class="setting-row"><div><label for="f-${s.id}">${s.label}</label><p id="help-${s.id}">${s.help}</p>${lock?`<p class="lock-note">${esc(lock)}</p>`:''}${warn?`<p class="lock-note">${esc(warn)}</p>`:''}<span class="key">${esc(where)}${notes.length?` <span class="inherited">· ${esc(notes.join(' · '))}</span>`:''}</span></div>${input(s)}</div>`;
   }
   function rowsHtml(rows){
@@ -890,7 +972,7 @@
     const jobs=Object.entries(window.GOTVR_BUTTON_JOBS).map(([k,j])=>`<div class="control-row"><p><kbd>${esc(sc.labels[k])}</kbd></p><p>${esc(j)}</p></div>`).join('')+`<div class="control-row"><p><kbd>${esc(sc.labels.LSC)}</kbd> + <kbd>${esc(sc.labels.RSC)}</kbd></p><p>Ghost Stance (when the meter is full)</p></div>`;
     const beyond=headsetId()==='beyond2';
     const selector=beyond?field('beyondControllers','Paired SteamVR controllers',[['auto','Automatic (last Beyond session)'],['index','Valve Index controllers'],['vive','HTC Vive wands']],pref('beyondControllers','auto')):'';
-    const sections=window.GOTVR_CONTROLS.map(sec=>`<details class="addons guide" ${sec.id==='basics'?'open':''}><summary>${esc(sec.title)} <small>${sec.items.length} ${sec.items.length===1?'move':'moves'}</small></summary>${sec.intro?`<p class="guide-intro">${esc(sec.intro)}</p>`:''}${sec.items.map(([t,d])=>{const st=/^Pause menu by button hold/.test(t)?` <span class="badge">${(draft.menu_gesture||'0')==='1'?'ON IN YOUR INI':'OFF'}</span>`:'';return `<div class="control-row guide-row"><p><b>${esc(t)}</b>${st}</p><p>${fill(d,sc)}</p></div>`;}).join('')}</details>`).join('');
+    const sections=window.GOTVR_CONTROLS.map(sec=>`<details class="addons guide" ${sec.id==='basics'?'open':''}><summary>${esc(sec.title)} <small>${sec.items.length} ${sec.items.length===1?'move':'moves'}</small></summary>${sec.intro?`<p class="guide-intro">${esc(sec.intro)}</p>`:''}${sec.items.map(([t,d,key])=>{const opt=key||(/^Pause menu by button hold/.test(t)?'menu_gesture':''),o=opt&&def(opt),st=o?` <span class="badge">${(draft[opt]||'0')!=='1'||lockOf(o)?'OFF':o.fallback==='1'&&val(o.file,o.section,o.key)===undefined?'ON BY DEFAULT':'ON IN YOUR INI'}</span>`:'';return `<div class="control-row guide-row"><p><b>${esc(t)}</b>${st}</p><p>${fill(d,sc)}</p></div>`;}).join('')}</details>`).join('');
     return header('','Controls','Every control, shown with the buttons of your headset.')+`<div class="page-body"><div class="toolbar">${headsetField('')}${selector}<span class="badge">${esc(sc.name.toUpperCase())}</span>${headsetChoice()==='auto'&&det?`<span class="badge" title="${esc(det.evidence)}">DETECTED</span>`:''}</div>
       ${steamFrameWarning()}
       ${h?'':'<p class="note">No headset detected yet. Showing the Meta Touch layout; choose your headset above.</p>'}
@@ -1042,6 +1124,13 @@
     if(e.target.id==='search'){query=e.target.value;$('#setting-rows').innerHTML=settingRows();$$('[data-category]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.category===category&&(!query||category===RAW))));}});
   document.addEventListener('click',e=>{const el=e.target.closest('button,a');if(!el)return;
     if(el.dataset.experience){change('play_mode',el.dataset.experience);return;}
+    if(el.dataset.afwPreset){
+      const preset=el.dataset.afwPreset, setting=def('afw_preset');
+      if(busy || !fileOk('gotvr') || lockOf(setting) || !setting.options.some(([key])=>key===preset))return;
+      change('afw_preset',preset);
+      document.querySelector(`[data-afw-preset="${preset}"]`)?.focus({preventScroll:true});
+      return;
+    }
     if(el.dataset.category){category=el.dataset.category;query='';render();window.scrollTo(0,0);if(category===RAW)openRaw();return;}
     if(el.dataset.ini){iniId=el.dataset.ini;if(!iniData[iniId]?.entries)openRaw(iniId);else render();return;}
     if(el.hasAttribute('data-system')){category='System';query='';}
@@ -1113,11 +1202,16 @@
   (async()=>{
     try{await refresh();}catch(e){bootError=e.message;}
     booting=false;go();
-    // First start of this launcher build (a new install or an update): the three-page walkthrough (guide.js). Keyed by the mod files it carries.
-    window.GOTVR_GUIDE?.maybeShow((inst?.payload?.files||[]).map(f=>f.path+':'+f.size).join('|'));
+    firstSteps();
     checkUpdate(false);   // one request to GitHub for the newest release's description; nothing is downloaded until you ask
     await loadDetections();
-    // Watch for a headset being plugged in / switched (read-only, every 5 s while the window is visible).
-    setInterval(()=>{syncSettings();if(inst?.installation?.dir&&!document.hidden&&!probing)detectNow(true);},5000);
+    // The settings snapshot also reports game/host exit. Leave automatic
+    // device and process enumeration idle during play. Manual rescan and
+    // pre-launch discovery are independent of this timer.
+    setInterval(async()=>{
+      const current=await syncSettings();
+      if(inst?.installation?.dir && !document.hidden && !probing && !preparingLaunch &&
+         !settingsReading && (!installed() || (current && !inst.gameRunning)))await detectNow(true);
+    },5000);
   })();
 })();

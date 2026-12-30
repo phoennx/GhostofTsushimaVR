@@ -31,7 +31,9 @@ static void configure(bool on) {
     // A wounded NPC can receive ordinary actor blood without any cuts.
     // Keep all native calls gated by the same verified game image.
     ready=death_fx::verify(mem,(Address)g_base,layout,spray,paint);
-    woundReady=ready && (spray || paint);
+    // Only use the paired world-space fallback without an active native spray.
+    // It still requires the verified joint lookup and blood preference.
+    woundReady=ready;
     if(!on){
         part_view::reset();
         logf("CRAWL: cuts off, native spray %d paint %d, blood checked at contact",
@@ -99,6 +101,22 @@ static void outcome(int i,u32 gen,u64 pass,const char* why,const Receipt& r,cons
          death_fx::regionName(m.nearest),m.nearestLimit,m.nearestOffset,m.nearestCheck,
          r.body.depth,death_fx::regionName(m.part),int(r.perfectCounter));
 }
+// Game-thread only. The native path commits once. Split meshes wait for a
+// real submitted child draw. Nothing runs per eye, speculative cut or corpse.
+struct Accent {
+    Victim victim{};
+    u64 pass=0,at=0;
+    Address model=0,emitter=0;
+    int slot=-1;
+    death_fx::Part part=death_fx::Part::None;
+    bool standoff=false,burst=false;
+    unsigned hands=0;
+    long seq[2]{};
+    u64 tapAt=0;
+    static constexpr u64 maxLead=280,gap=54,tolerance=52;
+};
+static Accent accents[4]{};
+static unsigned nAccents=0;
 static void consumeResets() {
     const unsigned id=cancelled.load();
     if(id==consumed)return;
@@ -107,6 +125,7 @@ static void consumeResets() {
         outcome(p.index,p.receipt.victim.generation,p.receipt.stroke,"scene reset",p.receipt,p.match);
     }
     count=0;
+    nAccents=0;
     consumed=id;
 }
 static Victim identity(int i) {
@@ -341,7 +360,7 @@ static int paintOnly(void* context) {
 // Capture only after the low-pose probe has measured a real contact.
 // The visual never authorizes a hit or occupies a fragment queue slot.
 static death_fx::WoundMark woundMark(int i,const melee::Hit& hit,const melee::Core& probe,float limit) {
-    if(!woundReady || !(spray || paint) || g_playFlat || g_flatRender.load() || g_cfg.xr!=4 ||
+    if(!woundReady || g_playFlat || g_flatRender.load() || g_cfg.xr!=4 ||
        !mem.bloodOn(Address(g_base)+layout.preference))return {};
     const unsigned scene=cancelled.load();
     const auto v=identity(i);
@@ -353,8 +372,21 @@ static death_fx::WoundMark woundMark(int i,const melee::Hit& hit,const melee::Co
     if(!(bound && rig.load(mem,bound,model)) && !rig.load(mem,v.definition,model))return {};
     melee::V3 motion{};
     const int k=probe.hn-1;
-    if(k>0)motion=melee::sub(melee::sub(probe.edges[k].tip,probe.edges[k-1].tip),
-                             melee::sub(probe.hb[k],probe.hb[k-1]));
+    if(k>0 && probe.hbOk[k] && probe.hbOk[k-1] &&
+       probe.edges[k].source==probe.edges[k-1].source){
+        // A wrist turn has a different velocity at the guard and tip.
+        // Use the struck blade section, excluding locomotion.
+        const auto& a=probe.edges[k-1];
+        const auto& b=probe.edges[k];
+        const auto axis=melee::sub(b.tip,b.guard);
+        const float size=melee::dot(axis,axis);
+        if(size>1.f){
+            const auto delta=melee::sub(hit.at,b.guard);
+            const float t=fminf(1.f,fmaxf(0.f,melee::dot(delta,axis)/size));
+            motion=melee::sub(melee::sub(death_fx::along(b.guard,b.tip,t),death_fx::along(a.guard,a.tip,t)),
+                              melee::sub(probe.hb[k],probe.hb[k-1]));
+        }
+    }
     auto mark=death_fx::WoundMark::locate(mem,rig,hit.at,motion,limit);
     mark.victim=v;mark.model=model;mark.scene=scene;
     return mark;
@@ -366,7 +398,7 @@ static int paintWound(void* context) {
     return 0;
 }
 static void showWound(int i,const death_fx::WoundMark& mark) {
-    if(!woundReady || !(spray || paint) || g_playFlat || g_flatRender.load() || g_cfg.xr!=4)return;
+    if(!woundReady || g_playFlat || g_flatRender.load() || g_cfg.xr!=4)return;
     const auto v=identity(i);
     if(!mark.site || !v.actor || !mark.current(v,Address(fp::modelOf(reg[i])),cancelled.load())){
         logf("CRAWL: E%03d blood skipped, preference %d, %s",i+1,bloodNow(),
@@ -377,12 +409,146 @@ static void showWound(int i,const death_fx::WoundMark& mark) {
     Presentation fx{mem,api,layout,Address(g_base),v.actor,v.definition,mark.model,spray,paint};
     WoundCall call{&fx,&mark};
     if(gotvr_fragment_call(paintWound,&call)<0)woundReady=false;
-    logf("CRAWL: E%03d.%u blood %d joint %d spray %d paint %d%s",i+1,v.generation,
-         bloodNow(),mark.index,int(fx.emitted),int(fx.painted),woundReady?"":" native call disabled");
+    // Native callbacks may release the actor or change the scene. The
+    // world burst owns no game pointers and never invokes another hit.
+    u64 burst=0;
+    if(!fx.authorSpray && fx.woundLocated && woundReady && !g_playFlat && !g_flatRender.load() && g_cfg.xr==4 &&
+       v.same(identity(i)) && mark.current(v,Address(fp::modelOf(reg[i])),cancelled.load()) &&
+       fx.eligible())burst=fp::publishCombatBlood(fx.woundPoint,fx.woundAway,false);
+    logf("CRAWL: E%03d.%u blood %d joint %d spray %d paint %d bound %d channel %d actor stamp %d world burst %llu%s anim %016llx cleanup %d active %d",
+         i+1,v.generation,bloodNow(),mark.index,int(fx.emitted),int(fx.painted),int(fx.sprayBound),
+         int(fx.sprayChannel),int(fx.actorStampQueued),(unsigned long long)burst,woundReady?"":" native call disabled",
+         (unsigned long long)fx.sprayEvent,int(fx.sprayCleanup),int(fx.authorSpray));
 }
 static int paintChild(void* context) {
     static_cast<Presentation*>(context)->paintPiece();
     return 0;
+}
+static int extraSpray(void* context){
+    auto& fx=*static_cast<Presentation*>(context);
+    fx.afterSpray(fx.firstEmitter);
+    return 0;
+}
+static bool cutRumbleOn(){
+    unsigned active=0;
+    return S && rumble>0 && rumbleMs>0 &&
+           gvRead(&S->inSeq,[&]{active=S->inActive;}) && active;
+}
+static void accent(const Victim& v,int slot,u64 pass,Address model,death_fx::Part part,
+                   Address emitter,bool standoff){
+    if(!pass || !allowed(standoff) || !v.same(identity(slot)) || consumed!=cancelled.load())return;
+    const u64 now=GetTickCount64();
+    for(unsigned j=0;j<nAccents;++j)
+        if(accents[j].victim.same(v) && accents[j].pass==pass)return;
+    if(nAccents>=4)return;
+    auto& x=accents[nAccents++];
+    x={v,pass,now,model,emitter,slot,part,standoff};
+    if(cutRumbleOn()){
+        // Physical contact often has a full-strength 140-280 ms hold.
+        // Use that impact as the lead. Extending it blurs the two beats.
+        const float gain=fminf(1.f,1.16f*rumble);
+        x.hands=swd::swingStab(0)?3u:2u;
+        u64 lead=0;
+        for(int h=1;h>=0;--h)if(x.hands&(1u<<h)){
+            const auto t=vrin::nowMs();
+            if(vrin::holdUntil[h]<=t){
+                const u32 cap=h?62u:48u;
+                const u32 ms=u32(rumbleMs)<cap?u32(rumbleMs):cap;
+                vrin::pulseHeld(h,h?gain:.84f*gain,ms,nullptr,true);
+            }
+            x.seq[h]=S->hapPulseSeq[h];
+            const auto until=vrin::holdUntil[h];
+            if(until>t && until-t>lead)lead=until-t;
+        }
+        // Synchronize both motors after the longer hold, in game time.
+        // The gap also allows a pad poll and an XR frame to release it.
+        if(lead<=Accent::maxLead)x.tapAt=now+lead+Accent::gap;
+        else x.hands=0;
+    }
+}
+static bool cutHandAvailable(const Accent& x,int h,float gain){
+    const auto t=vrin::nowMs(),until=vrin::holdUntil[h];
+    // An intervening weapon brush, heartbeat or scrape can use the same
+    // mailbox during the gap. Only let a weaker, short, unconfirmed cue
+    // yield. Keep confirmed hits and stronger or longer requests in control.
+    auto& stamp=S->pulseClock[h];
+    u32 flags=0,ms=0;
+    float level=0.f;
+    long seq=0;
+    if(!gvRead(&stamp.sequence,[&]{
+        flags=u32(stamp.sequence);
+        seq=S->hapPulseSeq[h];ms=S->hapPulseMs[h];level=S->hapPulseAmp[h];
+    }))return false;
+    if(seq==x.seq[h])return until<=t;
+    if((flags&0x40000000u) || !ms || ms>70 ||
+       !(level>0.f && level<=.70f && level<gain))return false;
+    return until<=t || (until-t<=70 && vrin::holdAmp[h]<=.70f && vrin::holdAmp[h]<gain);
+}
+static void cutTap(const Accent& x){
+    // Reject a late simulation frame. For a fresh tap the XR host already
+    // deducts transport time. Let it play the full second impact.
+    const auto now=GetTickCount64();
+    if(now<x.tapAt || now-x.tapAt>Accent::tolerance || consumed!=cancelled.load() ||
+       !x.victim.same(identity(x.slot)) || !allowed(x.standoff))return;
+    auto* model=fp::modelOf(reg[x.slot]);
+    if(Address(model?model:reg[x.slot])!=x.model)return;
+    const float gain=fminf(1.f,1.3f*rumble);
+    // Scale down for shorter configured hits. Cap the second beat even
+    // when a long duration is selected for normal combat.
+    const u32 span=rumbleMs<70?u32(rumbleMs):70u;
+    u32 sent[2]{};
+    for(int h=1;h>=0;--h){
+        const float level=h?gain:.94f*gain;
+        if(!(x.hands&(1u<<h)) || !cutHandAvailable(x,h,level))continue;
+        const u32 duration=(span*(h?90u:80u)+35u)/70u;
+        bool published=false;
+        vrin::pulseHeld(h,level,duration,&published,true);
+        if(published)sent[h]=duration;
+    }
+    logf("PART HAPTIC: E%03u.%u stroke %llu +%llu ms, hands %u, right %u ms request %ld, left %u ms request %ld",
+         unsigned(x.slot+1),x.victim.generation,(unsigned long long)x.pass,
+         (unsigned long long)(now-x.at),x.hands,sent[1],sent[1]?(long)S->hapPulseSeq[1]:0L,
+         sent[0],sent[0]?(long)S->hapPulseSeq[0]:0L);
+}
+static void pollAccent(){
+    if(!nAccents)return;
+    const u64 now=GetTickCount64();
+    for(unsigned i=0;i<nAccents;){
+        auto& x=accents[i];
+        if(now<x.at || now-x.at>Accent::maxLead+Accent::gap+Accent::tolerance || consumed!=cancelled.load() ||
+           !allowed(x.standoff) || !x.victim.same(identity(x.slot))){
+            x=accents[--nAccents];continue;
+        }
+        const u64 age=now-x.at;
+        // An effect call may itself destroy or replace its actor. All
+        // references are revalidated immediately before the follow-up.
+        if(!x.burst && age>=62){
+            x.burst=true;
+            if(age<=117 && x.emitter && spray){
+                auto* model=fp::modelOf(reg[x.slot]);
+                if(Address(model?model:reg[x.slot])!=x.model){
+                    x=accents[--nAccents];continue;
+                }
+                const auto api=death_fx::Calls::bind(Address(g_base),layout);
+                Presentation fx{mem,api,layout,Address(g_base),x.victim.actor,x.victim.definition,x.model,true,false};
+                fx.hit.part=x.part;fx.jointKey=death_fx::jointName(x.part);fx.firstEmitter=x.emitter;
+                static bool supported=true;
+                if(supported && gotvr_fragment_call(extraSpray,&fx)<0)supported=false;
+                logf("PART FX: E%03u.%u stroke %llu follow-up spray %d, +%llu ms, hands %u, bound %d channel %d anim %016llx cleanup %d active %d",
+                     unsigned(x.slot+1),x.victim.generation,(unsigned long long)x.pass,
+                     int(fx.emitted),(unsigned long long)age,x.hands,int(fx.sprayBound),int(fx.sprayChannel),
+                     (unsigned long long)fx.sprayEvent,int(fx.sprayCleanup),int(fx.authorSpray));
+            }
+        }
+        if(x.hands && !cutRumbleOn())x.hands=0;
+        if((x.hands&1u) && !swd::swingStab(0))x.hands&=~1u;
+        if(x.hands && now>=x.tapAt){
+            cutTap(x);
+            x.hands=0;
+        }
+        if(!x.hands && x.burst){x=accents[--nAccents];continue;}
+        ++i;
+    }
 }
 static void advance() {
     if(!part_view::pendingViews.load(std::memory_order_relaxed))return;
@@ -412,6 +578,24 @@ static void advance() {
             part_view::release(i,task);continue;
         }
         if(state==part_view::Job::Published){
+            if(!job.accented && job.firstDrawMs.load()!=part_view::invalid){
+                job.accented=true;
+                if(ms>=job.shown && ms-job.shown<=160 && ms-job.created<=320){
+                    // Emit only after this piece has actually drawn, from
+                    // the same refreshed joint pivot as its first palette.
+                    death_fx::CutSpray cut{};
+                    const auto pivot=job.snap.frozen.flight.anchor;
+                    const auto distal=death_fx::len(death_fx::sub(mark.bend,mark.at))>1.f?mark.bend:mark.tip;
+                    if(!job.authorSpray && allowed(job.standoff) && consumed==cancelled.load() && !job.cancelled.load() &&
+                       cut.make(pivot,mark.direction,distal)){
+                        const u64 id=fp::publishCombatBlood(cut.start,cut.away,true);
+                        logf("PART FX: E%03u.%u stroke %llu mesh burst %llu, first draw %u ms",
+                             unsigned(mark.slot+1),v.generation,(unsigned long long)job.stroke,
+                             (unsigned long long)id,unsigned(job.firstDrawMs.load()));
+                    }
+                    accent(v,mark.slot,job.stroke,mark.model,mark.part,job.seamEmitter,job.standoff);
+                }
+            }
             if(!job.reported&&ms-job.shown>=1250){
                 job.reported=true;
                 logf("PART FX: %s part %d bound %u drawn %u rejected %u last %u first draw %d ms",
@@ -424,7 +608,19 @@ static void advance() {
         if(!allowed(job.standoff)){part_view::release(i,task);continue;}
         // A renderer can briefly be between palettes while switching to
         // ragdoll. Keep the whole original visible until the pose is valid.
-        const bool refreshed=job.refresh(mem);
+        // Snapshot fixed, recently observed world geometry once. This
+        // optional visual path never invokes a game physics query.
+        part_view::Landing patch;
+        {
+            auto& world=contact_control::service;
+            auto shot=world.effectSnapshot(v.hero,uintptr_t(fp::node),
+                                           g_cfg.unitsPerM,contact_control::nowNs());
+            if(shot.scene){
+                part_view::landingGeometry(patch,mark,shot);
+                if(!world.valid(shot,shot.request))patch.count=0;
+            }
+        }
+        const bool refreshed=job.refresh(mem,patch.count?&patch:nullptr);
         if(!refreshed && !job.poseRetryUntil)job.poseRetryUntil=ms+75;
         if(!refreshed && ms<job.poseRetryUntil)continue;
         if(!refreshed || !part_view::publish(i,task,now)){
@@ -436,9 +632,14 @@ static void advance() {
         Presentation fx{mem,api,layout,Address(g_base),v.actor,v.definition,mark.model,spray,paint};
         fx.hit=job.match;fx.jointKey=death_fx::jointName(mark.part);
         if(gotvr_fragment_call(paintOnly,&fx)<0){spray=paint=false;}
-        logf("PART FX: %s part %d prepared %u of %u surfaces, %u capped, %u unsupported, %llu ms, spray %d paint %d",
+        if(fx.emitted)job.seamEmitter=fx.firstEmitter;
+        job.authorSpray=fx.authorSpray;
+        logf("PART FX: %s part %d prepared %u of %u surfaces, %u capped, %u unsupported, %llu ms, spray %d paint %d terrain %u/%u, bound %d channel %d actor stamp %d anim %016llx cleanup %d active %d",
              job.family->label,int(mark.part),unsigned(job.data.sections.size()),job.data.read,job.data.sealed,
-             job.data.unsupported,(unsigned long long)(ms-job.created),int(fx.emitted),int(fx.painted));
+             job.data.unsupported,(unsigned long long)(ms-job.created),int(fx.emitted),int(fx.painted),
+            patch.count,job.snap.frozen.flight.contacts,
+            int(fx.sprayBound),int(fx.sprayChannel),int(fx.actorStampQueued),
+            (unsigned long long)fx.sprayEvent,int(fx.sprayCleanup),int(fx.authorSpray));
     }
 }
 static int make(Pending& p) {
@@ -466,11 +667,17 @@ static int make(Pending& p) {
     }
     if(!fx.committed && fx.piece && gotvr_fragment_call(cleanup,&fx)<0)result=-1;
     if(fx.spawned)budget.used(GetTickCount64());
+    u64 burst=0;
     if(result==Presentation::Shown && fx.committed){
         // Cosmetic failures cannot roll back a committed piece or repeat
         // the spawn. The two renderers have separate blood resources.
         if(gotvr_fragment_call(paintOnly,&fx)<0)spray=paint=false;
         if(piecePaint && gotvr_fragment_call(paintChild,&fx)<0)piecePaint=false;
+        if(!fx.authorSpray && fx.cutLocated && consumed==cancelled.load() && v.same(identity(p.index)) &&
+           fx.eligible() && allowed(p.receipt.standoff))
+            burst=fp::publishCombatBlood(fx.cut.start,fx.cut.away,true);
+        accent(v,p.index,p.receipt.stroke,Address(model),p.match.part,
+               fx.emitted?fx.firstEmitter:0,p.receipt.standoff);
     }
     if(result<0) {
         enabled.store(false);
@@ -478,8 +685,10 @@ static int make(Pending& p) {
     }
     outcome(p.index,v.generation,p.receipt.stroke,why,p.receipt,p.match,3);
     if(fx.spawned || result<0)
-        logf("PART FX: native stroke %llu result %d committed %d spray %d paint %d child %d queued %d",
-             (unsigned long long)p.receipt.stroke,result,int(fx.committed),int(fx.emitted),int(fx.painted),int(fx.piecePainted),int(fx.stampQueued));
+        logf("PART FX: native stroke %llu result %d committed %d spray %d paint %d child %d queued %d, bound %d channel %d actor stamp %d burst %llu anim %016llx cleanup %d active %d",
+             (unsigned long long)p.receipt.stroke,result,int(fx.committed),int(fx.emitted),int(fx.painted),int(fx.piecePainted),int(fx.stampQueued),
+             int(fx.sprayBound),int(fx.sprayChannel),int(fx.actorStampQueued),(unsigned long long)burst,
+             (unsigned long long)fx.sprayEvent,int(fx.sprayCleanup),int(fx.authorSpray));
     return result;
 }
 // Attempt at most one visible change per simulation tick. Require both
@@ -487,6 +696,7 @@ static int make(Pending& p) {
 static void drain(const melee::Core& path,u64 pass) {
     if(t_tick.load()!=GetCurrentThreadId())return;
     activity_sample::Measure timer(part_view::timing::simulation);
+    fp::maintainCombatBlood();
     consumeResets();
     // A first hit can already be lethal. Give the directory worker the
     // time between drawing the blade and reaching an enemy as well.
@@ -494,6 +704,7 @@ static void drain(const melee::Core& path,u64 pass) {
     const bool inStandoff=g_mythStandoff.load()!=0;
     if(enabled.load(std::memory_order_relaxed) && (fp::gameDrawn.load() || inStandoff) &&
        part_view::needsPrime() && allowed(inStandoff))part_view::prime();
+    pollAccent();
     advance();
     if(!count)return;
     const u64 ms=GetTickCount64();

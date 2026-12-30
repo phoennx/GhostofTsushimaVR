@@ -39,6 +39,7 @@ ul.plain{padding-left:18px;color:var(--muted);font-size:13px;line-height:1.8}
 .setting-group{font:18px var(--display);color:var(--paper);margin:26px 0 2px;padding-top:6px}
 .lock-note{font-size:12px;color:#e5c58d;margin-top:4px}
 .setting-range{display:flex;align-items:center;gap:10px}.setting-range input[type=range]{flex:1;min-width:0;accent-color:var(--gold)}.setting-range output{min-width:4ch;text-align:right;font-variant-numeric:tabular-nums}
+.setting-range:has(#f-hud_ranged_delay_ms) output{min-width:7ch}
 .num{display:flex;align-items:center;gap:8px}.num input{text-align:right}.num em{font-style:normal;color:var(--muted);font-size:12px;min-width:18px}
 /* Controls guide */
 .controller-layout.single{grid-template-columns:1fr}
@@ -67,8 +68,33 @@ ul.plain{padding-left:18px;color:var(--muted);font-size:13px;line-height:1.8}
 .report-lines{margin:10px 0 0;padding:0;list-style:none}.report-lines li{font-family:var(--mono,ui-monospace,Consolas,monospace);font-size:12px;line-height:1.45;color:var(--muted,#b9b4a6);word-break:break-word;padding:6px 0;border-top:1px solid rgba(255,255,255,.07)}
 /* First-start walkthrough (guide.js) */
 #guide{width:680px;padding:26px 28px 22px}
+#guide-body #guide-training{color:var(--paper);border-left:4px solid var(--gold);background:var(--well);padding:12px 15px;font-size:16px;font-weight:700;line-height:1.4;overflow-wrap:anywhere}
+#guide-training strong{display:block;margin-bottom:4px;font-size:clamp(18px,2.6vw,21px);font-weight:800;color:var(--gold);line-height:1.24}
+.guide-timing{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 16px;margin:12px 0 5px}
+.guide-timing label{font-weight:700;color:var(--paper)}
+.guide-timing select{width:11em;max-width:100%;padding:7px 12px;min-height:36px}
+#guide-body #guide-timing-help{color:var(--muted);line-height:1.4}
+.guide-styles{display:grid;gap:10px;min-width:0;border:0;padding:0;margin:4px 0 16px}
+.guide-styles label{display:flex;align-items:center;gap:12px;cursor:pointer;padding:14px 16px;background:var(--well);border:1px solid var(--line);border-radius:var(--radius)}
+.guide-styles label:has(:checked){border-color:var(--gold);color:var(--gold)}
+.guide-styles small{display:block;color:var(--muted);margin-top:4px;line-height:1.45}
+.guide-styles input{width:18px;height:18px;min-height:0;margin:0;flex:none;accent-color:var(--gold)}
+#guide-error{color:var(--gold);overflow-wrap:anywhere}
+#guide .dialog-actions,.guide-head{flex-wrap:wrap}
+@media(min-width:921px){.setting-row:has(#f-combat_style){grid-template-columns:minmax(0,1fr) minmax(330px,25em)}}
+@media(max-width:920px){.setting-row:has(#f-combat_style){grid-template-columns:minmax(0,1fr);gap:12px}}
 .guide-head{display:flex;justify-content:space-between;align-items:baseline;gap:16px;border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:16px}
 .guide-head h2{margin:0}
+#guide[open]:has(.guide-styles){display:flex;flex-direction:column}
+#guide:has(.guide-styles) #guide-body{min-height:0}
+@media(max-width:520px){
+  #guide:has(.guide-styles){padding:14px 15px}
+  #guide:has(.guide-styles) .guide-head{gap:4px;margin-bottom:10px}
+  #guide:has(.guide-styles) .guide-head h2{font-size:20px}
+  #guide:has(.guide-styles) .eyebrow{display:none}
+  #guide .guide-styles label{padding:10px 11px;gap:10px}
+  #guide:has(.guide-styles) .dialog-actions{margin-top:8px}
+}
 #guide-body{max-height:min(58vh,520px);overflow:auto;padding-right:10px}
 #guide-body p{font-size:13.5px;line-height:1.6;margin:0 0 13px}
 .guide-buglog{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13.5px;line-height:1.65;color:var(--paper)}
@@ -91,6 +117,13 @@ ul.plain{padding-left:18px;color:var(--muted);font-size:13px;line-height:1.8}
 #guide-body p.guide-warn{color:var(--paper);border-left:3px solid var(--red);padding:9px 14px;background:var(--well);font-size:13.5px;letter-spacing:.2px}
 
 .setup-grid .play-mode { grid-column: span 2; }
+.setup-grid .field { min-width: 0; }
+.setup-grid .afw-choices { grid-column: span 2; }
+.afw-label { display:block; font-size:11px; letter-spacing:.3px; margin-bottom:7px; color:#ced1c3; }
+.afw-choices .segmented button { min-width:0; padding:8px 4px; }
+.afw-choices .segmented button:focus-visible { outline:2px solid var(--gold); outline-offset:-3px; }
+@media(max-width:760px) { .setup-grid .afw-choices { grid-column:1 / -1; } }
+@media(max-width:360px) { .afw-choices .segmented { flex-direction:column; } }
 .play-mode .segmented {
   display: grid;
   grid-template-columns: 1fr 1.7fr .55fr;

@@ -75,7 +75,7 @@ struct Rig {
     }
 };
 
-enum class Intent { Windup, Missing, Monitor };
+enum class Intent { Windup, Missing, Monitor, Passive };
 constexpr Time probeMs=52, riseMs=46, fallMs=100;
 struct Motion {
     // Positions relative to the shoulders reject root translation.

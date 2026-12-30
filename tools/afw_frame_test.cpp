@@ -10,9 +10,9 @@ int main() {
         GV_SLOT_HEROBIT|GV_SLOT_NATIVE|GV_SLOT_PRACTICE_TITLE;
     static_assert(!(existing&(GV_SLOT_CUT_VALID|GV_SLOT_AFW_SECOND)));
     static_assert(!(GV_SLOT_CUT_VALID&GV_SLOT_AFW_SECOND));
-    static_assert(GV_VERSION==54u,"review AFW compatibility with any new shared layout");
+    static_assert(GV_VERSION==56u,"review AFW compatibility with any new shared layout");
     static_assert(offsetof(GvShared,surface)==8672 && sizeof(GvSurface)==208);
-    static_assert(offsetof(GvSurface,renderUs)==204 && sizeof(GvShared)==9920);
+    static_assert(offsetof(GvSurface,renderUs)==204 && offsetof(GvShared,combatBloodSeq)==9920 && offsetof(GvShared,bladeHistory)==10096 && sizeof(GvShared)==17784);
     constexpr uint32_t low=existing|GV_SLOT_CUT_VALID|GV_SLOT_AFW_SECOND|GV_SLOT_COVERBIT|
         GV_SLOT_QUIET_LEFT|GV_SLOT_QUIET_RIGHT;
     static_assert(!(low&rowMask));

@@ -13,10 +13,12 @@ compiler = args.compiler/'clang++.exe' if args.compiler.is_dir() else args.compi
 source = root/'mod'/'src'
 adapter = (source/'blade_clean_game.inc').read_text()
 for forbidden in ('requestChord', 'sendAttack', 'setMode', 'kNativeCleanSheathAction',
-                  'railShift', 'ap.pos', 'retainedDraw', 'launchAction'):
+                  'railShift', 'ap.pos', 'retainedDraw', 'launchAction', 'wristDone', 'clean_flick', 'cleanFlickCfg'):
     assert forbidden not in adapter, forbidden
 game=(source/'gotvr.cpp').read_text()
 assert 'cosmeticBladeGesture(ap,uc,gc,tc,bOk,fo.bladeHeld)' in game
+assert 'blade_flick' not in game and 'cleanFlickCfg' not in (source/'vrinput.h').read_text()
+assert 'clean_flick' not in (source/'wipe.h').read_text()
 assert 'kNativeCleanSheathAction' in game and 'combat_policy::physicalSheath(' in game
 tick=(source/'tutorial_frozen_pose_game.inc').read_text().split('static void tickStart(){',1)[1]
 assert tick.index('katanaTick();') < tick.index('swd::drainCosmeticBladeGesture();',tick.index('katanaTick();'))

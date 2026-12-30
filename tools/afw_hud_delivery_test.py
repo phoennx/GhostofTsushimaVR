@@ -279,7 +279,7 @@ afw_hud::Sample afwSelected{};
 namespace wrist{float widthM=.1f;int px[4]={0,0,400,200};}
 struct {bool sc=true,broken=false,everReleased=true;u32 w=2280,h=2432;}uiSc;
 static int display(u32 frame,u64 done,u64 gpu,int eye=0,u32 sceneFlags=0,
-                   bool acquire=true,bool fallback=false,u32 offset=0,bool skipKey=false,bool wrAcq=false,bool afwHold=false){
+                   bool acquire=true,bool fallback=false,u32 offset=0,bool skipKey=false,bool wrAcq=false,bool afwHold=false,bool mirrorDraw=false){
     Shown pick[2]{};
     int afwA=fallback?-1:eye;
     Shown& active=pick[eye];
@@ -887,6 +887,15 @@ int main(){
     assert(display(188,188,192,0,0,true,false,0,true,false)==188);
     assert(afwHudReaders.held[onlyArt].until==191);
     afwHudReaders.retire(*S,191);
+    // A private desktop key still reads the source even without XR acquisitions.
+    flags=GV_UI_WORLD;
+    const int mirror=ui::render(200,0);assert(present(200,200)==mirror);
+    assert(display(200,200,201)==200);
+    assert(display(200,200,204,0,0,false,false,0,false,false,false,true)==200);
+    assert(afwHudReaders.held[mirror].until==204);
+    afwHudReaders.retire(*S,201);assert(afwHudReaders.pending());
+    afwHudReaders.retire(*S,204);assert(!afwHudReaders.pending());
+    puts("PASS AFW private HUD draw without XR acquisition retained its own GPU lease");
     // Switching out of AFW keeps the ordinary three-slot rotation.
     S->afwOn=0;flags=GV_UI_HEAD;ui::shNext=0;
     for(int i=0;i<6;i++){

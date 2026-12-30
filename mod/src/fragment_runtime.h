@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include "fragment_data.h"
+#include "fragment_impulse.h"
 #include "fragment_layout.h"
 
 namespace death_fx {
@@ -59,6 +60,107 @@ inline bool verifiedRootPaint(const Memory& m,Address base,const Layout& r) {
         branch(dispatch+0x17,layer,0xe8);
 }
 
+// This is the game's animation-event path. It spawns an assembly with the
+// requested joint and local matrix, then extracts its particle root. The
+// generic weapon-blood call instead instantiates an unattached resource.
+inline bool verifiedAnimationSpray(const Memory& m,Address base,const Layout& r){
+    const uint32_t a=r.animationEvent;
+    if(!a || !r.animationFactories)return false;
+    const auto exact=[&](NativeTarget fn){
+        unsigned char code[32];
+        return m.read(base+fn.offset,code,sizeof code) && signature32(code)==fn.signature;
+    };
+    const auto relative=[&](uint32_t end,uint32_t dest){
+        int32_t offset;
+        return m.read(base+end-4,&offset,4) && end+uint32_t(offset)==dest;
+    };
+    const auto calls=[&](uint32_t site,NativeTarget fn){
+        return m.get<uint8_t>(base+site)==0xe8 && relative(site+5,fn.offset);
+    };
+    // The count and the pointer are separate RIP loads. Check both along
+    // with the class ID and the calls into the verified spawn/root workers.
+    return exact(r.spawnAttached) && exact(r.particleRoot) &&
+        (m.get<uint32_t>(base+a+0x11)&0xffffffu)==0x05634cu &&
+        (m.get<uint32_t>(base+a+0x24)&0xffffffu)==0x158b4cu &&
+        relative(a+0x18,r.animationFactories+8) && relative(a+0x2b,r.animationFactories) &&
+        m.get<uint8_t>(base+a+0xdd)==0xba && m.number(base+a+0xde)==0x102 &&
+        calls(a+0xd5,r.spawnAttached) && calls(a+0xe5,r.particleRoot) && calls(a+0xf4,r.bloodStart) &&
+        calls(r.spawnAttached.offset+0x93,r.spawn) && calls(r.particleRoot.offset+0x2a,r.root);
+}
+
+// These event IDs occur in the retail animation tracks paired with neck,
+// forearm, shoulder, spine and upper-leg joints. Only select from this list.
+// The joint itself always comes from the live victim, never a fixed rig index.
+namespace spurt {
+inline constexpr Hash neck=0x3a75864d6205debcULL, left=0x4d1cdd5e3ce9383aULL,
+                      right=0x3af08bae8403a290ULL, slashA=0x0798c7b9f97ceddaULL,
+                      slashB=0xe006b06ac7c960b1ULL;
+inline Hash primary(Hash joint){
+    switch(joint){
+    case name("c_head"):case name("c_neck"):case name("c_neck1"):return neck;
+    case name("l_forearm"):case name("l_hand"):return left;
+    case name("r_forearm"):case name("r_hand"):return right;
+    case name("r_arm"):case name("r_shoulder"):
+    case name("l_upleg"):case name("l_leg"):case name("l_foot"):return slashB;
+    case name("l_arm"):case name("l_shoulder"):
+    case name("r_upleg"):case name("r_leg"):case name("r_foot"):
+    case name("c_hips"):case name("c_spine"):case name("c_spine1"):
+    case name("c_spine2"):case name("c_spine3"):return slashA;
+    default:return 0;
+    }
+}
+struct Factory {Address resource;Hash event;};
+static_assert(sizeof(Factory)==16);
+inline Factory lookup(const Memory& m,Address directory,Hash wanted,bool second){
+    if(!wanted)return {};
+    const auto begin=m.pointer(directory);
+    const int count=m.number(directory+8);
+    if(!begin || count<=0 || count>4096)return {};
+    const Hash alternate=wanted==slashA?slashB:slashA;
+    const Hash first=second?alternate:wanted, next=second?wanted:alternate;
+    // The table can be rebuilt across scenes. Copy small batches only at
+    // the actual cut and never keep an unowned factory pointer for later.
+    Factory selected{};
+    int slot=-1;
+    for(int i=0;i<count;i+=64){
+        Factory batch[64];
+        const int n=(count-i<64)?count-i:64;
+        if(!m.read(begin+sizeof(Factory)*i,batch,n*sizeof(Factory)))return {};
+        for(int j=0;j<n;++j){
+            const auto& row=batch[j];
+            if(!row.resource)continue;
+            if(row.event==first){selected=row;slot=i+j;break;}
+            if(row.event==next){selected=row;slot=i+j;}
+        }
+        if(selected.event==first)break;
+    }
+    Factory current{};
+    if(slot<0 || m.pointer(directory)!=begin || m.number(directory+8)!=count ||
+       !m.read(begin+slot*sizeof(Factory),&current,sizeof current) ||
+       current.event!=selected.event || current.resource!=selected.resource)return {};
+    return selected;
+}
+
+// Preserve authored emitter axes. Translate a prone wound from the bone to
+// the exposed surface in JOINT space using the current post-reaction pose.
+inline bool place(const Memory& m,Address model,int index,V3 point,float* local){
+    const Address pose=m.pointer(model+0x278,16);
+    const int n=m.number(model+0x280);
+    struct Axis {V3 v;float w;} joint[4];
+    static_assert(sizeof joint==64);
+    if(!pose || index<0 || index>=1024 || index+1>=n || n>1025 ||
+       !m.read(pose+64*(index+1),joint,sizeof joint))return false;
+    const auto x=joint[0].v,y=joint[1].v,z=joint[2].v,delta=sub(point,joint[3].v);
+    const auto yz=cross3(y,z);
+    const float det=dot(x,yz);
+    if(!(fabsf(det)>.1f && fabsf(det)<10.f && len(delta)<40.f))return false;
+    const V3 offset={dot(delta,yz)/det,dot(delta,cross3(z,x))/det,dot(delta,cross3(x,y))/det};
+    if(!(len(offset)<60.f))return false;
+    local[12]=offset.x;local[13]=offset.y;local[14]=offset.z;
+    return true;
+}
+}
+
 struct Calls {
     using GroupChange=void(*)(Address,Address);
     using Attach=void(*)(Address,Address,int,int);
@@ -82,6 +184,8 @@ struct Calls {
     Paint decals;
     using RootPaint=void(*)(Address,float,int,const float*,float,const float*,float,float,float,bool,float);
     RootPaint indexedPaint=nullptr;
+    Address (*spawnAttached)(Address,Address,int,const float*,Hash)=nullptr;
+    Address (*particleRoot)(Address,int,Address)=nullptr;
     static Calls bind(Address base,const Layout& r) {
         return {
             reinterpret_cast<Make>(base+r.spawn.offset),
@@ -101,7 +205,9 @@ struct Calls {
             reinterpret_cast<Attach>(base+r.attach.offset),
             reinterpret_cast<decltype(bloodStart)>(base+r.bloodStart.offset),
             reinterpret_cast<Paint>(base+r.decals.offset),
-            reinterpret_cast<RootPaint>(base+r.indexedPaint.offset)
+            reinterpret_cast<RootPaint>(base+r.indexedPaint.offset),
+            reinterpret_cast<decltype(spawnAttached)>(base+r.spawnAttached.offset),
+            reinterpret_cast<decltype(particleRoot)>(base+r.particleRoot.offset)
         };
     }
 };
@@ -115,25 +221,30 @@ struct WoundMark {
     unsigned scene=0;
     Hash site=0;
     int index=-1,other=-1;
-    float fraction=0,bias=0;
-    V3 direction{};
+    float fraction=0,skin=0;
+    V3 direction{},travel{};
     bool current(const Victim& v,Address owner,unsigned serial)const{
         return site && model && model==owner && scene==serial && victim.same(v);
     }
     static WoundMark locate(const Memory& m,const Rig& rig,V3 at,V3 motion,float limit) {
-        struct Node { Hash key; int parent; };
+        // Approximate exposed surface in centimetres. The broad, low-pose
+        // collision capsule is much larger than an arm or a prone torso.
+        struct Node { Hash key; int parent; Part part=Part::None; };
         static constexpr Node nodes[]={
             {name("c_hips"),-1},{name("c_spine"),0},{name("c_spine1"),1},
-            {name("c_spine2"),2},{name("c_spine3"),3},{name("c_neck"),4},{name("c_head"),5},
-            {name("l_shoulder"),4},{name("l_arm"),7},{name("l_forearm"),8},{name("l_hand"),9},
-            {name("r_shoulder"),4},{name("r_arm"),11},{name("r_forearm"),12},{name("r_hand"),13},
-            {name("l_upleg"),0},{name("l_leg"),15},{name("l_foot"),16},
-            {name("r_upleg"),0},{name("r_leg"),18},{name("r_foot"),19}
+            {name("c_spine2"),2},{name("c_spine3"),3},{name("c_neck"),4,Part::Head},{name("c_head"),5,Part::Head},
+            {name("l_shoulder"),4,Part::LeftArm},{name("l_arm"),7,Part::LeftArm},
+            {name("l_forearm"),8,Part::Left},{name("l_hand"),9,Part::LeftHand},
+            {name("r_shoulder"),4,Part::RightArm},{name("r_arm"),11,Part::RightArm},
+            {name("r_forearm"),12,Part::Right},{name("r_hand"),13,Part::RightHand},
+            {name("l_upleg"),0,Part::LeftThigh},{name("l_leg"),15,Part::LeftShin},{name("l_foot"),16,Part::LeftFoot},
+            {name("r_upleg"),0,Part::RightThigh},{name("r_leg"),18,Part::RightShin},{name("r_foot"),19,Part::RightFoot}
         };
         constexpr int n=sizeof(nodes)/sizeof(nodes[0]);
         if(!valid(at) || !(limit>0.f && std::isfinite(limit)))return {};
         int indices[n];
         V3 points[n]{};
+        V3 bestAxis{};
         WoundMark best{};
         float d2=limit*limit;
         for(int i=0;i<n;++i) {
@@ -154,16 +265,43 @@ struct WoundMark {
             best.index=indices[nearEnd];best.other=indices[nearEnd==i?j:i];
             best.fraction=fminf(t,1.f-t);
             best.direction=delta;
+            bestAxis=axis;
+            const Part region=nodes[nearEnd].part;
+            best.skin=region==Part::None?16.f:regionRadius(region);
         }
         if(!best.site)return {};
-        // Pull the centre toward the touched side, keeping the 16 cm
-        // projection over the surface even at the capsule's outer edge.
-        if(d2<.01f)best.direction=motion;
+        // The native projection points into the body. The airborne effect
+        // travels the other way, with some tangential blade motion.
+        if(d2<.01f) {
+            // A dead-centre hit has no radial offset. The motion along
+            // the limb contributes to the trail, not to the surface normal.
+            best.direction=sub(motion,mul(bestAxis,dot(bestAxis,motion)/dot(bestAxis,bestAxis)));
+            // Missing motion history still permits an upward burst from
+            // a measured contact. Non-finite samples fail the check below.
+            if(len(best.direction)<=.001f)best.direction={0,0,-1};
+        }
         const float length=len(best.direction);
         if(!(length>.001f && std::isfinite(length)))return {};
         best.direction=mul(best.direction,1.f/length);
-        best.bias=fminf(8.f,sqrtf(d2));
+        const float speed=len(motion);
+        if(speed>.01f && std::isfinite(speed))best.travel=mul(motion,1.f/speed);
         return best;
+    }
+};
+
+struct CutSpray {
+    V3 start{},away{};
+    bool make(V3 at,V3 stroke,V3 distal){
+        const auto axis=sub(distal,at);
+        const float speed=len(stroke),span=len(axis);
+        if(!valid(at)||!valid(stroke)||!valid(distal)||!(speed>.4f && speed<2.f)||
+           !(span<=145.f))return false;
+        // Bias towards the newly opened side of the limb without losing
+        // the direction of the measured slash. No camera-facing adjustment.
+        const auto motion=mul(stroke,1.f/speed);
+        away=span>1.f?add(motion,mul(axis,.68f/span)):motion;
+        start=at;
+        return valid(away);
     }
 };
 
@@ -185,6 +323,14 @@ struct Presentation {
     Plan plan{};
     Hash jointKey=0;
     bool piecePainted=false,stampQueued=false;
+    CutSpray cut{};
+    bool cutLocated=false;
+    Address firstEmitter=0;
+    bool actorStampQueued=false,sprayBound=false,sprayChannel=false;
+    Hash sprayEvent=0;
+    bool sprayCleanup=false,authorSpray=false;
+    bool woundLocated=false;
+    V3 woundPoint{},woundAway{};
     static bool point(const Memory& m,Address owner,int slot,V3& result) {
         if(!owner || slot < -1 || slot>=1024)return false;
         const auto pose=m.pointer(owner+0x278,16);
@@ -238,16 +384,35 @@ struct Presentation {
         return table>base+0x10b0000 && table<base+0x1500000 && inCode(m.get<Address>(table+0x1c0));
     }
     void woundBlood(const WoundMark& mark) {
-        if((!spray && !decal) || painted || emitted || !mark.site ||
+        if(woundLocated || painted || emitted || !mark.site ||
            mark.index<0 || mark.other<0 || mark.model!=model ||
+           !(mark.skin>=8.f && mark.skin<=16.f && mark.fraction>=0.f && mark.fraction<=.5f) ||
+           !(fabsf(dot(mark.direction,mark.direction)-1.f)<.01f) || !valid(mark.travel) ||
            mark.victim.actor!=actor || mark.victim.definition!=definition ||
            !eligible() || game.joint(actor,mark.site)!=mark.index)return;
         V3 a{},b{};
         if(!point(m,model,mark.index,a) || !point(m,model,mark.other,b))return;
         const float size=len(sub(b,a));
         if(!(size>1.f && size<65.f))return;
-        const auto at=sub(along(a,b,mark.fraction),mul(mark.direction,mark.bias));
-        if(valid(at))bloodAt(mark.site,mark.index,at,mark.direction);
+        // Keep the strike's horizontal side, but surface a prone target's
+        // spray above the ground. Never fire down the incoming slash into
+        // the corpse. Update the anchor from the post-reaction span.
+        const auto centre=along(a,b,mark.fraction);
+        V3 normal=mul(mark.direction,-1.f);
+        // The upper 45-degree cone leaves the drops above prone armour
+        // while preserving which side of the body the blade touched.
+        normal.z=1.f;
+        normal=mul(normal,1.f/len(normal));
+        const auto tangent=sub(mark.travel,mul(normal,dot(normal,mark.travel)));
+        auto away=add(normal,mul(tangent,.6f));
+        away.z=fmaxf(.65f,away.z);
+        woundAway=mul(away,1.f/len(away));
+        woundPoint=add(centre,mul(normal,mark.skin));
+        if(!valid(woundPoint) || !valid(woundAway))return;
+        woundLocated=true;
+        // Centre just under the same surface. A bone-centred mark can miss
+        // the skin or the outer armour when the blade passed through it.
+        bloodAt(mark.site,mark.index,sub(woundPoint,mul(normal,2.f)),mul(normal,-1.f));
     }
     void blood() {
         // Use the same show_blood switch for the fragment, decal and particles.
@@ -256,6 +421,17 @@ struct Presentation {
         const int index=game.joint(actor,site);
         if(index<0 || index>=1024)return;
         V3 seam=hit.at;
+        if(committed && piece && plan.joint>=0){
+            V3 pivot{},neck{};
+            // Reuse the character's proven indices. The rigid piece has no
+            // skeleton. Match the same neck seam used by paintPiece().
+            if(point(m,model,plan.joint,pivot)){
+                if(hit.part==Part::Head){
+                    if(point(m,model,index,neck) && len(sub(neck,pivot))<32.f)
+                        cutLocated=cut.make(along(neck,pivot,.35f),hit.direction,pivot);
+                }else if(index==plan.joint)cutLocated=cut.make(pivot,hit.direction,pivot);
+            }
+        }
         if (decal) {
             // A moving ragdoll may already be far from hit.at. For split
             // surfaces both draws sample this renderer, so centre the stamp
@@ -270,21 +446,89 @@ struct Presentation {
         bloodAt(site,index,seam,hit.direction);
     }
     void bloodAt(Hash site,int index,V3 seam,V3 dir) {
-        if(decal) {
+        if(decal && game.decals) {
             alignas(16) const float at[4]={seam.x,seam.y,seam.z,1};
             alignas(16) const float direction[4]={dir.x,dir.y,dir.z,0};
+            const Address renderer=m.pointer(actor+0x2e8);
+            const Address oldState=m.pointer(renderer+0xa8);
+            const int before=oldState?m.number(oldState+0x700):0;
             game.decals(actor,1.f,site,at,piece?12.f:16.f,direction,1.f,1.f,1.f,true,-1.f/255.f);
             painted=true;
+            // The void wrapper also calls into equipped items. Only count
+            // a new positive-strength record on this actor and joint.
+            const Address state=m.pointer(renderer+0xa8);
+            if(renderer && state && m.pointer(actor+0x2e8)==renderer &&
+               (!oldState || oldState==state) && before>=0 && before<16 &&
+               m.number(state+0x700)==before+1) {
+                const Address record=state+0x70*before;
+                const float amount=m.get<float>(record+0x58);
+                actorStampQueued=m.pointer(record+8)==actor && m.number(record+0x10)==index &&
+                                 amount>0.f && std::isfinite(amount);
+            }
         }
-        if (!spray)return;
+        if(eligible())emitSpray(index,site);
+    }
+    // A second short burst reuses the supported actor-side blood effect.
+    // No joint lookup, second stamp, or emitter lifetime change on the child.
+    void afterSpray(Address previous) {
+        if(!previous || !spray || emitted || !eligible() || !jointKey ||
+           !mask(hit.part) || !model)return;
+        const Hash key=hit.part==Part::Head?name("c_neck"):jointKey;
+        const int index=game.joint(actor,key);
+        if(index>=0 && index<1024)emitSpray(index,key,previous);
+    }
+    void startSpray(Address emitter,int index){
+        game.bloodStart(emitter,-1);
+        firstEmitter=emitter;emitted=true;
+        sprayBound=m.pointer(emitter+0x38)==actor && m.number(emitter+0xf0)==index;
+        if(!sprayBound)return;
+        const Address instance=m.pointer(emitter+0x150);
+        const Address channel=instance?m.pointer(instance+0x58):0;
+        sprayChannel=channel && m.pointer(instance+0x38)==emitter && m.pointer(channel+0x30)==instance;
+        // Inactive/cull paths can queue cleanup. The work item's callback
+        // destroys the entity at +0x48. It does not start a particle.
+        const Address cleanup=m.pointer(emitter+0x158);
+        sprayCleanup=cleanup && m.pointer(cleanup+0x48)==emitter;
+        const uint8_t state=m.get<uint8_t>(emitter+0xe2,0x10);
+        authorSpray=sprayEvent && sprayChannel && !sprayCleanup && (state&0x1c)==4;
+    }
+    bool animationSpray(int index,Hash site,Address previous){
+        if(!game.spawnAttached || !game.particleRoot || !verifiedAnimationSpray(m,base,layout))return false;
+        const auto row=spurt::lookup(m,base+layout.animationFactories,spurt::primary(site),previous!=0);
+        if(!fits(row.resource) || !effectExists(row.resource))return false;
+        const Address data=m.pointer(row.resource+0x28);
+        Hash tag=0;
+        if(!data || !m.read(data+0x18,&tag,sizeof tag))return false;
+        alignas(16) float local[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+        if(woundLocated && !spurt::place(m,model,index,woundPoint,local))return false;
+        if(!eligible())return true;
+        sprayEvent=row.event;
+        // Once the factory is entered never spawn a second assembly to
+        // compensate for a null result. The host can still cover a miss.
+        const auto assembly=game.spawnAttached(row.resource,actor,index,local,tag);
+        if(!fits(assembly))return true;
+        // This type check owns rejection/retirement of an incompatible root.
+        const auto emitter=game.particleRoot(row.resource,0x102,assembly);
+        // A failed call can retire an owner. Never start particles under
+        // a different parent, an unrelated joint, or a disabled entity.
+        if(fits(emitter) && emitter!=previous && m.pointer(emitter+0x38)==actor &&
+           m.number(emitter+0xf0)==index && !(m.get<uint8_t>(emitter+0xe2,0x10)&0x10) &&
+           eligible())startSpray(emitter,index);
+        return true;
+    }
+    void emitSpray(int index,Hash site,Address previous=0) {
+        if(!spray || emitted || sprayEvent || !game.bloodStart || index<0 || index>=1024)return;
+        if(animationSpray(index,site,previous))return;
+        // Keep the old weapon effect for missing animation sets or a build
+        // whose optional call sites do not match.
+        if(!game.bloodMake || !game.attach)return;
         for(int i=0;i<9;++i) {
             const Address resource=m.pointer(base+layout.bloodManager+0x88+8*i);
             if (!resource || !effectExists(resource))continue;
             const Address emitter=game.bloodMake(resource,0x102,0);
-            if (fits(emitter)) {
+            if (fits(emitter) && emitter!=previous) {
                 game.attach(emitter,actor,index,0x13);
-                game.bloodStart(emitter,-1);
-                emitted=true;
+                startSpray(emitter,index);
             }
             break;
         }
@@ -385,10 +629,10 @@ struct Presentation {
         game.simulate(piece+0x300,2);
         // The stock call uses two aligned 4-float vectors. Keep the impulse
         // modest and derived from this hit, without touching the actor's velocity.
-        const float speed=fminf(175.f,45.f+hit.speed*6.f);
-        const auto d=hit.direction;
-        alignas(16) const float translation[4]={d.x*speed,d.y*speed,d.z*speed+45.f,0};
-        alignas(16) const float spin[4]={-.09f*d.y,.09f*d.x,.04f*d.z,0};
+        const auto movement=launch(hit.part,hit.direction,hit.speed);
+        const auto v=movement.velocity,d=movement.spin;
+        alignas(16) const float translation[4]={v.x,v.y,v.z,0};
+        alignas(16) const float spin[4]={d.x,d.y,d.z,0};
         game.linear(piece,translation);
         game.angular(piece,spin);
         *reinterpret_cast<int*>(piece+0x5c8)=now+14400;

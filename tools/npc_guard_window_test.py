@@ -22,6 +22,9 @@ if meter:
     pre = section("const bool readGuard=", "const float h0 = rdF(en + 0x1974)")
     post = line("if(readGuard)eg::guardedMeter")
     decl = line("const bool openGuard=")
+    if "const bool brokenGuard=" in s:
+        # Posture in this replay belongs to a melee fighter.
+        decl = "const bool archer=false;\n" + line("const bool brokenGuard=") + "\n" + decl
     # The three real decisions that can consume or discard a follow-up.
     guard_plan = line("gdw::cfg.mode >= gdg::M_GAME && !g_playFlat && gdw::ready && guardApplies(src, false) && reg[i]").split("{")[0]
     dodge = line("&& sidestep::judge(i))").split("{")[0]
@@ -73,7 +76,7 @@ enum{HIT,BLOCK,EVADE,PROTECTED};
 static unsigned gRun[NR]{},cnt[NR]{},nGameBroken=0;static u64 last[NR]{};static int windowMs=2000;
 static int contact(int i,float decrease=22.5f){
   if(invulnerable)return PROTECTED;
-    const bool dodgeCounter=false;
+    const bool dodgeCounter=false,shieldContact=false,shieldOpening=false,physicalShield=false;
   u8 *en=reg[i];const char*src="katana";const auto broken=[](const char*){return HIT;};
   DECL
   PLAN {if(plan){block(i,decrease);return BLOCK;}}

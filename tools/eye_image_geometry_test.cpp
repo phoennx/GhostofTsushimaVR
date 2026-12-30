@@ -96,7 +96,7 @@ int main() {
         for (int i=0;i<2;i++) noteAfwView(4+i,1,i^swap,i,frusta,m,true);
         for (int i=0;i<2;i++) {
             seen={};
-            AfwEvaluationScope t(&cmd,&handle,&params,i,0,0,2208,2376,false,i,false);
+            AfwEvaluationScope t(&cmd,&handle,&params,i,0,0,2208,2376,false,i,cheeky_center::View{});
             check(seen.eye==unsigned(i^swap) && seen.frame==unsigned(4+i) && seen.width==2208 && seen.height==2376,"phase selects history, eye selects projection");
             check(seen.projection[0][8]<0.0f && seen.projection[1][8]>0.0f,"opposite optical offsets");
         }

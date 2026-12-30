@@ -216,6 +216,16 @@ public:
         lastPrepared.time=copy.time;
         sceneRevision=copy.revision;publication.fetch_add(1,std::memory_order_acq_rel);return true;
     }
+    // Cosmetic debris may borrow an already published scene. Never submit a
+    // pose, advance any validity token, synchronize the worker or wait for it.
+    Snapshot effectSnapshot(uintptr_t player,uintptr_t model,float units,uint64_t now){
+        std::unique_lock<std::mutex> guard(lock,std::try_to_lock);
+        if(!guard.owns_lock() || !available || !latest.valid() || !basis(lastPrepared,latest) ||
+           latest.player!=player || latest.model!=model || latest.units!=units ||
+           now<latest.time || now-latest.time>100000000ull ||
+           sceneRevision!=revision.load(std::memory_order_acquire))return {};
+        return {exchange.read(latest.epoch,now),lastPrepared,sceneRevision,publication.load(std::memory_order_relaxed)};
+    }
     std::shared_ptr<const contact_scene::Scene> read(uint64_t epoch,uint64_t now){
         std::unique_lock<std::mutex> guard(lock,std::try_to_lock);
         if(!guard.owns_lock())return {};return readLocked(epoch,now);

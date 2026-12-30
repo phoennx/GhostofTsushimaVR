@@ -55,8 +55,9 @@ public:
         eventId=++serial;if(!eventId)eventId=++serial;return true;
     }
 };
-inline bool live(const Event &e,uint64_t now,uint32_t epoch,uint32_t origin) {
-    return e.id&&e.issuedMs&&now>=e.issuedMs&&now-e.issuedMs<260&&
+inline constexpr uint32_t bloodDurationMs=360;
+inline bool live(const Event &e,uint64_t now,uint32_t epoch,uint32_t origin,uint32_t duration=260) {
+    return e.id&&e.issuedMs&&now>=e.issuedMs&&now-e.issuedMs<duration&&
            e.epoch==epoch&&e.localOrigin==origin&&std::isfinite(e.units)&&e.units>0&&
            std::isfinite(e.power)&&e.power>0&&e.power<=1;
 }

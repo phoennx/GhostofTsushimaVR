@@ -30,7 +30,7 @@ static bool TryAcquireSRWLockExclusive(int *lock){AcquireSRWLockExclusive(lock);
 #undef SRWLOCK_INIT
 constexpr int n=656;
 struct Fixture {
-    alignas(16) u8 entity[0xa00]{},definition[0x1a0]{},skeleton[0x100]{},rig[0x40]{},component[0x520]{},job[0x100]{};
+    alignas(16) u8 entity[0xa00]{},definition[0x1a0]{},skeleton[0x100]{},rig[0x40]{},component[0x1650]{},job[0x100]{};
     alignas(16) float world[n+1][16]{},pose[n][16]{},base[n][16]{},previous[n][16]{};
     alignas(16) int16_t parents[n]{};
     death_fx::Hash hashes[n]{};
@@ -39,6 +39,7 @@ struct Fixture {
         reset();reg[0]=actor=entity;
         put(entity,0x28,definition);put(entity,0x278,world);put(entity,0x280,n+1);
         put(entity,0x9c8,component);put(component,0x28,entity);put(component,0x500,-1);
+        put(component,0x10B0,-1);
         put(entity,0x508,pose);put(entity,0x510,n);put(entity,0x520,previous);put(entity,0x528,n);
         put(job,0xa8,pose);put(definition,0x190,skeleton);put(skeleton,0x18,rig);
         put(skeleton,0xea,uint16_t(n));put(skeleton,0x48,parents);put(rig,0x18,n);put(rig,0x20,hashes);
@@ -91,6 +92,33 @@ static void run(){
     request(0,555,startMs,startMs);observe(0,startMs+15);tick(startMs+16);
     assert(::brace::scheduleCount==4); // native receipt beats wind-up
     static Fixture f;
+    for(int mode=0;mode<12;++mode){
+        f.init();auto &r=responses[0];const auto key=contact(0,611,startMs);
+        assert(r.start(key,startMs));
+        if(mode!=0){
+            f.put(f.component,0x10B0,1);f.put(f.component,0x10B8,fp::heroPtr());
+            f.put(f.component,0x10D0,f.definition);f.put(f.component,0x1644,25u);
+            r.note(contact(0,0,0),startMs,{f.component,fp::heroPtr(),f.definition,123,25});
+            assert(r.step(startMs)==guard_response::Step::Native);
+        }
+        brace::schedule(0,key,Intent::Passive,startMs);
+        assert(brace::watching);f.frame(20,mode==2);
+        assert(!std::memcmp(f.pose[573],f.base[573],64));
+        if(mode==3)f.put(f.component,0x500,2); // no phase() notification
+        if(mode==4)f.put(f.component,0x10B8,f.entity);
+        if(mode==5)f.put(f.component,0x1644,26u);
+        if(mode==6)f.put(f.component,0x10D0,f.rig);
+        if(mode==7)f.put(f.component,0x10B0,-1);
+        if(mode==8)r.newDefence();
+        if(mode==9)f.put(f.component,0x500,1);
+        if(mode==10)f.put(f.component,0x28,f.rig);
+        if(mode==11)r.start(contact(0,612,startMs+25),startMs+25);
+        f.frame(60,mode==2);f.frame(90,mode==2);
+        const bool moved=std::memcmp(f.pose[573],f.base[573],64)!=0;
+        assert(moved==(mode<2)); // only a proven idle or frozen guard
+        assert(brace::watching==(mode<3));
+        brace::service(startMs+300);
+    }
     for(unsigned hz:{30,36,45,60,72,80,90,100,120,144,165})for(int mode=0;mode<4;++mode){
         f.init();const auto k=contact(0,50,startMs);
         observed=1;

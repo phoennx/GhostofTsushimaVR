@@ -100,10 +100,11 @@ inline bool readFile(const std::wstring &p, std::string &out) {
     return ok;
 }
 
-// Write to a sibling temp file, flush, then atomically replace the target.
-inline bool writeFileAtomic(const std::wstring &p, const std::string &data, std::wstring *err = nullptr) {
-    std::wstring tmp = p + L".launcher.tmp";
-    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+inline std::wstring backupStamp();
+// Write to a sibling temp file, flush, then atomically publish the target.
+inline bool writeFileAtomic(const std::wstring &p, const std::string &data, std::wstring *err = nullptr, bool createOnly = false) {
+    std::wstring tmp = p + (createOnly ? L".launcher-new-" + backupStamp() + L".tmp" : L".launcher.tmp");
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, createOnly ? CREATE_NEW : CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) { if (err) *err = L"cannot create a temporary file beside it"; return false; }
     DWORD put = 0; bool ok = true; size_t off = 0;
     while (off < data.size()) {
@@ -114,7 +115,7 @@ inline bool writeFileAtomic(const std::wstring &p, const std::string &data, std:
     if (ok) ok = FlushFileBuffers(h) != 0;
     CloseHandle(h);
     if (!ok) { DeleteFileW(tmp.c_str()); if (err) *err = L"cannot write the temporary file (disk full?)"; return false; }
-    if (!MoveFileExW(tmp.c_str(), p.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    if (!MoveFileExW(tmp.c_str(), p.c_str(), (createOnly ? 0 : MOVEFILE_REPLACE_EXISTING) | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(tmp.c_str()); if (err) *err = L"cannot replace the file (is it open or read-only?)"; return false;
     }
     return true;
@@ -170,14 +171,48 @@ inline std::wstring backupStamp() {
         + std::to_wstring(GetTickCount64()) + L"-" + std::to_wstring(InterlockedIncrement(&serial));
 }
 
-inline bool processRunning(const wchar_t *exeName) {
+inline bool processRunning(const wchar_t *exeName, DWORD *matchedPid = nullptr) {
     HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (s == INVALID_HANDLE_VALUE) return false;
     PROCESSENTRY32W e; e.dwSize = sizeof e; bool found = false;
-    if (Process32FirstW(s, &e)) do { if (!_wcsicmp(e.szExeFile, exeName)) { found = true; break; } } while (Process32NextW(s, &e));
+    if (Process32FirstW(s, &e)) do { if (!_wcsicmp(e.szExeFile, exeName)) {
+        if (matchedPid) *matchedPid = e.th32ProcessID;
+        found = true; break;
+    } } while (Process32NextW(s, &e));
     CloseHandle(s);
     return found;
 }
+
+// Used only for the launcher's read-only settings indicator on its UI thread.
+// Never cache a negative result. Save/install/launch still check live processes.
+class ProcessWatch {
+    const wchar_t *first, *second;
+    HANDLE process = nullptr;
+public:
+    ProcessWatch(const wchar_t *a, const wchar_t *b) : first(a), second(b) {}
+    ProcessWatch(const ProcessWatch&) = delete;
+    ProcessWatch& operator=(const ProcessWatch&) = delete;
+    ~ProcessWatch() { if (process) CloseHandle(process); }
+    bool running() {
+        if (process) {
+            if (WaitForSingleObject(process, 0) == WAIT_TIMEOUT) return true;
+            CloseHandle(process); process = nullptr;
+        }
+        DWORD pid = 0;
+        if (!processRunning(first, &pid) && !processRunning(second, &pid)) return false;
+        // A process can exit and its PID can be reused between enumeration and open.
+        HANDLE h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (h) {
+            wchar_t path[MAX_PATH]; DWORD n = MAX_PATH;
+            if (QueryFullProcessImageNameW(h, 0, path, &n)) {
+                const auto leaf = wcsrchr(path, L'\\');
+                if (leaf && (!_wcsicmp(leaf + 1, first) || !_wcsicmp(leaf + 1, second))) process = h;
+            }
+            if (!process) CloseHandle(h);
+        }
+        return true;
+    }
+};
 
 inline std::wstring regString(HKEY root, const wchar_t *sub, const wchar_t *name) {
     wchar_t buf[2048]; DWORD sz = sizeof buf;

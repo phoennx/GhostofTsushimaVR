@@ -371,13 +371,21 @@ static void fold(ID3D12GraphicsCommandList *gl, ID3D12Resource *z, u32 zw, u32 z
     barrier(gl, z, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     ID3D12DescriptorHeap *hs[1] = {heap}; gl->SetDescriptorHeaps(1, hs); gl->SetComputeRootSignature(rs); gl->SetPipelineState(pso);
     const u32 k[4] = {zw, zh, 0, 0};
-    const float kf[4] = {0.05f, pair ? 1.0f : 0.0f, pair ? 0.0f : 1.0f, g_transAbs.load()};
+    // Only the render census reads ST. Coverage, clears and capture dumps
+    // use separate inputs and remain active without diagnostic readback.
+    const bool stats=pair && (!afw || g_cfg.census);
+    const float kf[4] = {0.05f, stats ? 1.0f : 0.0f, pair ? 0.0f : 1.0f, g_transAbs.load()};
     gl->SetComputeRoot32BitConstants(0, 4, k, 0);
     gl->SetComputeRoot32BitConstants(0, 4, kf, 4);
     auto gpu=heap->GetGPUDescriptorHandleForHeapStart();gpu.ptr+=(UINT64)table*step;
     gl->SetComputeRootDescriptorTable(1,gpu);
     gl->Dispatch((zw + 7) / 8, (zh + 7) / 8, 1);
-    D3D12_RESOURCE_BARRIER u{}; u.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV; u.UAV.pResource = nullptr; gl->ResourceBarrier(1, &u);
+    if(!afw || stats) {
+        D3D12_RESOURCE_BARRIER u{};
+        u.Type=D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        u.UAV.pResource=nullptr;
+        gl->ResourceBarrier(1,&u);
+    }
     barrier(gl, z, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
     if (!pair) { nClear++; return; }
     if(afw) {
@@ -385,7 +393,11 @@ static void fold(ID3D12GraphicsCommandList *gl, ID3D12Resource *z, u32 zw, u32 z
         static bool noted=false;
         if(!noted){noted=true;logf("AFW guides: measured transparency at %ux%u",zw,zh);}
     }
-    barrier(gl, stB, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE); gl->CopyBufferRegion(rbB, 0, stB, 0, kStatsCount * sizeof(u32)); barrier(gl, stB, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);   // cumulative counts (1 pixel in 16 x 16), the TRANS/10s line
+    if(stats) {
+        barrier(gl,stB,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE);
+        gl->CopyBufferRegion(rbB,0,stB,0,kStatsCount*sizeof(u32));
+        barrier(gl,stB,D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    }
     if (dumpWait > 0 && --dumpWait == 0) { dumpWrite(); dumpWait = -1; }
     if (dumpReq.exchange(0) && dumpWait < 0) dumpRecord(gl);
     nFold++; }
