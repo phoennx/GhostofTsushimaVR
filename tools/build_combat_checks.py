@@ -32,6 +32,8 @@ def run(*command, cwd=root):
 
 run(cxx, "-std=c++17", "-O2", "-static", root / "tools/render_size_startup_test.cpp", "-o", build / "render_size_startup_test.exe")
 run(build / "render_size_startup_test.exe", cwd=build)
+run(cxx, "-std=c++17", "-O2", "-static", root / "tools/lens_fit_test.cpp", "-o", build / "lens_fit_test.exe")
+run(build / "lens_fit_test.exe", cwd=build)
 run(sys.executable, root / "tools/render_aspect_integration_test.py", "--compiler", cxx)
 run(sys.executable, root / "tools/camera_lean_test.py", "--compiler", cxx)
 for case in ("aer_pacing_test", "afw_ticket_pair_test", "afw_latency_test", "xr_cadence_test", "gpu_conditions_test"):

@@ -88,6 +88,7 @@
 static int g_dlssPreferredMode=1; // dlss_per_eye, retained even when starting with TAA
 static std::atomic<bool> g_graphicsApplied{false}; // after this point native menu edits own registry reads/writes
 #include "render_size_startup.h"
+#include "lens_fit.h"
 #include "even_pace.h"
 #include "aer_pacing.h"
 #include "theatre_pacing.h"
@@ -716,6 +717,7 @@ static bool g_allowNativeDynamicResolution=false;
 static bool g_sunRange=true;
 static unsigned g_vrAO=0;  // selected once at startup, never reconfigure the running swapchain
 static render_size_startup::StepAspect g_stepAspect;
+static bool g_lensFitPending = false; static float g_lensFitMargin = 0; static lens_fit::Shape g_lensShape;   // render_lens_fit
 static bool g_recordSingleEye=false;
 static UiCfg g_ui; static int g_hostStart = 1, g_renderSize = 2304, g_renderW = 0, g_renderH = 0 /* 29 Nov render_width / render_height: a custom width x height per eye (both 512 - 8192); 0 = the square render_size */; static float g_uiAspect = 16.0f / 9.0f;
 // 0.17.0 first person (playbook ch01/ch02/ch12; references: bldbrne-vr, BetterVR, FRIK - anchor on the body root, not the head bone)
@@ -838,6 +840,7 @@ static void loadConfig() {
             "; monitor_left_eye (xr=4): 1 = the game window shows the left eye only (default), 0 = every rendered frame\r\n"
             "; cull_follows_head (xr=4): 1 = distance/shadow culling uses your eye camera (default; F7 toggles), 0 = the game camera\r\n"
             "; fov_margin_deg (xr=4): render each eye this many degrees wider than the lens on every side (3.0) so fast turns never show an edge\r\n"
+            "; render_lens_fit (xr=4): 1 = render only the angles the headset's lens shows (no fov_margin_deg) with a width x height that keeps render_size's horizontal sharpness; 0 = off (default). Learnt from the headset: the size applies from the second start (render_lens_shape, written by the mod). A custom render_width / render_height takes priority\r\n"
             "; vr_aa (xr=4): taa (default) = the game's TAA, untouched; dlss = experimental per-eye DLSS (dlss_per_eye 1 = each eye's own motion vectors, 2 = the engine's)\r\n"
             "; dlss_quality (vr_aa = dlss): game (default) = the game's menu choice; ultra_performance / performance / balanced / quality / dlaa - restart the game after changing it\r\n"
             "; hud (xr=4): 1 = HUD and menus drawn on a flat panel in front of you at the right aspect ratio (default), 0 = stretched over the lens\r\n"
@@ -1263,6 +1266,15 @@ static void loadConfig() {
     { wchar_t lr[8]; if (!GetPrivateProfileStringW(L"gotvr", L"vr_level_roll_v", L"", lr, 8, ini)) { WritePrivateProfileStringW(L"gotvr", L"vr_level_roll", L"0", ini); WritePrivateProfileStringW(L"gotvr", L"vr_level_roll_v", L"2", ini); }   /* 0.22.173: back to 0 once */
       g_levelRoll = GetPrivateProfileIntW(L"gotvr", L"vr_level_roll", 0, ini) ? 1 : 0;   /* 0.22.196: default 0 again (owner's INI; the headset showed a weird FOV with it on, 2026-11-06 09:31) */ { wchar_t mb[16]; GetPrivateProfileStringW(L"gotvr", L"vr_level_roll_margin_deg", L"20", mb, 16, ini); const float mv = (float)_wtof(mb); g_levelMarginDeg = std::isfinite(mv) && mv >= 0.0f && mv <= 45.0f ? mv : 20.0f; }   /* 0.22.192 */ logf("VIEW: head roll %s (vr_level_roll) - camera-facing smoke / fog / particles %s", g_levelRoll ? "taken out of the render, the compositor turns the picture" : "rendered into the camera (as before)", g_levelRoll ? "stay upright" : "turn with your head's tilt"); }   /* 0.22.171 */
     { wchar_t b[32]; GetPrivateProfileStringW(L"gotvr", L"fov_margin_deg", L"3.0", b, 32, ini); g_fovMarginDeg = (float)_wtof(b); if (!(g_fovMarginDeg >= 0.0f && g_fovMarginDeg <= 15.0f)) g_fovMarginDeg = 3.0f; }
+    g_lensFitPending = g_cfg.xr == 4 && !g_playFlat && g_renderSize && !g_renderW && GetPrivateProfileIntW(L"gotvr", L"render_lens_fit", 0, ini) == 1;
+    if (g_lensFitPending) {
+        wchar_t saved[32]; GetPrivateProfileStringW(L"gotvr", L"render_lens_shape", L"", saved, 32, ini);
+        g_lensShape = lens_fit::parse(saved);
+        g_lensFitMargin = g_fovMarginDeg; g_fovMarginDeg = 0;
+        const auto fit = lens_fit::size(g_lensShape, g_renderSize); g_renderW = fit.width; g_renderH = fit.height;
+        if (g_renderW) logf("LENS FIT: %d x %d per eye instead of %d x %d (margin %.1f deg cut)", g_renderW, g_renderH, g_renderSize, g_renderSize, g_lensFitMargin);
+        else logf("LENS FIT: headset angles not known yet - render_size %d this time, fitted from the next start", g_renderSize);
+    }
     g_fastTurnMode = GetPrivateProfileIntW(L"gotvr", L"fast_turn_mode", 1, ini); if (g_fastTurnMode < 0 || g_fastTurnMode > 2) g_fastTurnMode = 1;
     // xr=4 (0.9.2, BUG-23): history preset 1..5 (see kPresets / README); default 1 = HYBRID
     // 0.22.34 (owner: "The game's default TAA is still mode 7"): alternate-eye's default is preset 9 too (same-frame's since 0.22.29), with its shadow fixes (perEyeShadows)
@@ -5672,6 +5684,17 @@ static float widenRoll(float *fov, float marginDeg) {
     const float a0 = (t[1] - t[0]) * (t[2] - t[3]), a1 = (hi[0] - lo[0]) * (hi[1] - lo[1]);
     fov[0] = atanf(lo[0]); fov[1] = atanf(hi[0]); fov[2] = atanf(hi[1]); fov[3] = atanf(lo[1]); return a0 > 0.0f ? 100.0f * (a1 / a0 - 1.0f) : 0.0f; }
 static std::atomic<float> g_levelMarginPct{0.0f}; static std::atomic<float> g_headSwayCm{0.0f}; static std::atomic<float> g_headTurnDeg{0.0f}, g_headTurnHz{0.5f};   /* 0.22.274 near.txt headturn */
+// render_lens_fit: once per session, keep the shape of the headset's own angles for the next start.
+static void rememberLens(const float (&fov)[2][4]) {
+    const auto s = lens_fit::shape(fov, g_afwIni && g_afwUnion, g_lensFitMargin / 57.2957795f);
+    if (!lens_fit::valid(s)) return;   // the headset has not published its angles yet
+    g_lensFitPending = false;
+    if (fabsf(s.w - g_lensShape.w) < .001f && fabsf(s.h - g_lensShape.h) < .001f) return;
+    wchar_t ini[MAX_PATH], text[32]; swprintf(ini, MAX_PATH, L"%ls\\gotvr.ini", g_dir); swprintf(text, 32, L"%.4fx%.4f", s.w, s.h);
+    const bool saved = WritePrivateProfileStringW(L"gotvr", L"render_lens_shape", text, ini);
+    const auto next = lens_fit::size(s, g_renderSize);
+    logf("LENS FIT: headset angles %s - %d x %d per eye from the next start", saved ? "saved" : "could NOT be saved", next.width, next.height);
+}
 // Build this frame's packet from the host's latest located views (game thread).
 static void buildPacket(u32 f, FramePkt &p) {
     p.epoch=g_renderEpoch.load();p.afwRender=g_cfg.xr==4 && g_afw.load();p.viewGrid=false;
@@ -5712,6 +5735,7 @@ static void buildPacket(u32 f, FramePkt &p) {
         logf("recentre: runtime LOCAL origin %u consumed with pose ticket %u",g_consumedLocalOrigin.load(),p.tracking.ticket);
     }
     float fov[2][4];memcpy(fov,p.tracking.fov,sizeof fov);
+    if (g_lensFitPending) rememberLens(fov);
     const u32 pfr=p.tracking.ticket;const LONG psq=p.tracking.seq;
     if (g_levelRoll) for (int k = 0; k < 2; k++) { levelRoll(eye[k], g_levelMarginDeg); const float pc = widenRoll(fov[k], g_levelMarginDeg); if (k == 0) g_levelMarginPct = pc; }   // 0.22.171 / 0.22.192 vr_level_roll: the head's roll out of the render (the compositor turns the picture), the frustum widened once by the margin
     p.ticket = pfr;   // 0.22.58 (docs/AFW_REVIEW_0_22_56.md 2.2) goes into this image's GvSlot: which headset frame's pose it was rendered with
